@@ -476,6 +476,35 @@ PRCConnectionTest >> testClassCatalogSnapshotExpiresWithoutClosingSession [
 ]
 
 { #category : #tests }
+PRCConnectionTest >> testDirectSubclassSnapshotAndValidation [
+	| classes catalog owner parent children empty |
+	classes := { PRCEditFixture. PRCConnection. String. Object. ProtoObject }.
+	catalog := PRCClassCatalogService new.
+	catalog classesBlock: [ classes ].
+	catalog installOn: server dispatcher.
+	owner := server sessions first.
+	parent := client call: 'Classes.resolve' with: 'Object' timeoutMilliseconds: 3000.
+	children := client collectionFor:
+		(client call: 'Classes.subclasses' with: parent timeoutMilliseconds: 3000).
+	self assert: ((children pageFrom: 1 count: 128) at: 'items')
+		equals: #('PRCConnection' 'PRCEditFixture').
+	self assert: owner exportedCount equals: 2.
+	classes := { PRCConnection. Object }.
+	self assert: ((children pageFrom: 1 count: 128) at: 'items')
+		equals: #('PRCConnection' 'PRCEditFixture').
+	empty := client collectionFor:
+		(client call: 'Classes.subclasses' with: parent timeoutMilliseconds: 3000).
+	self assert: ((empty pageFrom: 1 count: 128) at: 'items') equals: #('PRCConnection').
+	self should: [ client call: 'Classes.subclasses' with: 'Object' timeoutMilliseconds: 3000 ] raise: Error.
+	self should: [ client call: 'Classes.subclasses' with: nil timeoutMilliseconds: 3000 ] raise: Error.
+	children release.
+	empty release.
+	self assert: owner exportedCount equals: 1.
+	self assert: (client release: parent timeoutMilliseconds: 3000).
+	self assert: owner exportedCount equals: 0
+]
+
+{ #category : #tests }
 PRCConnectionTest >> testClassDetailsCopiesMetadataWithoutNewReferences [
 	| owner reference details root |
 	PRCClassCatalogService installOn: server dispatcher.

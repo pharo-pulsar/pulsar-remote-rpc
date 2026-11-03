@@ -1,4 +1,4 @@
-| directory port dispatcher client calls blob localObject localReference remoteReference proxy liveReference liveProxy collection item page classNames packages packageFound classProxy classReference details methods protocols instancePage classPage source editReference editParams editRead editResult editProxy createParams createResult removeParams createdRevision events eventSignal event |
+| directory port dispatcher client calls blob localObject localReference remoteReference proxy liveReference liveProxy collection item page classNames packages packageFound subclasses subclassFound classProxy classReference details methods protocols instancePage classPage source editReference editParams editRead editResult editProxy createParams createResult removeParams createdRevision events eventSignal event |
 directory := FileLocator workingDirectory.
 port := (directory / 'ready.txt') readStreamDo: [ :stream | stream upToEnd asInteger ].
 dispatcher := PRCDispatcher new.
@@ -77,6 +77,14 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 		ifFalse: [ Error signal: 'Class resolution failed' ].
 	classNames release.
 	classProxy release.
+	classReference := client call: 'Classes.resolve' with: 'Object' timeoutMilliseconds: 3000.
+	subclasses := client collectionFor:
+		(client call: 'Classes.subclasses' with: classReference timeoutMilliseconds: 3000).
+	subclassFound := false.
+	subclasses do: [ :name | name = 'PRCMethodCatalogService' ifTrue: [ subclassFound := true ] ].
+	subclassFound ifFalse: [ Error signal: 'Direct subclass catalog failed' ].
+	subclasses release.
+	client release: classReference timeoutMilliseconds: 3000.
 	packages := client collectionFor:
 		(client call: 'Packages.open' with: nil timeoutMilliseconds: 3000).
 	packageFound := false.

@@ -131,6 +131,19 @@ remote release: classReference timeoutMilliseconds: 3000.
 
 The result also includes `name`, `classInstanceVariables`, and `classVariables`. Variable lists contain names declared directly by the class or its metaclass, without inherited variables. Names are strings. Details describe the class when requested; they are copied values, so subsequent class changes do not change an earlier result. An invalid or expired class reference produces a call error.
 
+Navigate downward from a resolved class using a paged snapshot of its direct subclasses:
+
+```smalltalk
+classReference := remote call: 'Classes.resolve' with: 'Object' timeoutMilliseconds: 3000.
+subclasses := remote collectionFor:
+    (remote call: 'Classes.subclasses' with: classReference timeoutMilliseconds: 3000).
+subclasses do: [ :name | Transcript show: name; cr ].
+subclasses release.
+remote release: classReference timeoutMilliseconds: 3000.
+```
+
+`Classes.subclasses` returns sorted names of immediate subclasses among the current ordinary classes, without creating a reference per class. It freezes the list for that opening; a subsequent opening sees later hierarchy changes. A class with no direct subclasses yields an empty snapshot. An invalid or expired class reference produces a call error.
+
 `Packages.open` derives sorted, distinct package names from the current ordinary classes; packages with no classes are omitted. `Classes.open` accepts an optional dictionary containing a `package` string; an unknown name gives an empty snapshot, and an empty or non-string name gives a call error. Calling with nil retains the full catalog. Both operations take O(n) work in the owner image to enumerate ordinary classes, but each exports only one snapshot handle regardless of catalog size. Each page sends only requested names. The array freezes membership and order for that opening, even if the image's class set changes afterward. `Classes.resolve` looks up the current class set by exact name and exports that class as its own leased handle; a removed class or an invalid name yields a call error. A catalog and resolved class have independent lifetimes. The catalog is an explicit service because exposing the image's class list and class objects grants powerful remote invocation capabilities.
 
 ## Method catalog
@@ -261,7 +274,7 @@ The defaults are intended for ordinary local use. `leaseMilliseconds:` and `main
 - Values: nil, booleans, signed 64-bit and unsigned 64-bit integers, Float64, UTF-8 strings, ByteArrays, arrays, maps with string keys, and explicit `PRCReference` or `PRCRemoteObject` instances. Nesting is limited to 64. Symbols become strings. Ordinary application handlers must still call `export:` for arbitrary object results.
 - Multiple requests may be outstanding. Timeouts remove pending IDs; late responses are discarded. Disconnect fails all pending calls. Notifications have no response. Handlers run in separate Pharo processes. An unsupported or oversized handler result yields a `ResultEncoding` error response without dropping the session.
 
-The MessagePack and frame classes remain value-only. Reference translation takes place at the session boundary. The handshake version remains 3; `Collection.page`, `Packages.open`, `Classes.open`, `Classes.resolve`, `Classes.details`, `Methods.protocols`, `Methods.open`, `Methods.source`, `Methods.read`, `Methods.compile`, `Methods.create`, `Methods.remove`, `Methods.subscribe`, and `Methods.unsubscribe` are additional RPC methods. Both images need this release to use package browsing. The 1 MiB frame limit remains in place for control messages.
+The MessagePack and frame classes remain value-only. Reference translation takes place at the session boundary. The handshake version remains 3; `Collection.page`, `Packages.open`, `Classes.open`, `Classes.resolve`, `Classes.details`, `Classes.subclasses`, `Methods.protocols`, `Methods.open`, `Methods.source`, `Methods.read`, `Methods.compile`, `Methods.create`, `Methods.remove`, `Methods.subscribe`, and `Methods.unsubscribe` are additional RPC methods. Both images need this release to use subclass navigation. The 1 MiB frame limit remains in place for control messages.
 
 ## Verification
 
@@ -271,13 +284,13 @@ Run the SUnit suite on a clean image:
 ./scripts/run-tests.sh /absolute/path/to/pharo /absolute/path/to/Pharo.image
 ```
 
-The 42-test suite covers wire round trips, concurrent requests, callbacks, session ownership, remote sends and leases, bounded pages, scalar iteration, large values, element lifetime, package and class catalog snapshots and expiry, class metadata, protocol discovery and filtering, source reads, guarded compilation, creation, removal, change notifications, and cleanup. To exercise two **independent** headless images:
+The 43-test suite covers wire round trips, concurrent requests, callbacks, session ownership, remote sends and leases, bounded pages, scalar iteration, large values, element lifetime, package and class catalog snapshots and expiry, class metadata and subclass navigation, protocol discovery and filtering, source reads, guarded compilation, creation, removal, change notifications, and cleanup. To exercise two **independent** headless images:
 
 ```bash
 ./scripts/two-image-smoke.sh /absolute/path/to/pharo /absolute/path/to/Pharo.image
 ```
 
-The script copies the image into a temporary directory, loads the package in each copy, runs a server and client on separate VMs, verifies renewal, lazy access to 5,000 objects, package and class catalogs, class details, protocol discovery and filtering, source reads, edit and create cycles, guarded method removal, and notifications for local and remote changes, then removes the copies afterward.
+The script copies the image into a temporary directory, loads the package in each copy, runs a server and client on separate VMs, verifies renewal, lazy access to 5,000 objects, package and class catalogs, subclass navigation, class details, protocol discovery and filtering, source reads, edit and create cycles, guarded method removal, and notifications for local and remote changes, then removes the copies afterward.
 
 ## Current limits
 
