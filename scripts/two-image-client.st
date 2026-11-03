@@ -1,4 +1,4 @@
-| directory port dispatcher client calls blob localObject localReference remoteReference proxy liveReference liveProxy collection item page |
+| directory port dispatcher client calls blob localObject localReference remoteReference proxy liveReference liveProxy collection item page classNames classProxy |
 directory := FileLocator workingDirectory.
 port := (directory / 'ready.txt') readStreamDo: [ :stream | stream upToEnd asInteger ].
 dispatcher := PRCDispatcher new.
@@ -60,6 +60,18 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 	collection release.
 	(item send: #yourself withArguments: #() timeoutMilliseconds: 3000) = item
 		ifFalse: [ Error signal: 'Element escaped collection lifetime incorrectly' ].
+	classNames := client collectionFor:
+		(client call: 'Classes.open' with: nil timeoutMilliseconds: 3000).
+	page := classNames pageFrom: 1 count: 128.
+	(page at: 'items') isEmpty ifTrue: [ Error signal: 'Empty class catalog' ].
+	(page at: 'items') first isString
+		ifFalse: [ Error signal: 'Class catalog did not copy names' ].
+	classProxy := client proxyFor:
+		(client call: 'Classes.resolve' with: 'Object' timeoutMilliseconds: 3000).
+	(classProxy send: #name withArguments: #() timeoutMilliseconds: 3000) = 'Object'
+		ifFalse: [ Error signal: 'Class resolution failed' ].
+	classNames release.
+	classProxy release.
 	Transcript show: 'Two-image RPC smoke passed'; cr.
 ] ensure: [
 	client close.

@@ -384,3 +384,52 @@ PRCConnectionTest >> testPageByteLimitAndLargeScalarAsReference [
 	self assert: (((page at: 'items') first)
 		send: #size withArguments: #() timeoutMilliseconds: 3000) equals: 300000
 ]
+
+{ #category : #tests }
+PRCConnectionTest >> testClassCatalogSnapshotAndExplicitResolution [
+	| classes catalog owner names page reference classProxy |
+	classes := { String. Object }.
+	catalog := PRCClassCatalogService new.
+	catalog classesBlock: [ classes ].
+	catalog installOn: server dispatcher.
+	owner := server sessions first.
+	reference := client call: 'Classes.open' with: nil timeoutMilliseconds: 3000.
+	self assert: owner exportedCount equals: 1.
+	names := client collectionFor: reference.
+	classes := { Array. Object }.
+	page := names pageFrom: 1 count: 128.
+	self assert: (page at: 'items') equals: #('Object' 'String').
+	self assert: (page at: 'done').
+	self assert: owner exportedCount equals: 1.
+	self should: [ client call: 'Classes.resolve' with: 'String' timeoutMilliseconds: 3000 ] raise: Error.
+	self should: [ client call: 'Classes.resolve' with: 42 timeoutMilliseconds: 3000 ] raise: Error.
+	classProxy := client proxyFor: (client call: 'Classes.resolve' with: 'Object' timeoutMilliseconds: 3000).
+	self assert: owner exportedCount equals: 2.
+	self assert: (classProxy send: #name withArguments: #() timeoutMilliseconds: 3000) equals: 'Object'.
+	self assert: names release.
+	self assert: owner exportedCount equals: 1.
+	self should: [ names pageFrom: 1 count: 1 ] raise: Error.
+	self assert: (classProxy send: #name withArguments: #() timeoutMilliseconds: 3000) equals: 'Object'.
+	self assert: classProxy release.
+	self assert: owner exportedCount equals: 0.
+	self assert: (client call: 'echo' with: 8 timeoutMilliseconds: 3000) equals: 8
+]
+
+{ #category : #tests }
+PRCConnectionTest >> testClassCatalogSnapshotExpiresWithoutClosingSession [
+	| now owner names |
+	PRCClassCatalogService installOn: server dispatcher.
+	owner := server sessions first.
+	now := 1000.
+	owner leaseClock: [ now ].
+	owner leaseMilliseconds: 100.
+	names := client collectionFor:
+		(client call: 'Classes.open' with: nil timeoutMilliseconds: 3000).
+	self assert: owner exportedCount equals: 1.
+	now := 1100.
+	self assert: owner sweepExpiredExports equals: 1.
+	self should: [ names pageFrom: 1 count: 1 ] raise: Error.
+	self assert: client isRunning.
+	self assert: ((client call: 'Classes.resolve' with: 'Object' timeoutMilliseconds: 3000)
+		isKindOf: PRCReference)
+]

@@ -1,6 +1,6 @@
-# Pulsar Remote RPC (lazy collection pages)
+# Pulsar Remote RPC (class catalog)
 
-Persistent, bidirectional RPC between two Pharo 14 images. Session-scoped references support explicit remote sends, leases, and bounded page reads of remote sequenceable collections.
+Persistent, bidirectional RPC between two Pharo 14 images. Session-scoped references support explicit remote sends, leases, bounded page reads, and an opt-in class-name catalog.
 
 ## Load
 
@@ -19,6 +19,7 @@ In the headless image:
 
 ```smalltalk
 server := PRCServer new.
+PRCClassCatalogService installOn: server dispatcher.
 server dispatcher register: 'ping' do: [ :ignored | 'pong' ].
 server startOnPort: 9000.
 "Later: server stop"
@@ -87,6 +88,25 @@ collection release.
 
 Pages read the **current** `SequenceableCollection`. Iteration fixes the initial size but does not freeze membership; concurrent mutation can change results or invalidate an index. An explicit snapshot operation can be added when a caller needs stable iteration. Reading every object still takes O(n) total work, while receiving the collection or reading a few indexes does not create O(n) element handles.
 
+## Class catalog
+
+Install `PRCClassCatalogService` explicitly on the headless server's dispatcher, as in the example above. Opening a catalog captures sorted class names as one array and exports it as one leased reference:
+
+```smalltalk
+names := remote collectionFor:
+    (remote call: 'Classes.open' with: nil timeoutMilliseconds: 3000).
+names pageFrom: 1 count: 128. "Strings copied by value; no class handles"
+names do: [ :name | Transcript show: name; cr ].
+names release.
+
+classReference := remote call: 'Classes.resolve' with: 'Object' timeoutMilliseconds: 3000.
+classProxy := remote proxyFor: classReference.
+classProxy send: #name withArguments: #() timeoutMilliseconds: 3000. "'Object'"
+classProxy release.
+```
+
+`Classes.open` takes O(n) work in the owner image to enumerate and sort ordinary classes, but one handle is exported regardless of catalog size. Each page sends only requested names. The array freezes membership and order for that opening, even if the image's class set changes afterward. `Classes.resolve` looks up the current class set by exact name and exports that class as its own leased handle; a removed class or an invalid name yields a call error. A catalog and resolved class have independent lifetimes. The catalog is an explicit service because exposing the image's class list and class objects grants powerful remote invocation capabilities.
+
 ## Lifetime
 
 - Each exported ID has a 60-second lease. Using it or exporting the same object again renews its deadline. Lookup rejects an expired ID even before the periodic sweep removes it.
@@ -105,7 +125,7 @@ The defaults are intended for ordinary local use. `leaseMilliseconds:` and `main
 - Values: nil, booleans, signed 64-bit and unsigned 64-bit integers, Float64, UTF-8 strings, ByteArrays, arrays, maps with string keys, and explicit `PRCReference` or `PRCRemoteObject` instances. Nesting is limited to 64. Symbols become strings. Ordinary application handlers must still call `export:` for arbitrary object results.
 - Multiple requests may be outstanding. Timeouts remove pending IDs; late responses are discarded. Disconnect fails all pending calls. Notifications have no response. Handlers run in separate Pharo processes. An unsupported or oversized handler result yields a `ResultEncoding` error response without dropping the session.
 
-The MessagePack and frame classes remain value-only. Reference translation takes place at the session boundary. The handshake version remains 3; `Collection.page` is an additional RPC method. Both images need this release to use paging. The 1 MiB frame limit remains in place for control messages.
+The MessagePack and frame classes remain value-only. Reference translation takes place at the session boundary. The handshake version remains 3; `Collection.page`, `Classes.open`, and `Classes.resolve` are additional RPC methods. Both images need this release to use the catalog. The 1 MiB frame limit remains in place for control messages.
 
 ## Verification
 
@@ -115,13 +135,13 @@ Run the SUnit suite on a clean image:
 ./scripts/run-tests.sh /absolute/path/to/pharo /absolute/path/to/Pharo.image
 ```
 
-The 30-test suite covers wire round trips, concurrent requests, callbacks, session ownership, remote sends and leases, as well as bounded pages, scalar iteration, large values, and element lifetime. To exercise two **independent** headless images:
+The 32-test suite covers wire round trips, concurrent requests, callbacks, session ownership, remote sends and leases, bounded pages, scalar iteration, large values, element lifetime, and class catalog snapshots and expiry. To exercise two **independent** headless images:
 
 ```bash
 ./scripts/two-image-smoke.sh /absolute/path/to/pharo /absolute/path/to/Pharo.image
 ```
 
-The script copies the image into a temporary directory, loads the package in each copy, runs a server and client on separate VMs, verifies renewal and lazy access to 5,000 objects, and removes the copies afterward.
+The script copies the image into a temporary directory, loads the package in each copy, runs a server and client on separate VMs, verifies renewal, lazy access to 5,000 objects, and class catalog access, then removes the copies afterward.
 
 ## Current limits
 
@@ -130,5 +150,5 @@ The script copies the image into a temporary directory, loads the package in eac
 - MessagePack support is deliberately limited to the documented value types, and the wire version is fixed at 3.
 - A lost renewal can let a still-reachable proxy expire. The client reports that ID as stale; it does not silently re-export the old object.
 - `PRCRemoteObject` is an explicit send facade, not a transparent Smalltalk proxy. `doesNotUnderstand:` forwarding and local `==` identity are not implemented.
-- Generic paging has no projection or stable snapshot yet. A specialized class-list service could return names by copy when callers do not need class-object proxies.
+- Generic paging has no projection or stable snapshot; the class catalog provides one specific stable name snapshot.
 - Invocation can call any selector on an explicitly exported object. Keep the listener on loopback; network access needs authentication and a deliberate permission model.
