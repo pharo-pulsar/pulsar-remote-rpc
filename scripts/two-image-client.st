@@ -1,8 +1,13 @@
-| directory port dispatcher client calls blob localObject localReference remoteReference proxy liveReference liveProxy collection item page classNames classProxy classReference methods instancePage classPage source editReference editParams editRead editResult editProxy createParams createResult |
+| directory port dispatcher client calls blob localObject localReference remoteReference proxy liveReference liveProxy collection item page classNames classProxy classReference methods instancePage classPage source editReference editParams editRead editResult editProxy createParams createResult events eventSignal event |
 directory := FileLocator workingDirectory.
 port := (directory / 'ready.txt') readStreamDo: [ :stream | stream upToEnd asInteger ].
 dispatcher := PRCDispatcher new.
 dispatcher register: 'double' do: [ :number | number * 2 ].
+events := OrderedCollection new.
+eventSignal := Semaphore new.
+dispatcher register: 'Methods.changed' do: [ :payload |
+	events add: payload.
+	eventSignal signal ].
 client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher.
 [
 	blob := ByteArray new: 200000 withAll: 42.
@@ -94,6 +99,20 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 	(source = (PRCMethodCatalogService class >> #installOn:) sourceCode)
 		ifFalse: [ Error signal: 'Class method source failed' ].
 	client release: classReference timeoutMilliseconds: 3000.
+	(client call: 'Methods.subscribe' with: nil timeoutMilliseconds: 3000)
+		ifFalse: [ Error signal: 'Method subscription failed' ].
+	client call: 'touchLocalMethod' with: nil timeoutMilliseconds: 3000.
+	(eventSignal waitTimeoutMilliseconds: 3000)
+		ifTrue: [ Error signal: 'Local method change notification missing' ].
+	event := events removeFirst.
+	((event at: 'className') = 'PRCEditFixture' and: [
+		(event at: 'side') = 'instance' and: [
+		(event at: 'selector') = 'value' and: [ (event at: 'change') = 'modified' ] ] ])
+		ifFalse: [ Error signal: 'Invalid local change notification' ].
+	client call: 'restoreLocalMethod' with: nil timeoutMilliseconds: 3000.
+	(eventSignal waitTimeoutMilliseconds: 3000)
+		ifTrue: [ Error signal: 'Local method restore notification missing' ].
+	events removeFirst.
 	editReference := client call: 'Classes.resolve' with: 'PRCEditFixture' timeoutMilliseconds: 3000.
 	editProxy := client proxyFor: editReference.
 	editParams := Dictionary newFrom: {
@@ -103,6 +122,10 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 	editParams at: 'source' put: 'answer ^ 24'.
 	editResult := client call: 'Methods.compile' with: editParams timeoutMilliseconds: 3000.
 	(editResult at: 'ok') ifFalse: [ Error signal: 'Remote compile failed' ].
+	(eventSignal waitTimeoutMilliseconds: 3000)
+		ifTrue: [ Error signal: 'Remote compile notification missing' ].
+	event := events removeFirst.
+	(event at: 'change') = 'modified' ifFalse: [ Error signal: 'Invalid compile notification' ].
 	(editProxy send: #answer withArguments: #() timeoutMilliseconds: 3000) = 24
 		ifFalse: [ Error signal: 'Remote compile did not change method behavior' ].
 	editParams at: 'source' put: 'answer ^ 99'.
@@ -113,6 +136,9 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 	editParams at: 'source' put: (editRead at: 'source').
 	editResult := client call: 'Methods.compile' with: editParams timeoutMilliseconds: 3000.
 	(editResult at: 'ok') ifFalse: [ Error signal: 'Could not restore compiled method' ].
+	(eventSignal waitTimeoutMilliseconds: 3000)
+		ifTrue: [ Error signal: 'Remote restore notification missing' ].
+	events removeFirst.
 	(editProxy send: #answer withArguments: #() timeoutMilliseconds: 3000) = 2
 		ifFalse: [ Error signal: 'Method restore failed' ].
 	createParams := Dictionary newFrom: {
@@ -120,6 +146,10 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 		'source' -> 'remoteClassCreated ^ 31' }.
 	createResult := client call: 'Methods.create' with: createParams timeoutMilliseconds: 3000.
 	(createResult at: 'ok') ifFalse: [ Error signal: 'Remote method creation failed' ].
+	(eventSignal waitTimeoutMilliseconds: 3000)
+		ifTrue: [ Error signal: 'Remote creation notification missing' ].
+	event := events removeFirst.
+	(event at: 'change') = 'added' ifFalse: [ Error signal: 'Invalid creation notification' ].
 	(editProxy send: #remoteClassCreated withArguments: #() timeoutMilliseconds: 3000) = 31
 		ifFalse: [ Error signal: 'New remote method failed' ].
 	createParams at: 'source' put: 'remoteClassCreated ^ 99'.
@@ -128,9 +158,15 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 		ifFalse: [ Error signal: 'Duplicate remote method was not rejected' ].
 	(client call: 'cleanupCreatedMethod' with: nil timeoutMilliseconds: 3000)
 		ifFalse: [ Error signal: 'Could not clean up remote method' ].
+	(eventSignal waitTimeoutMilliseconds: 3000)
+		ifTrue: [ Error signal: 'Remote removal notification missing' ].
+	event := events removeFirst.
+	(event at: 'change') = 'removed' ifFalse: [ Error signal: 'Invalid removal notification' ].
 	(client call: 'createdMethodExists' with: nil timeoutMilliseconds: 3000)
 		ifTrue: [ Error signal: 'Created method survived cleanup' ].
 	editProxy release.
+	(client call: 'Methods.unsubscribe' with: nil timeoutMilliseconds: 3000)
+		ifFalse: [ Error signal: 'Method unsubscribe failed' ].
 	Transcript show: 'Two-image RPC smoke passed'; cr.
 ] ensure: [
 	client close.

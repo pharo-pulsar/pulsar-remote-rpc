@@ -607,3 +607,51 @@ PRCConnectionTest >> testMethodCreateBothSidesAndDuplicateProtection [
 		(PRCEditFixture class selectors includes: #remoteClassCreated)
 			ifTrue: [ PRCEditFixture class removeSelector: #remoteClassCreated ] ]
 ]
+
+{ #category : #tests }
+PRCConnectionTest >> testMethodChangeSubscriptionsIncludeLocalEditsAndCleanUp [
+	| changes signaled service original protocol event |
+	changes := OrderedCollection new.
+	signaled := Semaphore new.
+	clientDispatcher register: 'Methods.changed' do: [ :payload |
+		changes add: payload.
+		signaled signal ].
+	service := PRCMethodChangeService installOn: server dispatcher.
+	original := (PRCEditFixture >> #value) sourceCode.
+	protocol := (PRCEditFixture protocolOfSelector: #value) name.
+	[ 
+		self assert: (client call: 'Methods.subscribe' with: nil timeoutMilliseconds: 3000).
+		self deny: (client call: 'Methods.subscribe' with: nil timeoutMilliseconds: 3000).
+		self assert: service subscriberCount equals: 1.
+		PRCEditFixture compile: 'value ^ 7' classified: protocol.
+		self deny: (signaled waitTimeoutMilliseconds: 3000).
+		event := changes removeFirst.
+		self assert: (event at: 'className') equals: 'PRCEditFixture'.
+		self assert: (event at: 'side') equals: 'instance'.
+		self assert: (event at: 'selector') equals: 'value'.
+		self assert: (event at: 'change') equals: 'modified'.
+		PRCEditFixture class compile: 'remoteClassCreated ^ 31' classified: #'remote-examples'.
+		self deny: (signaled waitTimeoutMilliseconds: 3000).
+		event := changes removeFirst.
+		self assert: (event at: 'side') equals: 'class'.
+		self assert: (event at: 'selector') equals: 'remoteClassCreated'.
+		self assert: (event at: 'change') equals: 'added'.
+		PRCEditFixture class removeSelector: #remoteClassCreated.
+		self deny: (signaled waitTimeoutMilliseconds: 3000).
+		event := changes removeFirst.
+		self assert: (event at: 'change') equals: 'removed'.
+		self assert: (client call: 'Methods.unsubscribe' with: nil timeoutMilliseconds: 3000).
+		self deny: (client call: 'Methods.unsubscribe' with: nil timeoutMilliseconds: 3000).
+		self assert: service subscriberCount equals: 0.
+		PRCEditFixture compile: 'value ^ 8' classified: protocol.
+		self assert: (signaled waitTimeoutMilliseconds: 200).
+		self assert: (client call: 'Methods.subscribe' with: nil timeoutMilliseconds: 3000).
+		client close.
+		1 to: 100 do: [ :ignored |
+			service subscriberCount = 0 ifFalse: [ (Delay forMilliseconds: 20) wait ] ].
+		self assert: service subscriberCount equals: 0
+	] ensure: [
+		PRCEditFixture compile: original classified: protocol.
+		(PRCEditFixture class selectors includes: #remoteClassCreated)
+			ifTrue: [ PRCEditFixture class removeSelector: #remoteClassCreated ] ]
+]

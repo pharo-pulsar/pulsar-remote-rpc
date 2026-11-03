@@ -5,6 +5,7 @@ largeObjects := (1 to: 5000) collect: [ :ignored | Object new ].
 server := PRCServer new.
 PRCClassCatalogService installOn: server dispatcher.
 PRCMethodCatalogService installOn: server dispatcher.
+PRCMethodChangeService installOn: server dispatcher.
 server dispatcher
 	register: 'echo' do: [ :value | value ];
 	register: 'exportObject' withSessionDo: [ :ignored :session |
@@ -23,6 +24,12 @@ server dispatcher
 		true ];
 	register: 'createdMethodExists' do: [ :ignored |
 		PRCEditFixture class selectors includes: #remoteClassCreated ];
+	register: 'touchLocalMethod' do: [ :ignored |
+		PRCEditFixture compile: 'value ^ 7' classified: #examples.
+		true ];
+	register: 'restoreLocalMethod' do: [ :ignored |
+		PRCEditFixture compile: 'value ^ 1' classified: #examples.
+		true ];
 	register: 'isOriginal' do: [ :value | value == remoteObject ];
 	register: 'nested' do: [ :value |
 		server sessions first call: 'double' with: value timeoutMilliseconds: 3000 ];

@@ -1,6 +1,6 @@
-# Pulsar Remote RPC (method creation)
+# Pulsar Remote RPC (method change notifications)
 
-Persistent, bidirectional RPC between two Pharo 14 images. Session-scoped references support explicit remote sends, leases, bounded page reads, opt-in class and method catalogs, and guarded method editing and creation.
+Persistent, bidirectional RPC between two Pharo 14 images. Session-scoped references support explicit remote sends, leases, bounded page reads, opt-in class and method catalogs, guarded method edits, and change notifications.
 
 ## Load
 
@@ -21,6 +21,7 @@ In the headless image:
 server := PRCServer new.
 PRCClassCatalogService installOn: server dispatcher.
 PRCMethodCatalogService installOn: server dispatcher.
+PRCMethodChangeService installOn: server dispatcher.
 server dispatcher register: 'ping' do: [ :ignored | 'pong' ].
 server startOnPort: 9000.
 "Later: server stop"
@@ -176,6 +177,21 @@ remote release: classReference timeoutMilliseconds: 3000.
 
 `Methods.create` parses the selector from the source, requires a nonempty protocol name, and rejects a selector already defined directly on that side with `AlreadyExists`. It returns `SyntaxError` or `CompileError` without reporting success when compilation fails. Instance and class sides are supported. It shares the service's compile lock with `Methods.compile`, so concurrent calls through that service cannot both create the same selector. An inherited method can intentionally be overridden because the duplicate check concerns direct definitions. Local edits and other invocation paths do not share this lock. Removal and renaming remain separate future operations.
 
+## Method change notifications
+
+Install `PRCMethodChangeService` on the headless dispatcher. Register the client handler before subscribing:
+
+```smalltalk
+dispatcher register: 'Methods.changed' do: [ :event |
+    "Refresh the affected method list or source in Pulsar."
+    Transcript show: (event at: 'className'); cr ].
+remote call: 'Methods.subscribe' with: nil timeoutMilliseconds: 3000.
+"Later:"
+remote call: 'Methods.unsubscribe' with: nil timeoutMilliseconds: 3000.
+```
+
+Events contain `className`, `side` (`instance` or `class`), `selector`, and `change` (`added`, `modified`, or `removed`). Pharo's system announcements drive them, so they include local edits in the headless image as well as edits made through this RPC service. A client receives events only after subscribing; repeated subscribe and unsubscribe calls are idempotent. Closing the connection removes its subscription, and the service stops listening to the image when its last client leaves. The event carries no method source: reopen a selector snapshot or read the method when needed. Notifications have no acknowledgement, replay, or ordering guarantee relative to a concurrent request; after reconnecting, subscribe again and refresh the visible state.
+
 ## Lifetime
 
 - Each exported ID has a 60-second lease. Using it or exporting the same object again renews its deadline. Lookup rejects an expired ID even before the periodic sweep removes it.
@@ -194,7 +210,7 @@ The defaults are intended for ordinary local use. `leaseMilliseconds:` and `main
 - Values: nil, booleans, signed 64-bit and unsigned 64-bit integers, Float64, UTF-8 strings, ByteArrays, arrays, maps with string keys, and explicit `PRCReference` or `PRCRemoteObject` instances. Nesting is limited to 64. Symbols become strings. Ordinary application handlers must still call `export:` for arbitrary object results.
 - Multiple requests may be outstanding. Timeouts remove pending IDs; late responses are discarded. Disconnect fails all pending calls. Notifications have no response. Handlers run in separate Pharo processes. An unsupported or oversized handler result yields a `ResultEncoding` error response without dropping the session.
 
-The MessagePack and frame classes remain value-only. Reference translation takes place at the session boundary. The handshake version remains 3; `Collection.page`, `Classes.open`, `Classes.resolve`, `Methods.open`, `Methods.source`, `Methods.read`, `Methods.compile`, and `Methods.create` are additional RPC methods. Both images need this release to use method creation. The 1 MiB frame limit remains in place for control messages.
+The MessagePack and frame classes remain value-only. Reference translation takes place at the session boundary. The handshake version remains 3; `Collection.page`, `Classes.open`, `Classes.resolve`, `Methods.open`, `Methods.source`, `Methods.read`, `Methods.compile`, `Methods.create`, `Methods.subscribe`, and `Methods.unsubscribe` are additional RPC methods. Both images need this release to use change notifications. The 1 MiB frame limit remains in place for control messages.
 
 ## Verification
 
@@ -204,13 +220,13 @@ Run the SUnit suite on a clean image:
 ./scripts/run-tests.sh /absolute/path/to/pharo /absolute/path/to/Pharo.image
 ```
 
-The 37-test suite covers wire round trips, concurrent requests, callbacks, session ownership, remote sends and leases, bounded pages, scalar iteration, large values, element lifetime, class and method catalog snapshots and expiry, source reads, guarded compilation, creation, and errors. To exercise two **independent** headless images:
+The 38-test suite covers wire round trips, concurrent requests, callbacks, session ownership, remote sends and leases, bounded pages, scalar iteration, large values, element lifetime, class and method catalog snapshots and expiry, source reads, guarded compilation, creation, change notifications, and cleanup. To exercise two **independent** headless images:
 
 ```bash
 ./scripts/two-image-smoke.sh /absolute/path/to/pharo /absolute/path/to/Pharo.image
 ```
 
-The script copies the image into a temporary directory, loads the package in each copy, runs a server and client on separate VMs, verifies renewal, lazy access to 5,000 objects, both catalogs, source reads, an edit and restore cycle, and method creation and cleanup, then removes the copies afterward.
+The script copies the image into a temporary directory, loads the package in each copy, runs a server and client on separate VMs, verifies renewal, lazy access to 5,000 objects, both catalogs, source reads, edit and create cycles, and notifications for local and remote method changes, then removes the copies afterward.
 
 ## Current limits
 

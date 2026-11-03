@@ -219,6 +219,18 @@ PRCConnection >> onClose: aBlock [
 	onClose := aBlock
 ]
 
+{ #category : #accessing }
+PRCConnection >> addOnClose: aBlock [
+	| alreadyClosed previous |
+	alreadyClosed := stateLock critical: [
+		running ifFalse: [ true ] ifTrue: [
+			previous := onClose.
+			onClose := previous ifNil: [ aBlock ] ifNotNil: [
+				[ previous value. aBlock value ] ].
+			false ] ].
+	alreadyClosed ifTrue: [ aBlock value ]
+]
+
 { #category : #sending }
 PRCConnection >> request: methodName with: parameters [
 	| call identifier message bytes |
