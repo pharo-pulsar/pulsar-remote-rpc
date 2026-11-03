@@ -1,6 +1,6 @@
-# Pulsar Remote RPC (class and method catalogs)
+# Pulsar Remote RPC (method source reads)
 
-Persistent, bidirectional RPC between two Pharo 14 images. Session-scoped references support explicit remote sends, leases, bounded page reads, and opt-in class and method catalogs.
+Persistent, bidirectional RPC between two Pharo 14 images. Session-scoped references support explicit remote sends, leases, bounded page reads, opt-in class and method catalogs, and read-only method source retrieval.
 
 ## Load
 
@@ -124,10 +124,21 @@ classMethods := remote collectionFor: (remote call: 'Methods.open' with:
     (Dictionary newFrom: { 'class' -> classReference. 'side' -> 'class' })
     timeoutMilliseconds: 3000).
 classMethods release.
+```
+
+The two sides list methods defined **directly** on the class or its metaclass, without inherited methods. Each opening snapshots and sorts selector names into one leased array; paging copies strings and creates no method handles. Changes to the method dictionary after opening do not affect that snapshot. The class handle and each snapshot have independent leases. Passing a non-class value, missing class, or unknown side produces a call error.
+
+Read the current source of one selected method using the same class reference:
+
+```smalltalk
+source := remote call: 'Methods.source' with: (Dictionary newFrom: {
+    'class' -> classReference.
+    'side' -> 'instance'.
+    'selector' -> 'yourMethod:' }) timeoutMilliseconds: 3000.
 remote release: classReference timeoutMilliseconds: 3000.
 ```
 
-The two sides list methods defined **directly** on the class or its metaclass, without inherited methods. Each opening snapshots and sorts selector names into one leased array; paging copies strings and creates no method handles. Changes to the method dictionary after opening do not affect that snapshot. The class handle and each snapshot have independent leases. Passing a non-class value, missing class, or unknown side produces a call error. Method source retrieval is a separate future slice.
+`Methods.source` returns a string by copy; it creates no method handle. The selector must be defined directly on the specified side. Missing, inherited, or invalid selectors produce a call error. A selector snapshot does not freeze method bodies: if a method changes after listing, source retrieval returns its **current** source. The existing 1 MiB frame limit applies; an oversized source returns a result-encoding error rather than a partial string.
 
 ## Lifetime
 
@@ -147,7 +158,7 @@ The defaults are intended for ordinary local use. `leaseMilliseconds:` and `main
 - Values: nil, booleans, signed 64-bit and unsigned 64-bit integers, Float64, UTF-8 strings, ByteArrays, arrays, maps with string keys, and explicit `PRCReference` or `PRCRemoteObject` instances. Nesting is limited to 64. Symbols become strings. Ordinary application handlers must still call `export:` for arbitrary object results.
 - Multiple requests may be outstanding. Timeouts remove pending IDs; late responses are discarded. Disconnect fails all pending calls. Notifications have no response. Handlers run in separate Pharo processes. An unsupported or oversized handler result yields a `ResultEncoding` error response without dropping the session.
 
-The MessagePack and frame classes remain value-only. Reference translation takes place at the session boundary. The handshake version remains 3; `Collection.page`, `Classes.open`, `Classes.resolve`, and `Methods.open` are additional RPC methods. Both images need this release to use the catalogs. The 1 MiB frame limit remains in place for control messages.
+The MessagePack and frame classes remain value-only. Reference translation takes place at the session boundary. The handshake version remains 3; `Collection.page`, `Classes.open`, `Classes.resolve`, `Methods.open`, and `Methods.source` are additional RPC methods. Both images need this release to use method source reads. The 1 MiB frame limit remains in place for control messages.
 
 ## Verification
 
@@ -157,13 +168,13 @@ Run the SUnit suite on a clean image:
 ./scripts/run-tests.sh /absolute/path/to/pharo /absolute/path/to/Pharo.image
 ```
 
-The 34-test suite covers wire round trips, concurrent requests, callbacks, session ownership, remote sends and leases, bounded pages, scalar iteration, large values, element lifetime, and class and method catalog snapshots and expiry. To exercise two **independent** headless images:
+The 35-test suite covers wire round trips, concurrent requests, callbacks, session ownership, remote sends and leases, bounded pages, scalar iteration, large values, element lifetime, class and method catalog snapshots and expiry, and method source reads. To exercise two **independent** headless images:
 
 ```bash
 ./scripts/two-image-smoke.sh /absolute/path/to/pharo /absolute/path/to/Pharo.image
 ```
 
-The script copies the image into a temporary directory, loads the package in each copy, runs a server and client on separate VMs, verifies renewal, lazy access to 5,000 objects, and both catalogs, then removes the copies afterward.
+The script copies the image into a temporary directory, loads the package in each copy, runs a server and client on separate VMs, verifies renewal, lazy access to 5,000 objects, both catalogs, and method source reads, then removes the copies afterward.
 
 ## Current limits
 

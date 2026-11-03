@@ -1,4 +1,4 @@
-| directory port dispatcher client calls blob localObject localReference remoteReference proxy liveReference liveProxy collection item page classNames classProxy classReference methods instancePage classPage |
+| directory port dispatcher client calls blob localObject localReference remoteReference proxy liveReference liveProxy collection item page classNames classProxy classReference methods instancePage classPage source |
 directory := FileLocator workingDirectory.
 port := (directory / 'ready.txt') readStreamDo: [ :stream | stream upToEnd asInteger ].
 dispatcher := PRCDispatcher new.
@@ -85,6 +85,14 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 	((classPage at: 'items') includes: 'installOn:')
 		ifFalse: [ Error signal: 'Class method catalog failed' ].
 	methods release.
+	source := client call: 'Methods.source' with: (Dictionary newFrom: {
+		'class' -> classReference. 'side' -> 'instance'. 'selector' -> 'source:in:' }) timeoutMilliseconds: 3000.
+	(source = (PRCMethodCatalogService >> #source:in:) sourceCode)
+		ifFalse: [ Error signal: 'Instance method source failed' ].
+	source := client call: 'Methods.source' with: (Dictionary newFrom: {
+		'class' -> classReference. 'side' -> 'class'. 'selector' -> 'installOn:' }) timeoutMilliseconds: 3000.
+	(source = (PRCMethodCatalogService class >> #installOn:) sourceCode)
+		ifFalse: [ Error signal: 'Class method source failed' ].
 	client release: classReference timeoutMilliseconds: 3000.
 	Transcript show: 'Two-image RPC smoke passed'; cr.
 ] ensure: [

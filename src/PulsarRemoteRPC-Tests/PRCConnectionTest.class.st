@@ -482,3 +482,33 @@ PRCConnectionTest >> testMethodCatalogSnapshotStableAndExpires [
 	self should: [ names pageFrom: 1 count: 1 ] raise: Error.
 	self assert: client isRunning
 ]
+
+{ #category : #tests }
+PRCConnectionTest >> testMethodSourceBothSidesAndErrors [
+	| owner classReference instanceSource classSource parameters |
+	PRCClassCatalogService installOn: server dispatcher.
+	PRCMethodCatalogService installOn: server dispatcher.
+	owner := server sessions first.
+	classReference := client call: 'Classes.resolve' with: 'PRCMethodCatalogService' timeoutMilliseconds: 3000.
+	parameters := Dictionary newFrom: {
+		'class' -> classReference. 'side' -> 'instance'. 'selector' -> 'source:in:' }.
+	instanceSource := client call: 'Methods.source' with: parameters timeoutMilliseconds: 3000.
+	self assert: instanceSource equals: (PRCMethodCatalogService >> #source:in:) sourceCode.
+	parameters at: 'side' put: 'class'.
+	parameters at: 'selector' put: 'installOn:'.
+	classSource := client call: 'Methods.source' with: parameters timeoutMilliseconds: 3000.
+	self assert: classSource equals: (PRCMethodCatalogService class >> #installOn:) sourceCode.
+	self assert: owner exportedCount equals: 1.
+	parameters at: 'selector' put: 'yourself'.
+	self should: [ client call: 'Methods.source' with: parameters timeoutMilliseconds: 3000 ] raise: Error.
+	parameters at: 'selector' put: 'missingSelector'.
+	self should: [ client call: 'Methods.source' with: parameters timeoutMilliseconds: 3000 ] raise: Error.
+	parameters at: 'selector' put: 3.
+	self should: [ client call: 'Methods.source' with: parameters timeoutMilliseconds: 3000 ] raise: Error.
+	parameters at: 'selector' put: 'installOn:'.
+	parameters at: 'side' put: 'invalid'.
+	self should: [ client call: 'Methods.source' with: parameters timeoutMilliseconds: 3000 ] raise: Error.
+	self assert: (client release: classReference timeoutMilliseconds: 3000).
+	self should: [ client call: 'Methods.source' with: parameters timeoutMilliseconds: 3000 ] raise: Error.
+	self assert: client isRunning
+]
