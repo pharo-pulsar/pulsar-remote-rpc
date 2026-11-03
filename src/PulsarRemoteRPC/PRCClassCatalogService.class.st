@@ -27,7 +27,8 @@ PRCClassCatalogService >> classesBlock: aBlock [
 PRCClassCatalogService >> installOn: aDispatcher [
 	aDispatcher
 		register: 'Classes.open' withSessionDo: [ :ignored :session | self openIn: session ];
-		register: 'Classes.resolve' withSessionDo: [ :name :session | self resolve: name in: session ].
+		register: 'Classes.resolve' withSessionDo: [ :name :session | self resolve: name in: session ];
+		register: 'Classes.details' withSessionDo: [ :aClass :session | self detailsFor: aClass ].
 	^ self
 ]
 
@@ -48,4 +49,17 @@ PRCClassCatalogService >> resolve: name in: session [
 		detect: [ :each | each name asString = name ]
 		ifNone: [ self error: 'Unknown class: ', name ].
 	^ session export: aClass
+]
+
+{ #category : #operations }
+PRCClassCatalogService >> detailsFor: aClass [
+	(aClass isKindOf: Class)
+		ifFalse: [ self error: 'Expected a class reference' ].
+	^ Dictionary newFrom: {
+		'name' -> aClass name asString.
+		'superclass' -> (aClass superclass ifNotNil: [ :parent | parent name asString ]).
+		'package' -> aClass packageName asString.
+		'instanceVariables' -> (aClass instVarNames collect: [ :name | name asString ]).
+		'classInstanceVariables' -> (aClass class instVarNames collect: [ :name | name asString ]).
+		'classVariables' -> (aClass classVarNames collect: [ :name | name asString ]) }
 ]

@@ -435,6 +435,30 @@ PRCConnectionTest >> testClassCatalogSnapshotExpiresWithoutClosingSession [
 ]
 
 { #category : #tests }
+PRCConnectionTest >> testClassDetailsCopiesMetadataWithoutNewReferences [
+	| owner reference details root |
+	PRCClassCatalogService installOn: server dispatcher.
+	owner := server sessions first.
+	reference := client call: 'Classes.resolve' with: 'PRCConnection' timeoutMilliseconds: 3000.
+	self assert: owner exportedCount equals: 1.
+	details := client call: 'Classes.details' with: reference timeoutMilliseconds: 3000.
+	self assert: (details at: 'name') equals: 'PRCConnection'.
+	self assert: (details at: 'superclass') equals: 'Object'.
+	self assert: (details at: 'package') equals: 'PulsarRemoteRPC'.
+	self assert: ((details at: 'instanceVariables') includes: 'socket').
+	self assert: (details at: 'classInstanceVariables') equals: #().
+	self assert: (details at: 'classVariables') equals: #().
+	self assert: owner exportedCount equals: 1.
+	self should: [ client call: 'Classes.details' with: 'PRCConnection' timeoutMilliseconds: 3000 ] raise: Error.
+	self should: [ client call: 'Classes.details' with: nil timeoutMilliseconds: 3000 ] raise: Error.
+	self assert: (client release: reference timeoutMilliseconds: 3000).
+	self assert: owner exportedCount equals: 0.
+	root := client call: 'Classes.resolve' with: 'ProtoObject' timeoutMilliseconds: 3000.
+	self assert: ((client call: 'Classes.details' with: root timeoutMilliseconds: 3000) at: 'superclass') isNil.
+	self assert: (client release: root timeoutMilliseconds: 3000)
+]
+
+{ #category : #tests }
 PRCConnectionTest >> testMethodCatalogBothSidesAndValidation [
 	| classReference instanceNames classNames owner |
 	PRCClassCatalogService installOn: server dispatcher.

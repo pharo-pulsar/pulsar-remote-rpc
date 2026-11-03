@@ -107,6 +107,19 @@ classProxy send: #name withArguments: #() timeoutMilliseconds: 3000. "'Object'"
 classProxy release.
 ```
 
+`Classes.details` takes a resolved class reference and copies its current metadata in one map, with no additional remote handles:
+
+```smalltalk
+classReference := remote call: 'Classes.resolve' with: 'Object' timeoutMilliseconds: 3000.
+details := remote call: 'Classes.details' with: classReference timeoutMilliseconds: 3000.
+details at: 'superclass'. "Superclass name, or nil for a root class"
+details at: 'package'. "Package name"
+details at: 'instanceVariables'. "Direct instance variable names"
+remote release: classReference timeoutMilliseconds: 3000.
+```
+
+The result also includes `name`, `classInstanceVariables`, and `classVariables`. Variable lists contain names declared directly by the class or its metaclass, without inherited variables. Names are strings. Details describe the class when requested; they are copied values, so subsequent class changes do not change an earlier result. An invalid or expired class reference produces a call error.
+
 `Classes.open` takes O(n) work in the owner image to enumerate and sort ordinary classes, but one handle is exported regardless of catalog size. Each page sends only requested names. The array freezes membership and order for that opening, even if the image's class set changes afterward. `Classes.resolve` looks up the current class set by exact name and exports that class as its own leased handle; a removed class or an invalid name yields a call error. A catalog and resolved class have independent lifetimes. The catalog is an explicit service because exposing the image's class list and class objects grants powerful remote invocation capabilities.
 
 ## Method catalog
@@ -237,7 +250,7 @@ The defaults are intended for ordinary local use. `leaseMilliseconds:` and `main
 - Values: nil, booleans, signed 64-bit and unsigned 64-bit integers, Float64, UTF-8 strings, ByteArrays, arrays, maps with string keys, and explicit `PRCReference` or `PRCRemoteObject` instances. Nesting is limited to 64. Symbols become strings. Ordinary application handlers must still call `export:` for arbitrary object results.
 - Multiple requests may be outstanding. Timeouts remove pending IDs; late responses are discarded. Disconnect fails all pending calls. Notifications have no response. Handlers run in separate Pharo processes. An unsupported or oversized handler result yields a `ResultEncoding` error response without dropping the session.
 
-The MessagePack and frame classes remain value-only. Reference translation takes place at the session boundary. The handshake version remains 3; `Collection.page`, `Classes.open`, `Classes.resolve`, `Methods.protocols`, `Methods.open`, `Methods.source`, `Methods.read`, `Methods.compile`, `Methods.create`, `Methods.remove`, `Methods.subscribe`, and `Methods.unsubscribe` are additional RPC methods. Both images need this release to use protocol discovery and filtering. The 1 MiB frame limit remains in place for control messages.
+The MessagePack and frame classes remain value-only. Reference translation takes place at the session boundary. The handshake version remains 3; `Collection.page`, `Classes.open`, `Classes.resolve`, `Classes.details`, `Methods.protocols`, `Methods.open`, `Methods.source`, `Methods.read`, `Methods.compile`, `Methods.create`, `Methods.remove`, `Methods.subscribe`, and `Methods.unsubscribe` are additional RPC methods. Both images need this release to use class details. The 1 MiB frame limit remains in place for control messages.
 
 ## Verification
 
@@ -247,13 +260,13 @@ Run the SUnit suite on a clean image:
 ./scripts/run-tests.sh /absolute/path/to/pharo /absolute/path/to/Pharo.image
 ```
 
-The 40-test suite covers wire round trips, concurrent requests, callbacks, session ownership, remote sends and leases, bounded pages, scalar iteration, large values, element lifetime, class and method catalog snapshots and expiry, protocol discovery and filtering, source reads, guarded compilation, creation, removal, change notifications, and cleanup. To exercise two **independent** headless images:
+The 41-test suite covers wire round trips, concurrent requests, callbacks, session ownership, remote sends and leases, bounded pages, scalar iteration, large values, element lifetime, class metadata and catalog snapshots and expiry, protocol discovery and filtering, source reads, guarded compilation, creation, removal, change notifications, and cleanup. To exercise two **independent** headless images:
 
 ```bash
 ./scripts/two-image-smoke.sh /absolute/path/to/pharo /absolute/path/to/Pharo.image
 ```
 
-The script copies the image into a temporary directory, loads the package in each copy, runs a server and client on separate VMs, verifies renewal, lazy access to 5,000 objects, both catalogs, protocol discovery and filtering, source reads, edit and create cycles, guarded method removal, and notifications for local and remote changes, then removes the copies afterward.
+The script copies the image into a temporary directory, loads the package in each copy, runs a server and client on separate VMs, verifies renewal, lazy access to 5,000 objects, both catalogs, class details, protocol discovery and filtering, source reads, edit and create cycles, guarded method removal, and notifications for local and remote changes, then removes the copies afterward.
 
 ## Current limits
 

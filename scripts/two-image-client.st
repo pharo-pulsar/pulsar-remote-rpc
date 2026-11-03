@@ -1,4 +1,4 @@
-| directory port dispatcher client calls blob localObject localReference remoteReference proxy liveReference liveProxy collection item page classNames classProxy classReference methods protocols instancePage classPage source editReference editParams editRead editResult editProxy createParams createResult removeParams createdRevision events eventSignal event |
+| directory port dispatcher client calls blob localObject localReference remoteReference proxy liveReference liveProxy collection item page classNames classProxy classReference details methods protocols instancePage classPage source editReference editParams editRead editResult editProxy createParams createResult removeParams createdRevision events eventSignal event |
 directory := FileLocator workingDirectory.
 port := (directory / 'ready.txt') readStreamDo: [ :stream | stream upToEnd asInteger ].
 dispatcher := PRCDispatcher new.
@@ -78,6 +78,11 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 	classNames release.
 	classProxy release.
 	classReference := client call: 'Classes.resolve' with: 'PRCMethodCatalogService' timeoutMilliseconds: 3000.
+	details := client call: 'Classes.details' with: classReference timeoutMilliseconds: 3000.
+	((details at: 'superclass') = 'Object' and: [
+		(details at: 'package') = 'PulsarRemoteRPC' and: [
+		(details at: 'instanceVariables') includes: 'selectorsBlock' ] ])
+		ifFalse: [ Error signal: 'Class metadata failed' ].
 	methods := client collectionFor: (client call: 'Methods.open' with:
 		(Dictionary newFrom: { 'class' -> classReference. 'side' -> 'instance' }) timeoutMilliseconds: 3000).
 	instancePage := methods pageFrom: 1 count: 128.
