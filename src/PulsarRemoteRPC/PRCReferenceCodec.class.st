@@ -30,6 +30,8 @@ PRCReferenceCodec >> encode: aValue [
 { #category : #encoding }
 PRCReferenceCodec >> encode: aValue depth: depth [
 	depth >= 64 ifTrue: [ self error: 'RPC nesting limit exceeded' ].
+	(aValue isKindOf: PRCRemoteObject) ifTrue: [
+		^ self encode: aValue reference depth: depth ].
 	(aValue isKindOf: PRCReference) ifTrue: [
 		self validate: aValue.
 		^ aValue asWireValue ].

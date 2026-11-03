@@ -38,6 +38,18 @@ PRCObjectRegistry >> size [
 ]
 
 { #category : #lifecycle }
+PRCObjectRegistry >> releaseId: anIdentifier [
+	^ lock critical: [
+		| object |
+		(objectsById includesKey: anIdentifier)
+			ifTrue: [
+				object := objectsById removeKey: anIdentifier.
+				idsByObject removeKey: object ifAbsent: [ ].
+				true ]
+			ifFalse: [ false ] ]
+]
+
+{ #category : #lifecycle }
 PRCObjectRegistry >> clear [
 	lock critical: [ objectsById removeAll. idsByObject removeAll ]
 ]

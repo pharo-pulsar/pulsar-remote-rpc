@@ -144,3 +144,90 @@ PRCConnectionTest >> testReferencesCannotCrossSessionsAndClearOnClose [
 	self assert: client exportedCount equals: 0.
 	self should: [ client export: Object new ] raise: Error
 ]
+
+{ #category : #tests }
+PRCConnectionTest >> testExplicitRemoteSendsAndIdentity [
+	| object reference proxy again |
+	object := OrderedCollection with: 'one'.
+	server dispatcher register: 'model' withSessionDo: [ :ignored :session |
+		session export: object ].
+	reference := client call: 'model' with: nil timeoutMilliseconds: 3000.
+	proxy := client proxyFor: reference.
+	self assert: (proxy send: #size withArguments: #() timeoutMilliseconds: 3000) equals: 1.
+	self assert: (proxy send: #add: withArguments: { 'two' } timeoutMilliseconds: 3000) equals: 'two'.
+	self assert: (proxy send: #at: withArguments: { 2 } timeoutMilliseconds: 3000) equals: 'two'.
+	again := proxy send: #yourself withArguments: #() timeoutMilliseconds: 3000.
+	self assert: again equals: proxy.
+	self assert: (server sessions first exportedCount) equals: 1.
+	self assert: (proxy send: #size withArguments: #() timeoutMilliseconds: 3000) equals: 2.
+	self assert: object size equals: 2
+]
+
+{ #category : #tests }
+PRCConnectionTest >> testObjectResultsBecomeReferencesWithoutTraversingArray [
+	| object array proxy element |
+	object := OrderedCollection with: 42.
+	array := Array with: object.
+	server dispatcher register: 'array' withSessionDo: [ :ignored :session |
+		session export: array ].
+	proxy := client proxyFor: (client call: 'array' with: nil timeoutMilliseconds: 3000).
+	self assert: (server sessions first exportedCount) equals: 1.
+	element := proxy send: #first withArguments: #() timeoutMilliseconds: 3000.
+	self assert: (element isKindOf: PRCRemoteObject).
+	self assert: (element metadata at: 'className') equals: 'OrderedCollection'.
+	self assert: (element send: #first withArguments: #() timeoutMilliseconds: 3000) equals: 42.
+	self assert: (server sessions first exportedCount) equals: 2
+]
+
+{ #category : #tests }
+PRCConnectionTest >> testExplicitReleaseRevokesAliasesWithoutClosingSession [
+	| object reference proxy alias |
+	object := OrderedCollection with: 1.
+	server dispatcher register: 'model' withSessionDo: [ :ignored :session |
+		session export: object ].
+	reference := client call: 'model' with: nil timeoutMilliseconds: 3000.
+	proxy := client proxyFor: reference.
+	alias := client proxyFor: reference.
+	self assert: proxy release.
+	self deny: proxy release.
+	self assert: (server sessions first exportedCount) equals: 0.
+	self should: [ proxy send: #size withArguments: #() timeoutMilliseconds: 3000 ] raise: Error.
+	self should: [ alias send: #size withArguments: #() timeoutMilliseconds: 3000 ] raise: Error.
+	self deny: (client release: reference timeoutMilliseconds: 3000).
+	self assert: (client call: 'echo' with: 7 timeoutMilliseconds: 3000) equals: 7
+]
+
+{ #category : #tests }
+PRCConnectionTest >> testInvocationFailureAndBidirectionalCallback [
+	| localObject remoteObject reference proxy |
+	localObject := OrderedCollection with: 1 with: 2.
+	reference := client export: localObject.
+	server dispatcher register: 'callClientObject' withSessionDo: [ :value :session |
+		(session proxyFor: value)
+			send: #size withArguments: #() timeoutMilliseconds: 3000 ].
+	self assert: (client call: 'callClientObject' with: reference timeoutMilliseconds: 3000)
+		equals: 2.
+	remoteObject := OrderedCollection with: 'still here'.
+	server dispatcher register: 'model' withSessionDo: [ :ignored :session |
+		session export: remoteObject ].
+	proxy := client proxyFor: (client call: 'model' with: nil timeoutMilliseconds: 3000).
+	self should: [ proxy send: #notASelector withArguments: #() timeoutMilliseconds: 3000 ] raise: Error.
+	self assert: (proxy send: #size withArguments: #() timeoutMilliseconds: 3000) equals: 1
+]
+
+{ #category : #tests }
+PRCConnectionTest >> testProxyArgumentReturnsToOwningImage [
+	| collection object collectionProxy objectProxy returned |
+	collection := OrderedCollection new.
+	object := Object new.
+	server dispatcher register: 'collection' withSessionDo: [ :ignored :session |
+		session export: collection ].
+	server dispatcher register: 'object' withSessionDo: [ :ignored :session |
+		session export: object ].
+	collectionProxy := client proxyFor: (client call: 'collection' with: nil timeoutMilliseconds: 3000).
+	objectProxy := client proxyFor: (client call: 'object' with: nil timeoutMilliseconds: 3000).
+	returned := collectionProxy send: #add: withArguments: { objectProxy } timeoutMilliseconds: 3000.
+	self assert: returned equals: objectProxy.
+	self assert: collection first identicalTo: object.
+	self assert: (server sessions first exportedCount) equals: 2
+]

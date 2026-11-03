@@ -1,4 +1,4 @@
-| directory port dispatcher client calls blob localObject localReference remoteReference |
+| directory port dispatcher client calls blob localObject localReference remoteReference proxy |
 directory := FileLocator workingDirectory.
 port := (directory / 'ready.txt') readStreamDo: [ :stream | stream upToEnd asInteger ].
 dispatcher := PRCDispatcher new.
@@ -23,6 +23,16 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 		ifFalse: [ Error signal: 'Remote object did not arrive as a reference' ].
 	(client call: 'isOriginal' with: remoteReference timeoutMilliseconds: 3000)
 		ifFalse: [ Error signal: 'Owner did not resolve its own reference' ].
+	proxy := client proxyFor: remoteReference.
+	(proxy send: #add: withArguments: { 'another' } timeoutMilliseconds: 3000) = 'another'
+		ifFalse: [ Error signal: 'Remote mutation failed' ].
+	(proxy send: #size withArguments: #() timeoutMilliseconds: 3000) = 2
+		ifFalse: [ Error signal: 'Remote size failed' ].
+	(proxy send: #yourself withArguments: #() timeoutMilliseconds: 3000) = proxy
+		ifFalse: [ Error signal: 'Remote identity changed' ].
+	proxy release ifFalse: [ Error signal: 'Remote release failed' ].
+	(client release: remoteReference timeoutMilliseconds: 3000)
+		ifTrue: [ Error signal: 'Released reference still exists' ].
 	Transcript show: 'Two-image RPC smoke passed'; cr.
 ] ensure: [
 	client close.

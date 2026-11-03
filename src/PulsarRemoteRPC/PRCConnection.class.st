@@ -10,7 +10,7 @@ Class {
 { #category : #'instance creation' }
 PRCConnection class >> connectTo: host port: port dispatcher: aDispatcher [
 	| socket connection |
-	(#('127.0.0.1' 'localhost') includes: host) ifFalse: [ self error: 'V1 permits loopback connections only' ].
+	(#('127.0.0.1' 'localhost') includes: host) ifFalse: [ self error: 'RPC permits loopback connections only' ].
 	socket := Socket newTCP: SocketAddressInformation addressFamilyINET4.
 	[ socket connectTo: (NetNameResolver addressForName: host) port: port.
 		connection := self onSocket: socket dispatcher: aDispatcher.
@@ -34,6 +34,7 @@ PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
 	nextId := 1.
 	localEndpointId := UUID new asString.
 	objectRegistry := PRCObjectRegistry new.
+	PRCObjectService installOn: dispatcher.
 	running := false.
 	^ self
 ]
@@ -99,6 +100,42 @@ PRCConnection >> export: anObject [
 	^ PRCReference
 		session: sessionId owner: localEndpointId id: identifier
 		metadata: (Dictionary newFrom: { 'className' -> anObject class name asString })
+]
+
+{ #category : #references }
+PRCConnection >> objectAtExportedId: anIdentifier [
+	^ stateLock critical: [
+		running ifFalse: [ self error: 'RPC connection closed' ].
+		objectRegistry objectAt: anIdentifier ]
+]
+
+{ #category : #references }
+PRCConnection >> releaseExportedId: anIdentifier [
+	^ stateLock critical: [
+		running ifFalse: [ self error: 'RPC connection closed' ].
+		objectRegistry releaseId: anIdentifier ]
+]
+
+{ #category : #references }
+PRCConnection >> proxyFor: aReference [
+	self validateRemoteReference: aReference.
+	^ PRCRemoteObject on: self reference: aReference
+]
+
+{ #category : #references }
+PRCConnection >> validateRemoteReference: aReference [
+	(aReference isKindOf: PRCReference) ifFalse: [ self error: 'Expected an RPC reference' ].
+	self isRunning ifFalse: [ self error: 'RPC connection closed' ].
+	aReference sessionId = sessionId ifFalse: [ self error: 'Reference belongs to another RPC session' ].
+	aReference ownerId = remoteEndpointId ifFalse: [ self error: 'Reference is not owned by the peer' ]
+]
+
+{ #category : #references }
+PRCConnection >> release: aReference timeoutMilliseconds: milliseconds [
+	self validateRemoteReference: aReference.
+	^ self call: 'Object.release' with: (Dictionary newFrom: {
+		'session' -> aReference sessionId. 'owner' -> aReference ownerId.
+		'target' -> aReference identifier }) timeoutMilliseconds: milliseconds
 ]
 
 { #category : #accessing }
