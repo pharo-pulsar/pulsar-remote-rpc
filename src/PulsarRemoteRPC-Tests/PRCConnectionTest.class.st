@@ -89,3 +89,58 @@ PRCConnectionTest >> testClosedSessionIsRemovedFromServer [
 		(Delay forMilliseconds: 50) wait ].
 	self assert: server sessions isEmpty
 ]
+
+{ #category : #tests }
+PRCConnectionTest >> testSessionAwareHandlerAndReferenceRoundTrip [
+	| object reference result lookup |
+	object := OrderedCollection with: 'one'.
+	reference := client export: object.
+	self assert: (client export: object) equals: reference.
+	lookup := Dictionary new.
+	lookup at: reference put: 'same object'.
+	self assert: (lookup at: (client export: object)) equals: 'same object'.
+	self assert: client exportedCount equals: 1.
+	server dispatcher register: 'roundTrip' withSessionDo: [ :parameters :session |
+		self assert: session sessionId equals: client sessionId.
+		self assert: parameters isArray.
+		self assert: (parameters first at: 'item') ownerId equals: session remoteEndpointId.
+		parameters ].
+	result := client
+		call: 'roundTrip'
+		with: { Dictionary newFrom: { 'item' -> reference } }
+		timeoutMilliseconds: 3000.
+	self assert: (result first at: 'item') identicalTo: object
+]
+
+{ #category : #tests }
+PRCConnectionTest >> testServerExportAndReferenceBackToOwner [
+	| object reference |
+	object := OrderedCollection with: 'remote'.
+	server dispatcher register: 'exportObject' withSessionDo: [ :ignored :session |
+		session export: object ].
+	server dispatcher register: 'isOriginal' do: [ :value | value == object ].
+	reference := client call: 'exportObject' with: nil timeoutMilliseconds: 3000.
+	self assert: (reference isKindOf: PRCReference).
+	self assert: (reference metadata at: 'className') equals: 'OrderedCollection'.
+	self assert: reference ownerId equals: client remoteEndpointId.
+	self assert: (client call: 'isOriginal' with: reference timeoutMilliseconds: 3000)
+]
+
+{ #category : #tests }
+PRCConnectionTest >> testReferencesCannotCrossSessionsAndClearOnClose [
+	| other reference |
+	reference := client export: Object new.
+	other := PRCConnection
+		connectTo: '127.0.0.1' port: server port dispatcher: PRCDispatcher new.
+	[
+		self deny: (client sessionId = other sessionId).
+		self should: [ other request: 'echo' with: reference ] raise: Error.
+		self should: [ other request: 'echo' with: (Dictionary newFrom: {
+			'$prc' -> 'ref' }) ] raise: Error.
+		self assert: (other call: 'echo' with: 7 timeoutMilliseconds: 3000) equals: 7
+	] ensure: [ other close ].
+	self assert: client exportedCount equals: 1.
+	client close.
+	self assert: client exportedCount equals: 0.
+	self should: [ client export: Object new ] raise: Error
+]

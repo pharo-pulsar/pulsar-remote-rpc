@@ -17,13 +17,24 @@ PRCDispatcher >> initialize [
 { #category : #registration }
 PRCDispatcher >> register: methodName do: aBlock [
 	methodName isString ifFalse: [ self error: 'RPC method name must be a string' ].
+	lock critical: [ handlers at: methodName put: [ :parameters :session | aBlock value: parameters ] ]
+]
+
+{ #category : #registration }
+PRCDispatcher >> register: methodName withSessionDo: aBlock [
+	methodName isString ifFalse: [ self error: 'RPC method name must be a string' ].
 	lock critical: [ handlers at: methodName put: aBlock ]
 ]
 
 { #category : #dispatching }
 PRCDispatcher >> dispatch: methodName with: parameters [
+	^ self dispatch: methodName with: parameters in: nil
+]
+
+{ #category : #dispatching }
+PRCDispatcher >> dispatch: methodName with: parameters in: aConnection [
 	| block |
 	block := lock critical: [ handlers at: methodName ifAbsent: [ nil ] ].
 	block ifNil: [ self error: 'Unknown RPC method: ', methodName ].
-	^ block value: parameters
+	^ block value: parameters value: aConnection
 ]

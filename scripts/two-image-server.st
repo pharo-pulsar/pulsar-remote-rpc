@@ -1,8 +1,12 @@
-| server directory |
+| server directory remoteObject |
 directory := FileLocator workingDirectory.
+remoteObject := OrderedCollection with: 'remote'.
 server := PRCServer new.
 server dispatcher
 	register: 'echo' do: [ :value | value ];
+	register: 'exportObject' withSessionDo: [ :ignored :session |
+		session export: remoteObject ];
+	register: 'isOriginal' do: [ :value | value == remoteObject ];
 	register: 'nested' do: [ :value |
 		server sessions first call: 'double' with: value timeoutMilliseconds: 3000 ];
 	register: 'fail' do: [ :ignored | Error signal: 'intentional failure' ].
