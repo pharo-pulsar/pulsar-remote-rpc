@@ -1,4 +1,4 @@
-"Opt-in selector snapshots and source reads for methods defined directly on a class."
+"Opt-in method browsing and guarded edits for one class and side."
 Class {
 	#name : #PRCMethodCatalogService,
 	#superclass : #Object,
@@ -35,7 +35,9 @@ PRCMethodCatalogService >> installOn: aDispatcher [
 		register: 'Methods.read' withSessionDo: [ :parameters :session |
 			self read: parameters in: session ];
 		register: 'Methods.compile' withSessionDo: [ :parameters :session |
-			self compile: parameters in: session ].
+			self compile: parameters in: session ];
+		register: 'Methods.create' withSessionDo: [ :parameters :session |
+			self create: parameters in: session ].
 	^ self
 ]
 
@@ -128,4 +130,34 @@ PRCMethodCatalogService >> compile: source expected: expected selector: selector
 			'message' -> error messageText } ].
 	updated := (target compiledMethodAt: selector) sourceCode.
 	^ Dictionary newFrom: { 'ok' -> true. 'revision' -> (self revisionFor: updated) }
+]
+
+{ #category : #operations }
+PRCMethodCatalogService >> create: parameters in: session [
+	| target source protocol |
+	target := self targetFor: parameters.
+	source := parameters at: 'source' ifAbsent: [ nil ].
+	protocol := parameters at: 'protocol' ifAbsent: [ nil ].
+	((source isString and: [ source isEmpty not ])
+		and: [ protocol isString and: [ protocol isEmpty not ] ])
+		ifFalse: [ self error: 'Expected method source and a protocol name' ].
+	^ compileLock critical: [ self create: source classified: protocol in: target ]
+]
+
+{ #category : #compilation }
+PRCMethodCatalogService >> create: source classified: protocol in: target [
+	| parsed selector updated |
+	parsed := [ OCParser parseMethod: source ] on: Error do: [ :error |
+		^ Dictionary newFrom: { 'ok' -> false. 'code' -> 'SyntaxError'.
+			'message' -> error messageText } ].
+	selector := parsed selector.
+	(target selectors includes: selector) ifTrue: [
+		^ Dictionary newFrom: { 'ok' -> false. 'code' -> 'AlreadyExists'.
+			'message' -> 'Method is already defined on this side' } ].
+	[ target compile: source classified: protocol ] on: Error do: [ :error |
+		^ Dictionary newFrom: { 'ok' -> false. 'code' -> 'CompileError'.
+			'message' -> error messageText } ].
+	updated := (target compiledMethodAt: selector) sourceCode.
+	^ Dictionary newFrom: { 'ok' -> true. 'selector' -> selector asString.
+		'revision' -> (self revisionFor: updated) }
 ]

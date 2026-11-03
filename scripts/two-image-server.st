@@ -17,6 +17,12 @@ server dispatcher
 		true ];
 	register: 'exportedCount' withSessionDo: [ :ignored :session |
 		session exportedCount ];
+	register: 'cleanupCreatedMethod' do: [ :ignored |
+		(PRCEditFixture class selectors includes: #remoteClassCreated)
+			ifTrue: [ PRCEditFixture class removeSelector: #remoteClassCreated ].
+		true ];
+	register: 'createdMethodExists' do: [ :ignored |
+		PRCEditFixture class selectors includes: #remoteClassCreated ];
 	register: 'isOriginal' do: [ :value | value == remoteObject ];
 	register: 'nested' do: [ :value |
 		server sessions first call: 'double' with: value timeoutMilliseconds: 3000 ];

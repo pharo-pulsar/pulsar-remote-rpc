@@ -559,3 +559,51 @@ PRCConnectionTest >> testMethodCompileChecksRevisionAndPreservesProtocol [
 		PRCEditFixture compile: original classified: instanceProtocol.
 		PRCEditFixture class compile: (classRead at: 'source') classified: classProtocol ]
 ]
+
+{ #category : #tests }
+PRCConnectionTest >> testMethodCreateBothSidesAndDuplicateProtection [
+	| classReference params result duplicate methods |
+	PRCClassCatalogService installOn: server dispatcher.
+	PRCMethodCatalogService installOn: server dispatcher.
+	classReference := client call: 'Classes.resolve' with: 'PRCEditFixture' timeoutMilliseconds: 3000.
+	params := Dictionary newFrom: {
+		'class' -> classReference. 'side' -> 'instance'.
+		'protocol' -> 'remote-examples'. 'source' -> 'remoteCreated ^ 17' }.
+	[ 
+		params at: 'source' put: 'brokenMethod ^ ('.
+		result := client call: 'Methods.create' with: params timeoutMilliseconds: 3000.
+		self assert: (result at: 'code') equals: 'SyntaxError'.
+		self deny: (PRCEditFixture selectors includes: #brokenMethod).
+		params at: 'source' put: 'remoteCreated ^ 17'.
+		result := client call: 'Methods.create' with: params timeoutMilliseconds: 3000.
+		self assert: (result at: 'ok').
+		self assert: (result at: 'selector') equals: 'remoteCreated'.
+		self assert: PRCEditFixture new remoteCreated equals: 17.
+		self assert: (PRCEditFixture protocolOfSelector: #remoteCreated) name equals: #'remote-examples'.
+		self assert: (result at: 'revision') equals:
+			((client call: 'Methods.read' with: (Dictionary newFrom: {
+				'class' -> classReference. 'side' -> 'instance'. 'selector' -> 'remoteCreated' })
+				timeoutMilliseconds: 3000) at: 'revision').
+		params at: 'source' put: 'remoteCreated ^ 99'.
+		duplicate := client call: 'Methods.create' with: params timeoutMilliseconds: 3000.
+		self assert: (duplicate at: 'code') equals: 'AlreadyExists'.
+		self assert: PRCEditFixture new remoteCreated equals: 17.
+		methods := client collectionFor: (client call: 'Methods.open' with: (Dictionary newFrom: {
+			'class' -> classReference. 'side' -> 'instance' }) timeoutMilliseconds: 3000).
+		self assert: (((methods pageFrom: 1 count: 128) at: 'items') includes: 'remoteCreated').
+		methods release.
+		params at: 'side' put: 'class'.
+		params at: 'source' put: 'remoteClassCreated ^ 23'.
+		result := client call: 'Methods.create' with: params timeoutMilliseconds: 3000.
+		self assert: (result at: 'ok').
+		self assert: PRCEditFixture remoteClassCreated equals: 23.
+		self assert: (PRCEditFixture class protocolOfSelector: #remoteClassCreated) name equals: #'remote-examples'.
+		params at: 'protocol' put: nil.
+		self should: [ client call: 'Methods.create' with: params timeoutMilliseconds: 3000 ] raise: Error.
+		self assert: client isRunning
+	] ensure: [
+		(PRCEditFixture selectors includes: #remoteCreated)
+			ifTrue: [ PRCEditFixture removeSelector: #remoteCreated ].
+		(PRCEditFixture class selectors includes: #remoteClassCreated)
+			ifTrue: [ PRCEditFixture class removeSelector: #remoteClassCreated ] ]
+]

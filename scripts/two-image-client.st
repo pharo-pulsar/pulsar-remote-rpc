@@ -1,4 +1,4 @@
-| directory port dispatcher client calls blob localObject localReference remoteReference proxy liveReference liveProxy collection item page classNames classProxy classReference methods instancePage classPage source editReference editParams editRead editResult editProxy |
+| directory port dispatcher client calls blob localObject localReference remoteReference proxy liveReference liveProxy collection item page classNames classProxy classReference methods instancePage classPage source editReference editParams editRead editResult editProxy createParams createResult |
 directory := FileLocator workingDirectory.
 port := (directory / 'ready.txt') readStreamDo: [ :stream | stream upToEnd asInteger ].
 dispatcher := PRCDispatcher new.
@@ -115,6 +115,21 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 	(editResult at: 'ok') ifFalse: [ Error signal: 'Could not restore compiled method' ].
 	(editProxy send: #answer withArguments: #() timeoutMilliseconds: 3000) = 2
 		ifFalse: [ Error signal: 'Method restore failed' ].
+	createParams := Dictionary newFrom: {
+		'class' -> editReference. 'side' -> 'class'. 'protocol' -> 'remote-examples'.
+		'source' -> 'remoteClassCreated ^ 31' }.
+	createResult := client call: 'Methods.create' with: createParams timeoutMilliseconds: 3000.
+	(createResult at: 'ok') ifFalse: [ Error signal: 'Remote method creation failed' ].
+	(editProxy send: #remoteClassCreated withArguments: #() timeoutMilliseconds: 3000) = 31
+		ifFalse: [ Error signal: 'New remote method failed' ].
+	createParams at: 'source' put: 'remoteClassCreated ^ 99'.
+	createResult := client call: 'Methods.create' with: createParams timeoutMilliseconds: 3000.
+	(createResult at: 'code') = 'AlreadyExists'
+		ifFalse: [ Error signal: 'Duplicate remote method was not rejected' ].
+	(client call: 'cleanupCreatedMethod' with: nil timeoutMilliseconds: 3000)
+		ifFalse: [ Error signal: 'Could not clean up remote method' ].
+	(client call: 'createdMethodExists' with: nil timeoutMilliseconds: 3000)
+		ifTrue: [ Error signal: 'Created method survived cleanup' ].
 	editProxy release.
 	Transcript show: 'Two-image RPC smoke passed'; cr.
 ] ensure: [
