@@ -2,7 +2,7 @@
 Class {
 	#name : #PRCConnection,
 	#superclass : #Object,
-	#instVars : [ 'socket', 'frame', 'dispatcher', 'sendLock', 'stateLock', 'pending', 'nextId', 'running', 'readerProcess', 'onClose', 'localEndpointId', 'remoteEndpointId', 'sessionId', 'objectRegistry', 'referenceCodec' ],
+	#instVars : [ 'socket', 'frame', 'dispatcher', 'sendLock', 'stateLock', 'pending', 'nextId', 'running', 'readerProcess', 'onClose', 'localEndpointId', 'remoteEndpointId', 'sessionId', 'objectRegistry', 'referenceCodec', 'referenceTracker', 'maintenanceProcess', 'maintenanceWakeup', 'maintenanceIntervalMilliseconds' ],
 	#category : #'PulsarRemoteRPC-Session',
 	#package : #PulsarRemoteRPC
 }
@@ -34,6 +34,9 @@ PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
 	nextId := 1.
 	localEndpointId := UUID new asString.
 	objectRegistry := PRCObjectRegistry new.
+	referenceTracker := PRCReferenceTracker new.
+	maintenanceWakeup := Semaphore new.
+	maintenanceIntervalMilliseconds := 15000.
 	PRCObjectService installOn: dispatcher.
 	running := false.
 	^ self
@@ -44,11 +47,11 @@ PRCConnection >> start [
 	| hello |
 	"Both peers write first, then read; neither peer waits for an application request."
 	hello := Dictionary newFrom: {
-		'kind' -> 'hello'. 'version' -> 2. 'endpoint' -> localEndpointId }.
+		'kind' -> 'hello'. 'version' -> 3. 'endpoint' -> localEndpointId }.
 	[ frame write: hello to: socket.
 		hello := frame readFrom: socket timeoutSeconds: 5.
 		((hello isKindOf: Dictionary) and: [ (hello at: 'kind' ifAbsent: [ nil ]) = 'hello'
-			and: [ (hello at: 'version' ifAbsent: [ nil ]) = 2 ] ])
+			and: [ (hello at: 'version' ifAbsent: [ nil ]) = 3 ] ])
 			ifFalse: [ self error: 'Incompatible RPC protocol version' ].
 		remoteEndpointId := hello at: 'endpoint' ifAbsent: [ self error: 'Missing RPC endpoint identity' ].
 		(remoteEndpointId isString and: [ remoteEndpointId isEmpty not
@@ -58,9 +61,11 @@ PRCConnection >> start [
 			ifTrue: [ localEndpointId , ':' , remoteEndpointId ]
 			ifFalse: [ remoteEndpointId , ':' , localEndpointId ].
 		referenceCodec := PRCReferenceCodec
-			session: sessionId local: localEndpointId remote: remoteEndpointId registry: objectRegistry.
+			session: sessionId local: localEndpointId remote: remoteEndpointId
+			registry: objectRegistry tracker: referenceTracker.
 		running := true.
 		readerProcess := [ self readLoop ] forkAt: Processor userBackgroundPriority.
+		maintenanceProcess := [ self maintenanceLoop ] forkAt: Processor userBackgroundPriority.
 		^ self ] on: Error do: [ :error | socket destroy. error pass ]
 ]
 
@@ -91,6 +96,24 @@ PRCConnection >> remoteEndpointId [ ^ remoteEndpointId ]
 { #category : #accessing }
 PRCConnection >> exportedCount [ ^ objectRegistry size ]
 
+{ #category : #accessing }
+PRCConnection >> leaseMilliseconds: anInteger [
+	objectRegistry leaseMilliseconds: anInteger
+]
+
+{ #category : #accessing }
+PRCConnection >> leaseClock: aBlock [
+	objectRegistry clock: aBlock
+]
+
+{ #category : #accessing }
+PRCConnection >> maintenanceIntervalMilliseconds: anInteger [
+	(anInteger isInteger and: [ anInteger between: 10 and: 60000 ])
+		ifFalse: [ self error: 'Invalid RPC maintenance interval' ].
+	maintenanceIntervalMilliseconds := anInteger.
+	maintenanceWakeup signal
+]
+
 { #category : #references }
 PRCConnection >> export: anObject [
 	| identifier |
@@ -117,13 +140,28 @@ PRCConnection >> releaseExportedId: anIdentifier [
 ]
 
 { #category : #references }
+PRCConnection >> renewExportedIds: identifiers [
+	^ stateLock critical: [
+		running ifFalse: [ self error: 'RPC connection closed' ].
+		objectRegistry renewIds: identifiers ]
+]
+
+{ #category : #references }
 PRCConnection >> proxyFor: aReference [
 	self validateRemoteReference: aReference.
+	referenceTracker track: aReference.
 	^ PRCRemoteObject on: self reference: aReference
 ]
 
 { #category : #references }
 PRCConnection >> validateRemoteReference: aReference [
+	self validateRemoteReferenceOwnership: aReference.
+	(referenceTracker isRevokedId: aReference identifier)
+		ifTrue: [ self error: 'Released or expired RPC reference' ]
+]
+
+{ #category : #references }
+PRCConnection >> validateRemoteReferenceOwnership: aReference [
 	(aReference isKindOf: PRCReference) ifFalse: [ self error: 'Expected an RPC reference' ].
 	self isRunning ifFalse: [ self error: 'RPC connection closed' ].
 	aReference sessionId = sessionId ifFalse: [ self error: 'Reference belongs to another RPC session' ].
@@ -132,10 +170,40 @@ PRCConnection >> validateRemoteReference: aReference [
 
 { #category : #references }
 PRCConnection >> release: aReference timeoutMilliseconds: milliseconds [
-	self validateRemoteReference: aReference.
-	^ self call: 'Object.release' with: (Dictionary newFrom: {
+	| didRelease |
+	self validateRemoteReferenceOwnership: aReference.
+	(referenceTracker isRevokedId: aReference identifier) ifTrue: [ ^ false ].
+	didRelease := self call: 'Object.release' with: (Dictionary newFrom: {
 		'session' -> aReference sessionId. 'owner' -> aReference ownerId.
-		'target' -> aReference identifier }) timeoutMilliseconds: milliseconds
+		'target' -> aReference identifier }) timeoutMilliseconds: milliseconds.
+	referenceTracker revokeId: aReference identifier.
+	^ didRelease
+]
+
+{ #category : #maintenance }
+PRCConnection >> maintenanceLoop [
+	[ self isRunning ] whileTrue: [
+		maintenanceWakeup waitTimeoutMilliseconds: maintenanceIntervalMilliseconds.
+		self isRunning ifTrue: [
+			objectRegistry sweepExpired.
+			[ self renewTrackedReferences ] on: Error do: [ :ignored | ] ] ]
+]
+
+{ #category : #maintenance }
+PRCConnection >> renewTrackedReferences [
+	| identifiers |
+	identifiers := referenceTracker liveIds.
+	1 to: identifiers size by: 1000 do: [ :start |
+		| batch response |
+		batch := identifiers copyFrom: start to: (start + 999 min: identifiers size).
+		response := self call: 'Object.renew' with: (Dictionary newFrom: {
+			'ids' -> batch }) timeoutMilliseconds: 3000.
+		(response at: 'missing') do: [ :identifier | referenceTracker revokeId: identifier ] ]
+]
+
+{ #category : #maintenance }
+PRCConnection >> sweepExpiredExports [
+	^ objectRegistry sweepExpired
 ]
 
 { #category : #accessing }
@@ -204,12 +272,14 @@ PRCConnection >> processMessage: message [
 	kind := message at: 't' ifAbsent: [ self error: 'Missing message type' ].
 	kind = 1 ifTrue: [
 		identifier := message at: 'id' ifAbsent: [ self error: 'Missing response id' ].
-		(message at: 'ok' ifAbsent: [ false ]) ifTrue: [
-			result := referenceCodec decode: (message at: 'r' ifAbsent: [ nil ]) ].
 		call := stateLock critical: [ pending removeKey: identifier ifAbsent: [ nil ] ].
 		call ifNil: [ ^ self ]. "Late response after timeout."
 		(message at: 'ok' ifAbsent: [ false ])
-			ifTrue: [ call completeWith: result ]
+			ifTrue: [
+				[ result := referenceCodec decode: (message at: 'r' ifAbsent: [ nil ]).
+					call completeWith: result ]
+					on: Error do: [ :decodeError |
+						call failWith: 'ResponseDecoding: ', decodeError messageText ] ]
 			ifFalse: [
 				error := message at: 'e' ifAbsent: [ Dictionary new ].
 				call failWith: ((error at: 'code' ifAbsent: [ 'RemoteError' ]), ': ', (error at: 'message' ifAbsent: [ 'Unknown error' ])) ].
@@ -264,8 +334,10 @@ PRCConnection >> closeWithReason: reason [
 		values := pending values asArray.
 		pending removeAll.
 		objectRegistry clear.
+		referenceTracker clear.
 		values ].
 	socket destroy.
+	maintenanceWakeup signal.
 	outstanding do: [ :call | call failWith: reason ].
 	wasOpen ifTrue: [ onClose ifNotNil: [ onClose value ] ]
 ]

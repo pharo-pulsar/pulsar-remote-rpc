@@ -1,4 +1,4 @@
-| directory port dispatcher client calls blob localObject localReference remoteReference proxy |
+| directory port dispatcher client calls blob localObject localReference remoteReference proxy liveReference liveProxy |
 directory := FileLocator workingDirectory.
 port := (directory / 'ready.txt') readStreamDo: [ :stream | stream upToEnd asInteger ].
 dispatcher := PRCDispatcher new.
@@ -33,6 +33,20 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 	proxy release ifFalse: [ Error signal: 'Remote release failed' ].
 	(client release: remoteReference timeoutMilliseconds: 3000)
 		ifTrue: [ Error signal: 'Released reference still exists' ].
+	client maintenanceIntervalMilliseconds: 100.
+	(client call: 'shortLease' with: nil timeoutMilliseconds: 3000)
+		ifFalse: [ Error signal: 'Could not configure short test lease' ].
+	liveReference := client call: 'exportObject' with: nil timeoutMilliseconds: 3000.
+	liveProxy := client proxyFor: liveReference.
+	(Delay forMilliseconds: 2200) wait.
+	(liveProxy send: #size withArguments: #() timeoutMilliseconds: 3000) = 2
+		ifFalse: [ Error signal: 'Live remote reference was not renewed' ].
+	liveProxy := nil.
+	liveReference := nil.
+	Smalltalk garbageCollect.
+	(Delay forMilliseconds: 1500) wait.
+	(client call: 'exportedCount' with: nil timeoutMilliseconds: 3000) = 0
+		ifFalse: [ Error signal: 'Unused remote reference was not unpinned' ].
 	Transcript show: 'Two-image RPC smoke passed'; cr.
 ] ensure: [
 	client close.

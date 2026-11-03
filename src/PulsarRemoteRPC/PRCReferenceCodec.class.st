@@ -2,7 +2,7 @@
 Class {
 	#name : #PRCReferenceCodec,
 	#superclass : #Object,
-	#instVars : [ 'sessionId', 'localEndpointId', 'remoteEndpointId', 'registry' ],
+	#instVars : [ 'sessionId', 'localEndpointId', 'remoteEndpointId', 'registry', 'tracker' ],
 	#category : #'PulsarRemoteRPC-References',
 	#package : #PulsarRemoteRPC
 }
@@ -13,6 +13,13 @@ PRCReferenceCodec class >> session: aSessionId local: aLocalId remote: aRemoteId
 		initializeSession: aSessionId local: aLocalId remote: aRemoteId registry: aRegistry
 ]
 
+{ #category : #'instance creation' }
+PRCReferenceCodec class >> session: aSessionId local: aLocalId remote: aRemoteId registry: aRegistry tracker: aTracker [
+	^ (self session: aSessionId local: aLocalId remote: aRemoteId registry: aRegistry)
+		tracker: aTracker;
+		yourself
+]
+
 { #category : #initialization }
 PRCReferenceCodec >> initializeSession: aSessionId local: aLocalId remote: aRemoteId registry: aRegistry [
 	sessionId := aSessionId.
@@ -20,6 +27,11 @@ PRCReferenceCodec >> initializeSession: aSessionId local: aLocalId remote: aRemo
 	remoteEndpointId := aRemoteId.
 	registry := aRegistry.
 	^ self
+]
+
+{ #category : #initialization }
+PRCReferenceCodec >> tracker: aTracker [
+	tracker := aTracker
 ]
 
 { #category : #encoding }
@@ -76,6 +88,7 @@ PRCReferenceCodec >> decodeReference: aDictionary [
 	owner = remoteEndpointId ifFalse: [ self error: 'Unknown RPC reference owner' ].
 	reference := PRCReference
 		session: sessionId owner: owner id: identifier metadata: metadata.
+	tracker ifNotNil: [ tracker track: reference ].
 	^ reference
 ]
 
@@ -85,5 +98,7 @@ PRCReferenceCodec >> validate: aReference [
 	aReference ownerId = localEndpointId ifTrue: [
 		registry objectAt: aReference identifier.
 		^ self ].
-	aReference ownerId = remoteEndpointId ifFalse: [ self error: 'Unknown RPC reference owner' ]
+	aReference ownerId = remoteEndpointId ifFalse: [ self error: 'Unknown RPC reference owner' ].
+	(tracker notNil and: [ tracker isRevokedId: aReference identifier ])
+		ifTrue: [ self error: 'Released or expired RPC reference' ]
 ]

@@ -12,7 +12,9 @@ PRCObjectService class >> installOn: aDispatcher [
 		register: 'Object.invoke' withSessionDo: [ :parameters :session |
 			self invoke: parameters in: session ];
 		register: 'Object.release' withSessionDo: [ :parameters :session |
-			self release: parameters in: session ]
+			self release: parameters in: session ];
+		register: 'Object.renew' withSessionDo: [ :parameters :session |
+			self renew: parameters in: session ]
 ]
 
 { #category : #validation }
@@ -60,4 +62,15 @@ PRCObjectService class >> isCopyValue: result [
 { #category : #lifecycle }
 PRCObjectService class >> release: parameters in: session [
 	^ session releaseExportedId: (self targetIdFrom: parameters in: session)
+]
+
+{ #category : #lifecycle }
+PRCObjectService class >> renew: parameters in: session [
+	| identifiers |
+	(parameters isKindOf: Dictionary) ifFalse: [ self error: 'Invalid renewal parameters' ].
+	identifiers := parameters at: 'ids' ifAbsent: [ nil ].
+	(identifiers isArray and: [ identifiers size <= 1000
+		and: [ identifiers allSatisfy: [ :identifier | identifier isInteger and: [ identifier > 0 ] ] ] ])
+		ifFalse: [ self error: 'Invalid renewal batch' ].
+	^ session renewExportedIds: identifiers
 ]

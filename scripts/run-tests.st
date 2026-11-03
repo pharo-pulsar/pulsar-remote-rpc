@@ -1,5 +1,5 @@
 | classes count |
-classes := { PRCCodecTest. PRCFrameTest. PRCConnectionTest }.
+classes := { PRCCodecTest. PRCFrameTest. PRCObjectRegistryTest. PRCReferenceTrackerTest. PRCConnectionTest }.
 count := 0.
 classes do: [ :testClass |
 	| result |

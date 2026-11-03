@@ -1,6 +1,6 @@
-# Pulsar Remote RPC (explicit remote sends)
+# Pulsar Remote RPC (leased remote objects)
 
-Persistent, bidirectional RPC between two Pharo 14 images. Session-scoped references can now be wrapped in an explicit remote-object facade, used for message sends, and released. Lease renewal and collection paging remain later milestones.
+Persistent, bidirectional RPC between two Pharo 14 images. Session-scoped references support explicit remote sends, release, and automatic lease renewal while the client still holds a reference. Collection paging remains a later milestone.
 
 ## Load
 
@@ -35,7 +35,7 @@ pending waitForMilliseconds: 3000.
 remote close.
 ```
 
-Both ends may register handlers and initiate requests. Handlers run outside the socket reader process, so a handler can call back into its caller without deadlocking the reader. A method receives one parameter value and returns one value. Register application methods explicitly; the `Object.invoke` and `Object.release` handlers are installed on each connection.
+Both ends may register handlers and initiate requests. Handlers run outside the socket reader process, so a handler can call back into its caller without deadlocking the reader. A method receives one parameter value and returns one value. Register application methods explicitly; the `Object.invoke`, `Object.release`, and `Object.renew` handlers are installed on each connection.
 
 ## References
 
@@ -63,18 +63,27 @@ References are scoped to one live connection. Their wire representation is a res
 
 `PRCRemoteObject>>send:withArguments:timeoutMilliseconds:` performs one explicit remote send. It returns nil, booleans, integers, floats, strings, symbols (as strings), and ByteArrays by copy. Any other object result, including an array or dictionary, is exported as one reference and wrapped in a `PRCRemoteObject`; it is not traversed or copied. Passing a proxy or reference as an argument sends its reference, and the owner resolves it to the original object. Regular registered RPC handlers retain their explicit result policy.
 
-`release` removes the owner's strong reference and returns whether it existed. **Release invalidates every alias of that reference ID in this session**; another proxy for the same ID will fail on its next send. Re-exporting the object later creates a new ID. Closing the connection clears all remaining exports. There is no lease or automatic GC-based release yet, so explicitly release objects you finish using.
+`release` removes the owner's strong reference and returns whether it existed. **Release invalidates every alias of that reference ID in this session**; another proxy for the same ID will fail on its next send. Re-exporting the object later creates a new ID. Closing the connection clears all remaining exports.
 
-## Protocol v2
+## Lifetime
+
+- Each exported ID has a 60-second lease. Using it or exporting the same object again renews its deadline. Lookup rejects an expired ID even before the periodic sweep removes it.
+- The receiving image weakly tracks every incoming `PRCReference`, including a bare reference that was never wrapped in a proxy. Every 15 seconds it deduplicates live IDs and renews them in batches of at most 1000. The owner sweeps expired IDs on the same interval.
+- After GC clears the last weakly tracked reference, the client stops renewing. The owner drops its strong reference after the lease expires; collection is not immediate. Explicit release and disconnect clean up earlier. A missing renewal marks the ID stale locally and cannot revive it on the owner.
+- An expired reference returned in an RPC response fails that call without closing the connection.
+
+The defaults are intended for ordinary local use. `leaseMilliseconds:` and `maintenanceIntervalMilliseconds:` allow short, controlled test configurations. They must be configured consistently on both peers if changed. No proxy finalizer is required for correctness.
+
+## Protocol v3
 
 - TCP bound to IPv4 loopback only. Remote access needs authentication and a secure transport in a later milestone.
-- Persistent full-duplex connection. Both peers exchange `{"kind":"hello","version":2,"endpoint":"<UUID>"}` before reading requests; the handshake has a five-second per-read timeout. The two endpoint IDs form a unique session identity.
+- Persistent full-duplex connection. Both peers exchange `{"kind":"hello","version":3,"endpoint":"<UUID>"}` before reading requests; the handshake has a five-second per-read timeout. The two endpoint IDs form a unique session identity.
 - Each frame has a four-byte **little-endian** unsigned payload length followed by MessagePack. Maximum frame size is 1 MiB, checked before allocation.
 - Request: `{"t":0,"id":2,"m":"ping","p":null}`; response: `{"t":1,"id":2,"ok":true,"r":"pong"}` or `{"t":1,"id":2,"ok":false,"e":{"code":"HandlerError","message":"..."}}`; notification: `{"t":2,"m":"event","p":...}`.
 - Values: nil, booleans, signed 64-bit and unsigned 64-bit integers, Float64, UTF-8 strings, ByteArrays, arrays, maps with string keys, and explicit `PRCReference` or `PRCRemoteObject` instances. Nesting is limited to 64. Symbols become strings. Ordinary application handlers must still call `export:` for arbitrary object results.
 - Multiple requests may be outstanding. Timeouts remove pending IDs; late responses are discarded. Disconnect fails all pending calls. Notifications have no response. Handlers run in separate Pharo processes. An unsupported or oversized handler result yields a `ResultEncoding` error response without dropping the session.
 
-The MessagePack and frame classes remain value-only. Reference translation takes place at the session boundary. The new object operations use ordinary v2 RPC methods, so this release does not change the v2 wire format. Both peers must load this release to use `Object.invoke` and `Object.release`; an older v2 peer can connect but does not have those handlers. There is no streaming or paging yet; large datasets will use a separate collection API above RPC. The 1 MiB limit is intentionally modest for control messages. V1 binaries do not connect to v2 binaries.
+The MessagePack and frame classes remain value-only. Reference translation takes place at the session boundary. `Object.renew` is an ordinary RPC method, but the handshake version is now 3: an older peer that does not renew references must not silently connect to a lease-enforcing owner. Both images need this release. There is no streaming or paging yet; large datasets will use a separate collection API above RPC. The 1 MiB limit is intentionally modest for control messages.
 
 ## Verification
 
@@ -84,19 +93,19 @@ Run the SUnit suite on a clean image:
 ./scripts/run-tests.sh /absolute/path/to/pharo /absolute/path/to/Pharo.image
 ```
 
-The suite covers wire round trips, malformed values, concurrent requests, callbacks, notifications, errors, timeouts, disconnects, session ownership, remote sends in both directions, result identity, and release. To exercise two **independent** headless images:
+The 27-test suite covers wire round trips, malformed values, concurrent requests, callbacks, notifications, errors, timeouts, disconnects, session ownership, remote sends, release, weak aliases, lease expiry, renewal, and stale responses. To exercise two **independent** headless images:
 
 ```bash
 ./scripts/two-image-smoke.sh /absolute/path/to/pharo /absolute/path/to/Pharo.image
 ```
 
-The script copies the image into a temporary directory, loads the package in each copy, runs a server and client on separate VMs, and removes the copies afterward.
+The script copies the image into a temporary directory, loads the package in each copy, runs a server and client on separate VMs, verifies automatic renewal with a short test lease, and removes the copies afterward.
 
 ## Current limits
 
 - The listener only accepts local connections and there is no authentication yet.
 - A request starts a separate Pharo process. Add bounded execution/backpressure before exposing untrusted callers or very high concurrent request volume.
-- MessagePack support is deliberately limited to the documented value types, and the wire version is fixed at 2.
-- Exported objects are pinned until explicit release or connection close; there is no lease renewal or automatic cleanup while a session stays open.
+- MessagePack support is deliberately limited to the documented value types, and the wire version is fixed at 3.
+- A lost renewal can let a still-reachable proxy expire. The client reports that ID as stale; it does not silently re-export the old object.
 - `PRCRemoteObject` is an explicit send facade, not a transparent Smalltalk proxy. `doesNotUnderstand:` forwarding, local `==` identity, and paged collection access are not implemented.
 - Invocation can call any selector on an explicitly exported object. Keep the listener on loopback; network access needs authentication and a deliberate permission model.

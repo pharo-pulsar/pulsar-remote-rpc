@@ -6,6 +6,12 @@ server dispatcher
 	register: 'echo' do: [ :value | value ];
 	register: 'exportObject' withSessionDo: [ :ignored :session |
 		session export: remoteObject ];
+	register: 'shortLease' withSessionDo: [ :ignored :session |
+		session leaseMilliseconds: 800.
+		session maintenanceIntervalMilliseconds: 100.
+		true ];
+	register: 'exportedCount' withSessionDo: [ :ignored :session |
+		session exportedCount ];
 	register: 'isOriginal' do: [ :value | value == remoteObject ];
 	register: 'nested' do: [ :value |
 		server sessions first call: 'double' with: value timeoutMilliseconds: 3000 ];

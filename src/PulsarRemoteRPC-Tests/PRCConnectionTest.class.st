@@ -194,6 +194,8 @@ PRCConnectionTest >> testExplicitReleaseRevokesAliasesWithoutClosingSession [
 	self should: [ proxy send: #size withArguments: #() timeoutMilliseconds: 3000 ] raise: Error.
 	self should: [ alias send: #size withArguments: #() timeoutMilliseconds: 3000 ] raise: Error.
 	self deny: (client release: reference timeoutMilliseconds: 3000).
+	client renewTrackedReferences.
+	self assert: (server sessions first exportedCount) equals: 0.
 	self assert: (client call: 'echo' with: 7 timeoutMilliseconds: 3000) equals: 7
 ]
 
@@ -230,4 +232,86 @@ PRCConnectionTest >> testProxyArgumentReturnsToOwningImage [
 	self assert: returned equals: objectProxy.
 	self assert: collection first identicalTo: object.
 	self assert: (server sessions first exportedCount) equals: 2
+]
+
+{ #category : #tests }
+PRCConnectionTest >> testReachableBareReferenceIsRenewedInBatch [
+	| now object reference owner |
+	now := 1000.
+	owner := server sessions first.
+	owner leaseClock: [ now ].
+	owner leaseMilliseconds: 100.
+	object := OrderedCollection with: 42.
+	server dispatcher register: 'model' withSessionDo: [ :ignored :session |
+		session export: object ].
+	reference := client call: 'model' with: nil timeoutMilliseconds: 3000.
+	self assert: (reference isKindOf: PRCReference).
+	now := 1090.
+	client renewTrackedReferences.
+	now := 1180.
+	self assert: owner sweepExpiredExports equals: 0.
+	self assert: owner exportedCount equals: 1.
+	self assert: ((client proxyFor: reference)
+		send: #first withArguments: #() timeoutMilliseconds: 3000) equals: 42
+]
+
+{ #category : #tests }
+PRCConnectionTest >> testLastWeakReferenceExpiresButAnAliasKeepsLease [
+	| now object first second owner |
+	now := 1000.
+	owner := server sessions first.
+	owner leaseClock: [ now ].
+	owner leaseMilliseconds: 100.
+	object := Object new.
+	server dispatcher register: 'model' withSessionDo: [ :ignored :session |
+		session export: object ].
+	first := client call: 'model' with: nil timeoutMilliseconds: 3000.
+	second := client call: 'model' with: nil timeoutMilliseconds: 3000.
+	first := nil.
+	Smalltalk garbageCollect.
+	now := 1050.
+	client renewTrackedReferences.
+	now := 1100.
+	self assert: owner sweepExpiredExports equals: 0.
+	second := nil.
+	Smalltalk garbageCollect.
+	client renewTrackedReferences.
+	now := 1150.
+	self assert: owner sweepExpiredExports equals: 1.
+	self assert: owner exportedCount equals: 0
+]
+
+{ #category : #tests }
+PRCConnectionTest >> testExpiredReferenceCannotBeRenewedOrInvoked [
+	| now object proxy owner |
+	now := 1000.
+	owner := server sessions first.
+	owner leaseClock: [ now ].
+	owner leaseMilliseconds: 100.
+	object := Object new.
+	server dispatcher register: 'model' withSessionDo: [ :ignored :session |
+		session export: object ].
+	proxy := client proxyFor: (client call: 'model' with: nil timeoutMilliseconds: 3000).
+	now := 1100.
+	self assert: owner sweepExpiredExports equals: 1.
+	client renewTrackedReferences.
+	self should: [ proxy send: #yourself withArguments: #() timeoutMilliseconds: 3000 ] raise: Error.
+	self assert: (client call: 'echo' with: 9 timeoutMilliseconds: 3000) equals: 9
+]
+
+{ #category : #tests }
+PRCConnectionTest >> testExpiredOwnReferenceInResponseFailsOnlyThatCall [
+	| now reference call |
+	now := 1000.
+	client leaseClock: [ now ].
+	client leaseMilliseconds: 100.
+	reference := client export: Object new.
+	server dispatcher register: 'delayedEcho' do: [ :value |
+		(Delay forMilliseconds: 100) wait.
+		value ].
+	call := client request: 'delayedEcho' with: reference.
+	now := 1100.
+	self should: [ call waitForMilliseconds: 3000 ] raise: Error.
+	self assert: client isRunning.
+	self assert: (client call: 'echo' with: 11 timeoutMilliseconds: 3000) equals: 11
 ]

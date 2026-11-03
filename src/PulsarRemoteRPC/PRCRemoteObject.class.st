@@ -1,4 +1,4 @@
-"An explicit remote-send facade for a reference owned by the other image."
+"An explicit remote-send facade for a leased reference owned by the other image."
 Class {
 	#name : #PRCRemoteObject,
 	#superclass : #Object,
@@ -33,6 +33,7 @@ PRCRemoteObject >> metadata [ ^ reference metadata ]
 PRCRemoteObject >> send: selector withArguments: arguments timeoutMilliseconds: milliseconds [
 	| parameters result |
 	released ifTrue: [ self error: 'Remote object reference was released' ].
+	connection validateRemoteReference: reference.
 	parameters := Dictionary newFrom: {
 		'session' -> reference sessionId. 'owner' -> reference ownerId.
 		'target' -> reference identifier. 'selector' -> selector asString.
