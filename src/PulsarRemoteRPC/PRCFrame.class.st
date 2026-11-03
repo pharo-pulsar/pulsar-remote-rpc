@@ -1,0 +1,91 @@
+"Four-byte unsigned little-endian length followed by one MessagePack payload."
+Class {
+	#name : #PRCFrame,
+	#superclass : #Object,
+	#instVars : [ 'codec', 'maxFrameSize' ],
+	#category : #'PulsarRemoteRPC-Wire',
+	#package : #PulsarRemoteRPC
+}
+
+{ #category : #initialization }
+PRCFrame >> initialize [
+	super initialize.
+	codec := PRCCodec new.
+	maxFrameSize := 1048576
+]
+
+{ #category : #accessing }
+PRCFrame >> maxFrameSize: anInteger [
+	(anInteger between: 1 and: 16rFFFFFFFF) ifFalse: [ self error: 'Invalid frame limit' ].
+	maxFrameSize := anInteger
+]
+
+{ #category : #writing }
+PRCFrame >> write: aValue to: socket [
+	self writeBytes: (self encodedBytesFor: aValue) to: socket
+]
+
+{ #category : #writing }
+PRCFrame >> encodedBytesFor: aValue [
+	| bytes size |
+	bytes := codec encode: aValue.
+	size := bytes size.
+	(size between: 1 and: maxFrameSize) ifFalse: [ self error: 'Frame exceeds size limit' ].
+	^ bytes
+]
+
+{ #category : #writing }
+PRCFrame >> writeBytes: bytes to: socket [
+	| size header |
+	size := bytes size.
+	(size between: 1 and: maxFrameSize) ifFalse: [ self error: 'Frame exceeds size limit' ].
+	header := ByteArray new: 4.
+	1 to: 4 do: [ :index | header at: index put: ((size bitShift: (index - 1) * -8) bitAnd: 16rFF) ].
+	socket sendData: header.
+	socket sendData: bytes
+]
+
+{ #category : #reading }
+PRCFrame >> readFrom: socket [
+	| header size bytes |
+	header := self readExactly: 4 from: socket.
+	size := 0.
+	1 to: 4 do: [ :index | size := size + ((header at: index) bitShift: (index - 1) * 8) ].
+	(size between: 1 and: maxFrameSize) ifFalse: [ self error: 'Frame exceeds size limit' ].
+	bytes := self readExactly: size from: socket.
+	^ codec decode: bytes
+]
+
+{ #category : #reading }
+PRCFrame >> readFrom: socket timeoutSeconds: seconds [
+	| header size |
+	header := self readExactly: 4 from: socket timeoutSeconds: seconds.
+	size := 0.
+	1 to: 4 do: [ :index | size := size + ((header at: index) bitShift: (index - 1) * 8) ].
+	(size between: 1 and: maxFrameSize) ifFalse: [ self error: 'Frame exceeds size limit' ].
+	^ codec decode: (self readExactly: size from: socket timeoutSeconds: seconds)
+]
+
+{ #category : #reading }
+PRCFrame >> readExactly: count from: socket [
+	| bytes offset received |
+	bytes := ByteArray new: count.
+	offset := 1.
+	[ offset <= count ] whileTrue: [
+		received := socket receiveDataInto: bytes startingAt: offset.
+		received = 0 ifTrue: [ ConnectionClosed signal: 'Socket closed during frame' ].
+		offset := offset + received ].
+	^ bytes
+]
+
+{ #category : #reading }
+PRCFrame >> readExactly: count from: socket timeoutSeconds: seconds [
+	| bytes offset received |
+	bytes := ByteArray new: count.
+	offset := 1.
+	[ offset <= count ] whileTrue: [
+		received := socket receiveDataSignallingTimeout: seconds into: bytes startingAt: offset.
+		received = 0 ifTrue: [ ConnectionClosed signal: 'Socket closed during handshake' ].
+		offset := offset + received ].
+	^ bytes
+]

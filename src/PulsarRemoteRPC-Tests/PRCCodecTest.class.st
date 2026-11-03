@@ -1,0 +1,36 @@
+Class {
+	#name : #PRCCodecTest,
+	#superclass : #TestCase,
+	#category : #'PulsarRemoteRPC-Tests',
+	#package : #'PulsarRemoteRPC-Tests'
+}
+
+{ #category : #tests }
+PRCCodecTest >> testRoundTripsValues [
+	| codec original result |
+	codec := PRCCodec new.
+	original := Dictionary newFrom: {
+		'name' -> 'élève'. 'nil' -> nil. 'bool' -> true.
+		'items' -> #(0 127 128 65535 65536 -1 -33 -129 -32769 9223372036854775807 -9223372036854775808).
+		'blob' -> #[0 1 255]. 'float' -> 3.25 }.
+	result := codec decode: (codec encode: original).
+	self assert: result equals: original
+]
+
+{ #category : #tests }
+PRCCodecTest >> testKnownMessagePackBytes [
+	| codec |
+	codec := PRCCodec new.
+	self assert: (codec encode: #(1 -1 true nil)) equals: #[148 1 255 195 192].
+	self assert: (codec decode: #[130 161 97 1 161 98 162 104 105]) equals: (Dictionary newFrom: { 'a' -> 1. 'b' -> 'hi' })
+]
+
+{ #category : #tests }
+PRCCodecTest >> testRejectsMalformedAndUnsupportedValues [
+	| codec |
+	codec := PRCCodec new.
+	self should: [ codec decode: #[218 0 4 65] ] raise: Error.
+	self should: [ codec decode: #[192 0] ] raise: Error.
+	self should: [ codec encode: Object new ] raise: Error.
+	self should: [ codec encode: 18446744073709551616 ] raise: Error
+]
