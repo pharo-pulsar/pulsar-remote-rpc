@@ -1,4 +1,4 @@
-| directory port dispatcher client calls blob localObject localReference remoteReference proxy liveReference liveProxy |
+| directory port dispatcher client calls blob localObject localReference remoteReference proxy liveReference liveProxy collection item page |
 directory := FileLocator workingDirectory.
 port := (directory / 'ready.txt') readStreamDo: [ :stream | stream upToEnd asInteger ].
 dispatcher := PRCDispatcher new.
@@ -47,6 +47,19 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 	(Delay forMilliseconds: 1500) wait.
 	(client call: 'exportedCount' with: nil timeoutMilliseconds: 3000) = 0
 		ifFalse: [ Error signal: 'Unused remote reference was not unpinned' ].
+	collection := client collectionFor:
+		(client call: 'largeObjects' with: nil timeoutMilliseconds: 3000).
+	collection size = 5000 ifFalse: [ Error signal: 'Remote collection size failed' ].
+	(client call: 'exportedCount' with: nil timeoutMilliseconds: 3000) = 1
+		ifFalse: [ Error signal: 'Collection created eager element handles' ].
+	item := collection at: 2500.
+	page := collection pageFrom: 2501 count: 128.
+	(page at: 'items') size = 128 ifFalse: [ Error signal: 'Collection page size failed' ].
+	(client call: 'exportedCount' with: nil timeoutMilliseconds: 3000) = 130
+		ifFalse: [ Error signal: 'Collection exported more than the requested elements' ].
+	collection release.
+	(item send: #yourself withArguments: #() timeoutMilliseconds: 3000) = item
+		ifFalse: [ Error signal: 'Element escaped collection lifetime incorrectly' ].
 	Transcript show: 'Two-image RPC smoke passed'; cr.
 ] ensure: [
 	client close.

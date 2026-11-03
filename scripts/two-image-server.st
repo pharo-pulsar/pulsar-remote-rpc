@@ -1,11 +1,14 @@
-| server directory remoteObject |
+| server directory remoteObject largeObjects |
 directory := FileLocator workingDirectory.
 remoteObject := OrderedCollection with: 'remote'.
+largeObjects := (1 to: 5000) collect: [ :ignored | Object new ].
 server := PRCServer new.
 server dispatcher
 	register: 'echo' do: [ :value | value ];
 	register: 'exportObject' withSessionDo: [ :ignored :session |
 		session export: remoteObject ];
+	register: 'largeObjects' withSessionDo: [ :ignored :session |
+		session export: largeObjects ];
 	register: 'shortLease' withSessionDo: [ :ignored :session |
 		session leaseMilliseconds: 800.
 		session maintenanceIntervalMilliseconds: 100.

@@ -315,3 +315,72 @@ PRCConnectionTest >> testExpiredOwnReferenceInResponseFailsOnlyThatCall [
 	self assert: client isRunning.
 	self assert: (client call: 'echo' with: 11 timeoutMilliseconds: 3000) equals: 11
 ]
+
+{ #category : #tests }
+PRCConnectionTest >> testLargeCollectionPagesOnlyRequestedObjects [
+	| objects reference collection item page owner |
+	objects := (1 to: 5000) collect: [ :ignored | Object new ].
+	server dispatcher register: 'objects' withSessionDo: [ :ignored :session |
+		session export: objects ].
+	owner := server sessions first.
+	reference := client call: 'objects' with: nil timeoutMilliseconds: 3000.
+	self assert: owner exportedCount equals: 1.
+	collection := client collectionFor: reference.
+	self assert: collection size equals: 5000.
+	item := collection at: 2500.
+	self assert: (item isKindOf: PRCRemoteObject).
+	self assert: owner exportedCount equals: 2.
+	page := collection pageFrom: 2501 count: 128.
+	self assert: (page at: 'items') size equals: 128.
+	self assert: (page at: 'next') equals: 2629.
+	self deny: (page at: 'done').
+	self assert: owner exportedCount equals: 130.
+	self assert: collection release.
+	self assert: (item send: #yourself withArguments: #() timeoutMilliseconds: 3000) equals: item
+]
+
+{ #category : #tests }
+PRCConnectionTest >> testScalarPagesAndBoundedIteration [
+	| numbers reference collection page sum owner |
+	numbers := (1 to: 300) asArray.
+	server dispatcher register: 'numbers' withSessionDo: [ :ignored :session |
+		session export: numbers ].
+	owner := server sessions first.
+	reference := client call: 'numbers' with: nil timeoutMilliseconds: 3000.
+	collection := client collectionFor: reference.
+	page := collection pageFrom: 1 count: 1000.
+	self assert: (page at: 'items') size equals: 128.
+	self assert: (page at: 'next') equals: 129.
+	self deny: (page at: 'done').
+	self assert: (collection at: 300) equals: 300.
+	self assert: ((collection pageFrom: 301 count: 128) at: 'items') equals: #().
+	self should: [ collection at: 302 ] raise: Error.
+	collection pageSize: 64.
+	sum := 0.
+	collection do: [ :number | sum := sum + number ].
+	self assert: sum equals: 45150.
+	self assert: owner exportedCount equals: 1
+]
+
+{ #category : #tests }
+PRCConnectionTest >> testPageByteLimitAndLargeScalarAsReference [
+	| values reference collection page payload owner |
+	values := Array new: 10 withAll: (String new: 100000 withAll: $x).
+	server dispatcher register: 'values' withSessionDo: [ :ignored :session |
+		session export: values ].
+	owner := server sessions first.
+	reference := client call: 'values' with: nil timeoutMilliseconds: 3000.
+	collection := client collectionFor: reference.
+	page := collection pageFrom: 1 count: 10.
+	self assert: (page at: 'items') size equals: 2.
+	self assert: (page at: 'next') equals: 3.
+	self assert: owner exportedCount equals: 1.
+	payload := ByteArray new: 300000 withAll: 42.
+	server dispatcher register: 'blobArray' withSessionDo: [ :ignored :session |
+		session export: { payload } ].
+	collection := client collectionFor: (client call: 'blobArray' with: nil timeoutMilliseconds: 3000).
+	page := collection pageFrom: 1 count: 1.
+	self assert: ((page at: 'items') first isKindOf: PRCRemoteObject).
+	self assert: (((page at: 'items') first)
+		send: #size withArguments: #() timeoutMilliseconds: 3000) equals: 300000
+]

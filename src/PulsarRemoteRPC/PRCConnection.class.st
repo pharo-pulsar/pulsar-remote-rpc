@@ -38,6 +38,7 @@ PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
 	maintenanceWakeup := Semaphore new.
 	maintenanceIntervalMilliseconds := 15000.
 	PRCObjectService installOn: dispatcher.
+	PRCCollectionService installOn: dispatcher.
 	running := false.
 	^ self
 ]
@@ -151,6 +152,13 @@ PRCConnection >> proxyFor: aReference [
 	self validateRemoteReference: aReference.
 	referenceTracker track: aReference.
 	^ PRCRemoteObject on: self reference: aReference
+]
+
+{ #category : #references }
+PRCConnection >> collectionFor: aReference [
+	self validateRemoteReference: aReference.
+	referenceTracker track: aReference.
+	^ PRCRemoteCollection on: self reference: aReference
 ]
 
 { #category : #references }

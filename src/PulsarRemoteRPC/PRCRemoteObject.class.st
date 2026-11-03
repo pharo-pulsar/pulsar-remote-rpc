@@ -29,6 +29,11 @@ PRCRemoteObject >> connection [ ^ connection ]
 { #category : #accessing }
 PRCRemoteObject >> metadata [ ^ reference metadata ]
 
+{ #category : #accessing }
+PRCRemoteObject >> asRemoteCollection [
+	^ connection collectionFor: reference
+]
+
 { #category : #invocation }
 PRCRemoteObject >> send: selector withArguments: arguments timeoutMilliseconds: milliseconds [
 	| parameters result |
