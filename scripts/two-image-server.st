@@ -4,6 +4,7 @@ remoteObject := OrderedCollection with: 'remote'.
 largeObjects := (1 to: 5000) collect: [ :ignored | Object new ].
 server := PRCServer new.
 PRCClassCatalogService installOn: server dispatcher.
+PRCMethodCatalogService installOn: server dispatcher.
 server dispatcher
 	register: 'echo' do: [ :value | value ];
 	register: 'exportObject' withSessionDo: [ :ignored :session |

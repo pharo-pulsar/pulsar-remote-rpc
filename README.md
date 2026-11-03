@@ -1,6 +1,6 @@
-# Pulsar Remote RPC (class catalog)
+# Pulsar Remote RPC (class and method catalogs)
 
-Persistent, bidirectional RPC between two Pharo 14 images. Session-scoped references support explicit remote sends, leases, bounded page reads, and an opt-in class-name catalog.
+Persistent, bidirectional RPC between two Pharo 14 images. Session-scoped references support explicit remote sends, leases, bounded page reads, and opt-in class and method catalogs.
 
 ## Load
 
@@ -20,6 +20,7 @@ In the headless image:
 ```smalltalk
 server := PRCServer new.
 PRCClassCatalogService installOn: server dispatcher.
+PRCMethodCatalogService installOn: server dispatcher.
 server dispatcher register: 'ping' do: [ :ignored | 'pong' ].
 server startOnPort: 9000.
 "Later: server stop"
@@ -107,6 +108,27 @@ classProxy release.
 
 `Classes.open` takes O(n) work in the owner image to enumerate and sort ordinary classes, but one handle is exported regardless of catalog size. Each page sends only requested names. The array freezes membership and order for that opening, even if the image's class set changes afterward. `Classes.resolve` looks up the current class set by exact name and exports that class as its own leased handle; a removed class or an invalid name yields a call error. A catalog and resolved class have independent lifetimes. The catalog is an explicit service because exposing the image's class list and class objects grants powerful remote invocation capabilities.
 
+## Method catalog
+
+With `PRCMethodCatalogService` installed on the headless dispatcher, open a selector snapshot for a resolved class:
+
+```smalltalk
+classReference := remote call: 'Classes.resolve' with: 'Object' timeoutMilliseconds: 3000.
+instanceMethods := remote collectionFor: (remote call: 'Methods.open' with:
+    (Dictionary newFrom: { 'class' -> classReference. 'side' -> 'instance' })
+    timeoutMilliseconds: 3000).
+instanceMethods pageFrom: 1 count: 128. "Sorted selector strings"
+instanceMethods release.
+
+classMethods := remote collectionFor: (remote call: 'Methods.open' with:
+    (Dictionary newFrom: { 'class' -> classReference. 'side' -> 'class' })
+    timeoutMilliseconds: 3000).
+classMethods release.
+remote release: classReference timeoutMilliseconds: 3000.
+```
+
+The two sides list methods defined **directly** on the class or its metaclass, without inherited methods. Each opening snapshots and sorts selector names into one leased array; paging copies strings and creates no method handles. Changes to the method dictionary after opening do not affect that snapshot. The class handle and each snapshot have independent leases. Passing a non-class value, missing class, or unknown side produces a call error. Method source retrieval is a separate future slice.
+
 ## Lifetime
 
 - Each exported ID has a 60-second lease. Using it or exporting the same object again renews its deadline. Lookup rejects an expired ID even before the periodic sweep removes it.
@@ -125,7 +147,7 @@ The defaults are intended for ordinary local use. `leaseMilliseconds:` and `main
 - Values: nil, booleans, signed 64-bit and unsigned 64-bit integers, Float64, UTF-8 strings, ByteArrays, arrays, maps with string keys, and explicit `PRCReference` or `PRCRemoteObject` instances. Nesting is limited to 64. Symbols become strings. Ordinary application handlers must still call `export:` for arbitrary object results.
 - Multiple requests may be outstanding. Timeouts remove pending IDs; late responses are discarded. Disconnect fails all pending calls. Notifications have no response. Handlers run in separate Pharo processes. An unsupported or oversized handler result yields a `ResultEncoding` error response without dropping the session.
 
-The MessagePack and frame classes remain value-only. Reference translation takes place at the session boundary. The handshake version remains 3; `Collection.page`, `Classes.open`, and `Classes.resolve` are additional RPC methods. Both images need this release to use the catalog. The 1 MiB frame limit remains in place for control messages.
+The MessagePack and frame classes remain value-only. Reference translation takes place at the session boundary. The handshake version remains 3; `Collection.page`, `Classes.open`, `Classes.resolve`, and `Methods.open` are additional RPC methods. Both images need this release to use the catalogs. The 1 MiB frame limit remains in place for control messages.
 
 ## Verification
 
@@ -135,13 +157,13 @@ Run the SUnit suite on a clean image:
 ./scripts/run-tests.sh /absolute/path/to/pharo /absolute/path/to/Pharo.image
 ```
 
-The 32-test suite covers wire round trips, concurrent requests, callbacks, session ownership, remote sends and leases, bounded pages, scalar iteration, large values, element lifetime, and class catalog snapshots and expiry. To exercise two **independent** headless images:
+The 34-test suite covers wire round trips, concurrent requests, callbacks, session ownership, remote sends and leases, bounded pages, scalar iteration, large values, element lifetime, and class and method catalog snapshots and expiry. To exercise two **independent** headless images:
 
 ```bash
 ./scripts/two-image-smoke.sh /absolute/path/to/pharo /absolute/path/to/Pharo.image
 ```
 
-The script copies the image into a temporary directory, loads the package in each copy, runs a server and client on separate VMs, verifies renewal, lazy access to 5,000 objects, and class catalog access, then removes the copies afterward.
+The script copies the image into a temporary directory, loads the package in each copy, runs a server and client on separate VMs, verifies renewal, lazy access to 5,000 objects, and both catalogs, then removes the copies afterward.
 
 ## Current limits
 

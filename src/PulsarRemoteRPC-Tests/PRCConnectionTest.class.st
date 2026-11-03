@@ -433,3 +433,52 @@ PRCConnectionTest >> testClassCatalogSnapshotExpiresWithoutClosingSession [
 	self assert: ((client call: 'Classes.resolve' with: 'Object' timeoutMilliseconds: 3000)
 		isKindOf: PRCReference)
 ]
+
+{ #category : #tests }
+PRCConnectionTest >> testMethodCatalogBothSidesAndValidation [
+	| classReference instanceNames classNames owner |
+	PRCClassCatalogService installOn: server dispatcher.
+	PRCMethodCatalogService installOn: server dispatcher.
+	owner := server sessions first.
+	classReference := client call: 'Classes.resolve' with: 'PRCMethodCatalogService' timeoutMilliseconds: 3000.
+	self assert: owner exportedCount equals: 1.
+	instanceNames := client collectionFor: (client call: 'Methods.open' with:
+		(Dictionary newFrom: { 'class' -> classReference. 'side' -> 'instance' }) timeoutMilliseconds: 3000).
+	classNames := client collectionFor: (client call: 'Methods.open' with:
+		(Dictionary newFrom: { 'class' -> classReference. 'side' -> 'class' }) timeoutMilliseconds: 3000).
+	self assert: (((instanceNames pageFrom: 1 count: 128) at: 'items') includes: 'open:in:').
+	self assert: (((classNames pageFrom: 1 count: 128) at: 'items') includes: 'installOn:').
+	self assert: owner exportedCount equals: 3.
+	self should: [ client call: 'Methods.open' with:
+		(Dictionary newFrom: { 'class' -> classReference. 'side' -> 'wrong' }) timeoutMilliseconds: 3000 ] raise: Error.
+	self should: [ client call: 'Methods.open' with:
+		(Dictionary newFrom: { 'class' -> 'Object'. 'side' -> 'instance' }) timeoutMilliseconds: 3000 ] raise: Error.
+	self assert: instanceNames release.
+	self assert: classNames release.
+	self assert: owner exportedCount equals: 1
+]
+
+{ #category : #tests }
+PRCConnectionTest >> testMethodCatalogSnapshotStableAndExpires [
+	| now owner catalog classReference names page |
+	PRCClassCatalogService installOn: server dispatcher.
+	catalog := PRCMethodCatalogService new.
+	catalog selectorsBlock: [ :aClass :side | #(zeta: alpha) ].
+	catalog installOn: server dispatcher.
+	owner := server sessions first.
+	now := 1000.
+	owner leaseClock: [ now ].
+	owner leaseMilliseconds: 100.
+	classReference := client call: 'Classes.resolve' with: 'Object' timeoutMilliseconds: 3000.
+	names := client collectionFor: (client call: 'Methods.open' with:
+		(Dictionary newFrom: { 'class' -> classReference. 'side' -> 'instance' }) timeoutMilliseconds: 3000).
+	catalog selectorsBlock: [ :aClass :side | #(changed) ].
+	page := names pageFrom: 1 count: 128.
+	self assert: (page at: 'items') equals: #('alpha' 'zeta:').
+	self assert: (page at: 'done').
+	self assert: owner exportedCount equals: 2.
+	now := 1100.
+	self assert: owner sweepExpiredExports equals: 2.
+	self should: [ names pageFrom: 1 count: 1 ] raise: Error.
+	self assert: client isRunning
+]
