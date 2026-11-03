@@ -18,12 +18,6 @@ server dispatcher
 		true ];
 	register: 'exportedCount' withSessionDo: [ :ignored :session |
 		session exportedCount ];
-	register: 'cleanupCreatedMethod' do: [ :ignored |
-		(PRCEditFixture class selectors includes: #remoteClassCreated)
-			ifTrue: [ PRCEditFixture class removeSelector: #remoteClassCreated ].
-		true ];
-	register: 'createdMethodExists' do: [ :ignored |
-		PRCEditFixture class selectors includes: #remoteClassCreated ];
 	register: 'touchLocalMethod' do: [ :ignored |
 		PRCEditFixture compile: 'value ^ 7' classified: #examples.
 		true ];

@@ -37,7 +37,9 @@ PRCMethodCatalogService >> installOn: aDispatcher [
 		register: 'Methods.compile' withSessionDo: [ :parameters :session |
 			self compile: parameters in: session ];
 		register: 'Methods.create' withSessionDo: [ :parameters :session |
-			self create: parameters in: session ].
+			self create: parameters in: session ];
+		register: 'Methods.remove' withSessionDo: [ :parameters :session |
+			self remove: parameters in: session ].
 	^ self
 ]
 
@@ -160,4 +162,29 @@ PRCMethodCatalogService >> create: source classified: protocol in: target [
 	updated := (target compiledMethodAt: selector) sourceCode.
 	^ Dictionary newFrom: { 'ok' -> true. 'selector' -> selector asString.
 		'revision' -> (self revisionFor: updated) }
+]
+
+{ #category : #operations }
+PRCMethodCatalogService >> remove: parameters in: session [
+	| target expected selector |
+	target := self targetFor: parameters.
+	expected := parameters at: 'expectedRevision' ifAbsent: [ nil ].
+	(expected isString and: [ expected size = 64 ])
+		ifFalse: [ self error: 'Expected a SHA-256 revision' ].
+	^ compileLock critical: [
+		selector := self selectorFrom: parameters in: target.
+		self remove: selector expected: expected in: target ]
+]
+
+{ #category : #compilation }
+PRCMethodCatalogService >> remove: selector expected: expected in: target [
+	| current |
+	current := (target compiledMethodAt: selector) sourceCode.
+	(self revisionFor: current) = expected ifFalse: [
+		^ Dictionary newFrom: { 'ok' -> false. 'code' -> 'Conflict'.
+			'message' -> 'Method source changed since it was read' } ].
+	[ target removeSelector: selector ] on: Error do: [ :error |
+		^ Dictionary newFrom: { 'ok' -> false. 'code' -> 'RemoveError'.
+			'message' -> error messageText } ].
+	^ Dictionary newFrom: { 'ok' -> true. 'selector' -> selector asString }
 ]

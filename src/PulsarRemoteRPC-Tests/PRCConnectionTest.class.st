@@ -655,3 +655,54 @@ PRCConnectionTest >> testMethodChangeSubscriptionsIncludeLocalEditsAndCleanUp [
 		(PRCEditFixture class selectors includes: #remoteClassCreated)
 			ifTrue: [ PRCEditFixture class removeSelector: #remoteClassCreated ] ]
 ]
+
+{ #category : #tests }
+PRCConnectionTest >> testMethodRemoveChecksRevisionAndNotifiesBothSides [
+	| classReference params read result signal events |
+	PRCClassCatalogService installOn: server dispatcher.
+	PRCMethodCatalogService installOn: server dispatcher.
+	PRCMethodChangeService installOn: server dispatcher.
+	PRCEditFixture compile: 'remoteToRemove ^ 1' classified: #'remote-examples'.
+	PRCEditFixture class compile: 'remoteClassToRemove ^ 2' classified: #'remote-examples'.
+	signal := Semaphore new.
+	events := OrderedCollection new.
+	clientDispatcher register: 'Methods.changed' do: [ :event |
+		events add: event.
+		signal signal ].
+	[ 
+		classReference := client call: 'Classes.resolve' with: 'PRCEditFixture' timeoutMilliseconds: 3000.
+		params := Dictionary newFrom: {
+			'class' -> classReference. 'side' -> 'instance'. 'selector' -> 'remoteToRemove' }.
+		read := client call: 'Methods.read' with: params timeoutMilliseconds: 3000.
+		params at: 'expectedRevision' put: (read at: 'revision').
+		PRCEditFixture compile: 'remoteToRemove ^ 3' classified: #'remote-examples'.
+		result := client call: 'Methods.remove' with: params timeoutMilliseconds: 3000.
+		self assert: (result at: 'code') equals: 'Conflict'.
+		self assert: PRCEditFixture new remoteToRemove equals: 3.
+		params at: 'expectedRevision' put: ((client call: 'Methods.read' with: params timeoutMilliseconds: 3000) at: 'revision').
+		self assert: (client call: 'Methods.subscribe' with: nil timeoutMilliseconds: 3000).
+		result := client call: 'Methods.remove' with: params timeoutMilliseconds: 3000.
+		self assert: (result at: 'ok').
+		self assert: (result at: 'selector') equals: 'remoteToRemove'.
+		self deny: (signal waitTimeoutMilliseconds: 3000).
+		self assert: ((events removeFirst) at: 'change') equals: 'removed'.
+		self deny: (PRCEditFixture selectors includes: #remoteToRemove).
+		self should: [ client call: 'Methods.remove' with: params timeoutMilliseconds: 3000 ] raise: Error.
+		params at: 'selector' put: 'yourself'.
+		self should: [ client call: 'Methods.remove' with: params timeoutMilliseconds: 3000 ] raise: Error.
+		params at: 'side' put: 'class'.
+		params at: 'selector' put: 'remoteClassToRemove'.
+		params at: 'expectedRevision' put: ((client call: 'Methods.read' with: params timeoutMilliseconds: 3000) at: 'revision').
+		result := client call: 'Methods.remove' with: params timeoutMilliseconds: 3000.
+		self assert: (result at: 'ok').
+		self deny: (signal waitTimeoutMilliseconds: 3000).
+		self assert: ((events removeFirst) at: 'side') equals: 'class'.
+		self deny: (PRCEditFixture class selectors includes: #remoteClassToRemove).
+		self assert: (client call: 'Methods.unsubscribe' with: nil timeoutMilliseconds: 3000).
+		self assert: client isRunning
+	] ensure: [
+		(PRCEditFixture selectors includes: #remoteToRemove)
+			ifTrue: [ PRCEditFixture removeSelector: #remoteToRemove ].
+		(PRCEditFixture class selectors includes: #remoteClassToRemove)
+			ifTrue: [ PRCEditFixture class removeSelector: #remoteClassToRemove ] ]
+]

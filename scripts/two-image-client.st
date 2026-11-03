@@ -1,4 +1,4 @@
-| directory port dispatcher client calls blob localObject localReference remoteReference proxy liveReference liveProxy collection item page classNames classProxy classReference methods instancePage classPage source editReference editParams editRead editResult editProxy createParams createResult events eventSignal event |
+| directory port dispatcher client calls blob localObject localReference remoteReference proxy liveReference liveProxy collection item page classNames classProxy classReference methods instancePage classPage source editReference editParams editRead editResult editProxy createParams createResult removeParams createdRevision events eventSignal event |
 directory := FileLocator workingDirectory.
 port := (directory / 'ready.txt') readStreamDo: [ :stream | stream upToEnd asInteger ].
 dispatcher := PRCDispatcher new.
@@ -146,6 +146,7 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 		'source' -> 'remoteClassCreated ^ 31' }.
 	createResult := client call: 'Methods.create' with: createParams timeoutMilliseconds: 3000.
 	(createResult at: 'ok') ifFalse: [ Error signal: 'Remote method creation failed' ].
+	createdRevision := createResult at: 'revision'.
 	(eventSignal waitTimeoutMilliseconds: 3000)
 		ifTrue: [ Error signal: 'Remote creation notification missing' ].
 	event := events removeFirst.
@@ -156,14 +157,20 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 	createResult := client call: 'Methods.create' with: createParams timeoutMilliseconds: 3000.
 	(createResult at: 'code') = 'AlreadyExists'
 		ifFalse: [ Error signal: 'Duplicate remote method was not rejected' ].
-	(client call: 'cleanupCreatedMethod' with: nil timeoutMilliseconds: 3000)
-		ifFalse: [ Error signal: 'Could not clean up remote method' ].
+	removeParams := Dictionary newFrom: {
+		'class' -> editReference. 'side' -> 'class'. 'selector' -> 'remoteClassCreated'.
+		'expectedRevision' -> createdRevision }.
+	((client call: 'Methods.remove' with: removeParams timeoutMilliseconds: 3000) at: 'ok')
+		ifFalse: [ Error signal: 'Could not remove remote method' ].
 	(eventSignal waitTimeoutMilliseconds: 3000)
 		ifTrue: [ Error signal: 'Remote removal notification missing' ].
 	event := events removeFirst.
 	(event at: 'change') = 'removed' ifFalse: [ Error signal: 'Invalid removal notification' ].
-	(client call: 'createdMethodExists' with: nil timeoutMilliseconds: 3000)
-		ifTrue: [ Error signal: 'Created method survived cleanup' ].
+	methods := client collectionFor: (client call: 'Methods.open' with:
+		(Dictionary newFrom: { 'class' -> editReference. 'side' -> 'class' }) timeoutMilliseconds: 3000).
+	(((methods pageFrom: 1 count: 128) at: 'items') includes: 'remoteClassCreated')
+		ifTrue: [ Error signal: 'Created method survived removal' ].
+	methods release.
 	editProxy release.
 	(client call: 'Methods.unsubscribe' with: nil timeoutMilliseconds: 3000)
 		ifFalse: [ Error signal: 'Method unsubscribe failed' ].
