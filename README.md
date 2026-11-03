@@ -131,6 +131,16 @@ remote release: classReference timeoutMilliseconds: 3000.
 
 The result also includes `name`, `classInstanceVariables`, and `classVariables`. Variable lists contain names declared directly by the class or its metaclass, without inherited variables. Names are strings. Details describe the class when requested; they are copied values, so subsequent class changes do not change an earlier result. An invalid or expired class reference produces a call error.
 
+Read the current class comment by copy with `Classes.comment`:
+
+```smalltalk
+classReference := remote call: 'Classes.resolve' with: 'Object' timeoutMilliseconds: 3000.
+comment := remote call: 'Classes.comment' with: classReference timeoutMilliseconds: 3000.
+remote release: classReference timeoutMilliseconds: 3000.
+```
+
+The result is a string or nil when the class has no comment. It creates no new remote handle and reflects the comment at request time. An invalid or expired class reference produces a call error.
+
 Navigate downward from a resolved class using a paged snapshot of its direct subclasses:
 
 ```smalltalk
@@ -274,7 +284,7 @@ The defaults are intended for ordinary local use. `leaseMilliseconds:` and `main
 - Values: nil, booleans, signed 64-bit and unsigned 64-bit integers, Float64, UTF-8 strings, ByteArrays, arrays, maps with string keys, and explicit `PRCReference` or `PRCRemoteObject` instances. Nesting is limited to 64. Symbols become strings. Ordinary application handlers must still call `export:` for arbitrary object results.
 - Multiple requests may be outstanding. Timeouts remove pending IDs; late responses are discarded. Disconnect fails all pending calls. Notifications have no response. Handlers run in separate Pharo processes. An unsupported or oversized handler result yields a `ResultEncoding` error response without dropping the session.
 
-The MessagePack and frame classes remain value-only. Reference translation takes place at the session boundary. The handshake version remains 3; `Collection.page`, `Packages.open`, `Classes.open`, `Classes.resolve`, `Classes.details`, `Classes.subclasses`, `Methods.protocols`, `Methods.open`, `Methods.source`, `Methods.read`, `Methods.compile`, `Methods.create`, `Methods.remove`, `Methods.subscribe`, and `Methods.unsubscribe` are additional RPC methods. Both images need this release to use subclass navigation. The 1 MiB frame limit remains in place for control messages.
+The MessagePack and frame classes remain value-only. Reference translation takes place at the session boundary. The handshake version remains 3; `Collection.page`, `Packages.open`, `Classes.open`, `Classes.resolve`, `Classes.details`, `Classes.comment`, `Classes.subclasses`, `Methods.protocols`, `Methods.open`, `Methods.source`, `Methods.read`, `Methods.compile`, `Methods.create`, `Methods.remove`, `Methods.subscribe`, and `Methods.unsubscribe` are additional RPC methods. Both images need this release to read class comments. The 1 MiB frame limit remains in place for control messages.
 
 ## Verification
 
@@ -284,13 +294,13 @@ Run the SUnit suite on a clean image:
 ./scripts/run-tests.sh /absolute/path/to/pharo /absolute/path/to/Pharo.image
 ```
 
-The 43-test suite covers wire round trips, concurrent requests, callbacks, session ownership, remote sends and leases, bounded pages, scalar iteration, large values, element lifetime, package and class catalog snapshots and expiry, class metadata and subclass navigation, protocol discovery and filtering, source reads, guarded compilation, creation, removal, change notifications, and cleanup. To exercise two **independent** headless images:
+The 44-test suite covers wire round trips, concurrent requests, callbacks, session ownership, remote sends and leases, bounded pages, scalar iteration, large values, element lifetime, package and class catalog snapshots and expiry, class metadata, comments, and subclass navigation, protocol discovery and filtering, source reads, guarded compilation, creation, removal, change notifications, and cleanup. To exercise two **independent** headless images:
 
 ```bash
 ./scripts/two-image-smoke.sh /absolute/path/to/pharo /absolute/path/to/Pharo.image
 ```
 
-The script copies the image into a temporary directory, loads the package in each copy, runs a server and client on separate VMs, verifies renewal, lazy access to 5,000 objects, package and class catalogs, subclass navigation, class details, protocol discovery and filtering, source reads, edit and create cycles, guarded method removal, and notifications for local and remote changes, then removes the copies afterward.
+The script copies the image into a temporary directory, loads the package in each copy, runs a server and client on separate VMs, verifies renewal, lazy access to 5,000 objects, package and class catalogs, subclass navigation, class details and comments, protocol discovery and filtering, source reads, edit and create cycles, guarded method removal, and notifications for local and remote changes, then removes the copies afterward.
 
 ## Current limits
 

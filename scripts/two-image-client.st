@@ -102,6 +102,9 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 		(details at: 'package') = 'PulsarRemoteRPC' and: [
 		(details at: 'instanceVariables') includes: 'selectorsBlock' ] ])
 		ifFalse: [ Error signal: 'Class metadata failed' ].
+	(client call: 'Classes.comment' with: classReference timeoutMilliseconds: 3000)
+		= PRCMethodCatalogService comment
+		ifFalse: [ Error signal: 'Class comment read failed' ].
 	methods := client collectionFor: (client call: 'Methods.open' with:
 		(Dictionary newFrom: { 'class' -> classReference. 'side' -> 'instance' }) timeoutMilliseconds: 3000).
 	instancePage := methods pageFrom: 1 count: 128.

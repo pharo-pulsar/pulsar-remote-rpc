@@ -30,6 +30,7 @@ PRCClassCatalogService >> installOn: aDispatcher [
 		register: 'Classes.open' withSessionDo: [ :parameters :session | self open: parameters in: session ];
 		register: 'Classes.resolve' withSessionDo: [ :name :session | self resolve: name in: session ];
 		register: 'Classes.subclasses' withSessionDo: [ :aClass :session | self subclassesOf: aClass in: session ];
+		register: 'Classes.comment' withSessionDo: [ :aClass :session | self commentFor: aClass ];
 		register: 'Classes.details' withSessionDo: [ :aClass :session | self detailsFor: aClass ].
 	^ self
 ]
@@ -96,4 +97,13 @@ PRCClassCatalogService >> subclassesOf: aClass in: session [
 	names := (((classesBlock value select: [ :each | each superclass == aClass ])
 		collect: [ :each | each name asString ]) asSortedCollection) asArray.
 	^ session export: names
+]
+
+{ #category : #operations }
+PRCClassCatalogService >> commentFor: aClass [
+	| comment |
+	(aClass isKindOf: Class)
+		ifFalse: [ self error: 'Expected a class reference' ].
+	comment := aClass comment.
+	^ comment ifNotNil: [ comment asString ]
 ]

@@ -529,6 +529,28 @@ PRCConnectionTest >> testClassDetailsCopiesMetadataWithoutNewReferences [
 ]
 
 { #category : #tests }
+PRCConnectionTest >> testClassCommentReadAndValidation [
+	| owner reference emptyReference previous |
+	PRCClassCatalogService installOn: server dispatcher.
+	owner := server sessions first.
+	previous := PRCEditFixture comment.
+	[ 
+		PRCEditFixture comment: 'A remote fixture comment'.
+		reference := client call: 'Classes.resolve' with: 'PRCEditFixture' timeoutMilliseconds: 3000.
+		self assert: (client call: 'Classes.comment' with: reference timeoutMilliseconds: 3000)
+			equals: 'A remote fixture comment'.
+		self assert: owner exportedCount equals: 1.
+		self should: [ client call: 'Classes.comment' with: 'PRCEditFixture' timeoutMilliseconds: 3000 ] raise: Error.
+		self assert: (client release: reference timeoutMilliseconds: 3000).
+		self assert: owner exportedCount equals: 0.
+		Object comment ifNil: [
+			emptyReference := client call: 'Classes.resolve' with: 'Object' timeoutMilliseconds: 3000.
+			self assert: (client call: 'Classes.comment' with: emptyReference timeoutMilliseconds: 3000) isNil.
+			self assert: (client release: emptyReference timeoutMilliseconds: 3000) ]
+	] ensure: [ PRCEditFixture comment: previous ]
+]
+
+{ #category : #tests }
 PRCConnectionTest >> testMethodCatalogBothSidesAndValidation [
 	| classReference instanceNames classNames owner |
 	PRCClassCatalogService installOn: server dispatcher.
