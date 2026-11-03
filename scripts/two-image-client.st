@@ -1,4 +1,4 @@
-| directory port dispatcher client calls blob localObject localReference remoteReference proxy liveReference liveProxy collection item page classNames classProxy classReference methods instancePage classPage source editReference editParams editRead editResult editProxy createParams createResult removeParams createdRevision events eventSignal event |
+| directory port dispatcher client calls blob localObject localReference remoteReference proxy liveReference liveProxy collection item page classNames classProxy classReference methods protocols instancePage classPage source editReference editParams editRead editResult editProxy createParams createResult removeParams createdRevision events eventSignal event |
 directory := FileLocator workingDirectory.
 port := (directory / 'ready.txt') readStreamDo: [ :stream | stream upToEnd asInteger ].
 dispatcher := PRCDispatcher new.
@@ -89,6 +89,16 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 	classPage := methods pageFrom: 1 count: 128.
 	((classPage at: 'items') includes: 'installOn:')
 		ifFalse: [ Error signal: 'Class method catalog failed' ].
+	methods release.
+	protocols := client collectionFor: (client call: 'Methods.protocols' with:
+		(Dictionary newFrom: { 'class' -> classReference. 'side' -> 'instance' }) timeoutMilliseconds: 3000).
+	(((protocols pageFrom: 1 count: 128) at: 'items') includes: 'operations')
+		ifFalse: [ Error signal: 'Method protocol catalog failed' ].
+	protocols release.
+	methods := client collectionFor: (client call: 'Methods.open' with:
+		(Dictionary newFrom: { 'class' -> classReference. 'side' -> 'instance'. 'protocol' -> 'operations' }) timeoutMilliseconds: 3000).
+	(((methods pageFrom: 1 count: 128) at: 'items') includes: 'open:in:')
+		ifFalse: [ Error signal: 'Protocol-filtered method catalog failed' ].
 	methods release.
 	source := client call: 'Methods.source' with: (Dictionary newFrom: {
 		'class' -> classReference. 'side' -> 'instance'. 'selector' -> 'source:in:' }) timeoutMilliseconds: 3000.

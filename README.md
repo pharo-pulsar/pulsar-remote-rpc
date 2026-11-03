@@ -125,9 +125,21 @@ classMethods := remote collectionFor: (remote call: 'Methods.open' with:
     (Dictionary newFrom: { 'class' -> classReference. 'side' -> 'class' })
     timeoutMilliseconds: 3000).
 classMethods release.
+
+protocols := remote collectionFor: (remote call: 'Methods.protocols' with:
+    (Dictionary newFrom: { 'class' -> classReference. 'side' -> 'instance' })
+    timeoutMilliseconds: 3000).
+protocols pageFrom: 1 count: 128. "Sorted protocol name strings"
+protocols release.
+
+filteredMethods := remote collectionFor: (remote call: 'Methods.open' with:
+    (Dictionary newFrom: { 'class' -> classReference. 'side' -> 'instance'.
+        'protocol' -> 'accessing' }) timeoutMilliseconds: 3000).
+filteredMethods pageFrom: 1 count: 128. "Direct selectors in accessing"
+filteredMethods release.
 ```
 
-The two sides list methods defined **directly** on the class or its metaclass, without inherited methods. Each opening snapshots and sorts selector names into one leased array; paging copies strings and creates no method handles. Changes to the method dictionary after opening do not affect that snapshot. The class handle and each snapshot have independent leases. Passing a non-class value, missing class, or unknown side produces a call error.
+The two sides list methods defined **directly** on the class or its metaclass, without inherited methods. `Methods.protocols` lists direct protocol names on the chosen side. `Methods.open` accepts an optional `protocol` string to list only direct selectors in that protocol; omitting it keeps the full flat list. An unknown protocol yields an empty snapshot; an empty or non-string protocol produces a call error. Each opening snapshots and sorts names into one leased array; paging copies strings and creates no method handles. Changes to methods or their protocols after opening do not affect that snapshot. The class handle and each snapshot have independent leases. Passing a non-class value, missing class, or unknown side produces a call error.
 
 Read the current source of one selected method using the same class reference:
 
@@ -225,7 +237,7 @@ The defaults are intended for ordinary local use. `leaseMilliseconds:` and `main
 - Values: nil, booleans, signed 64-bit and unsigned 64-bit integers, Float64, UTF-8 strings, ByteArrays, arrays, maps with string keys, and explicit `PRCReference` or `PRCRemoteObject` instances. Nesting is limited to 64. Symbols become strings. Ordinary application handlers must still call `export:` for arbitrary object results.
 - Multiple requests may be outstanding. Timeouts remove pending IDs; late responses are discarded. Disconnect fails all pending calls. Notifications have no response. Handlers run in separate Pharo processes. An unsupported or oversized handler result yields a `ResultEncoding` error response without dropping the session.
 
-The MessagePack and frame classes remain value-only. Reference translation takes place at the session boundary. The handshake version remains 3; `Collection.page`, `Classes.open`, `Classes.resolve`, `Methods.open`, `Methods.source`, `Methods.read`, `Methods.compile`, `Methods.create`, `Methods.remove`, `Methods.subscribe`, and `Methods.unsubscribe` are additional RPC methods. Both images need this release to use guarded removal. The 1 MiB frame limit remains in place for control messages.
+The MessagePack and frame classes remain value-only. Reference translation takes place at the session boundary. The handshake version remains 3; `Collection.page`, `Classes.open`, `Classes.resolve`, `Methods.protocols`, `Methods.open`, `Methods.source`, `Methods.read`, `Methods.compile`, `Methods.create`, `Methods.remove`, `Methods.subscribe`, and `Methods.unsubscribe` are additional RPC methods. Both images need this release to use protocol discovery and filtering. The 1 MiB frame limit remains in place for control messages.
 
 ## Verification
 
@@ -235,13 +247,13 @@ Run the SUnit suite on a clean image:
 ./scripts/run-tests.sh /absolute/path/to/pharo /absolute/path/to/Pharo.image
 ```
 
-The 39-test suite covers wire round trips, concurrent requests, callbacks, session ownership, remote sends and leases, bounded pages, scalar iteration, large values, element lifetime, class and method catalog snapshots and expiry, source reads, guarded compilation, creation, removal, change notifications, and cleanup. To exercise two **independent** headless images:
+The 40-test suite covers wire round trips, concurrent requests, callbacks, session ownership, remote sends and leases, bounded pages, scalar iteration, large values, element lifetime, class and method catalog snapshots and expiry, protocol discovery and filtering, source reads, guarded compilation, creation, removal, change notifications, and cleanup. To exercise two **independent** headless images:
 
 ```bash
 ./scripts/two-image-smoke.sh /absolute/path/to/pharo /absolute/path/to/Pharo.image
 ```
 
-The script copies the image into a temporary directory, loads the package in each copy, runs a server and client on separate VMs, verifies renewal, lazy access to 5,000 objects, both catalogs, source reads, edit and create cycles, guarded method removal, and notifications for local and remote changes, then removes the copies afterward.
+The script copies the image into a temporary directory, loads the package in each copy, runs a server and client on separate VMs, verifies renewal, lazy access to 5,000 objects, both catalogs, protocol discovery and filtering, source reads, edit and create cycles, guarded method removal, and notifications for local and remote changes, then removes the copies afterward.
 
 ## Current limits
 

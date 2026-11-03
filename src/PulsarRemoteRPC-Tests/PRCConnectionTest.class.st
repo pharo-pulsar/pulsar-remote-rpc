@@ -706,3 +706,49 @@ PRCConnectionTest >> testMethodRemoveChecksRevisionAndNotifiesBothSides [
 		(PRCEditFixture class selectors includes: #remoteClassToRemove)
 			ifTrue: [ PRCEditFixture class removeSelector: #remoteClassToRemove ] ]
 ]
+
+{ #category : #tests }
+PRCConnectionTest >> testMethodProtocolSnapshotsAndFilteredSelectors [
+	| classReference instanceParams classParams protocols selectors classProtocols classSelectors empty owner |
+	PRCClassCatalogService installOn: server dispatcher.
+	PRCMethodCatalogService installOn: server dispatcher.
+	PRCEditFixture compile: 'remoteProtocol ^ 17' classified: #'remote-protocol'.
+	PRCEditFixture class compile: 'remoteClassProtocol ^ 23' classified: #'remote-class-protocol'.
+	[ 
+		owner := server sessions first.
+		classReference := client call: 'Classes.resolve' with: 'PRCEditFixture' timeoutMilliseconds: 3000.
+		instanceParams := Dictionary newFrom: { 'class' -> classReference. 'side' -> 'instance' }.
+		classParams := Dictionary newFrom: { 'class' -> classReference. 'side' -> 'class' }.
+		protocols := client collectionFor: (client call: 'Methods.protocols' with: instanceParams timeoutMilliseconds: 3000).
+		self assert: (((protocols pageFrom: 1 count: 128) at: 'items') includes: 'examples').
+		self assert: (((protocols pageFrom: 1 count: 128) at: 'items') includes: 'remote-protocol').
+		instanceParams at: 'protocol' put: 'remote-protocol'.
+		selectors := client collectionFor: (client call: 'Methods.open' with: instanceParams timeoutMilliseconds: 3000).
+		self assert: owner exportedCount equals: 3.
+		self assert: ((selectors pageFrom: 1 count: 128) at: 'items') equals: #('remoteProtocol').
+		self assert: owner exportedCount equals: 3.
+		classProtocols := client collectionFor: (client call: 'Methods.protocols' with: classParams timeoutMilliseconds: 3000).
+		self assert: (((classProtocols pageFrom: 1 count: 128) at: 'items') includes: 'remote-class-protocol').
+		classParams at: 'protocol' put: 'remote-class-protocol'.
+		classSelectors := client collectionFor: (client call: 'Methods.open' with: classParams timeoutMilliseconds: 3000).
+		self assert: ((classSelectors pageFrom: 1 count: 128) at: 'items') equals: #('remoteClassProtocol').
+		classParams at: 'protocol' put: 'unknown-protocol'.
+		empty := client collectionFor: (client call: 'Methods.open' with: classParams timeoutMilliseconds: 3000).
+		self assert: ((empty pageFrom: 1 count: 1) at: 'items') equals: #().
+		classParams at: 'protocol' put: 42.
+		self should: [ client call: 'Methods.open' with: classParams timeoutMilliseconds: 3000 ] raise: Error.
+		PRCEditFixture removeSelector: #remoteProtocol.
+		self assert: ((selectors pageFrom: 1 count: 1) at: 'items') equals: #('remoteProtocol').
+		self assert: (((protocols pageFrom: 1 count: 128) at: 'items') includes: 'remote-protocol').
+		protocols release.
+		selectors release.
+		classProtocols release.
+		classSelectors release.
+		empty release.
+		self assert: owner exportedCount equals: 1
+	] ensure: [
+		(PRCEditFixture selectors includes: #remoteProtocol)
+			ifTrue: [ PRCEditFixture removeSelector: #remoteProtocol ].
+		(PRCEditFixture class selectors includes: #remoteClassProtocol)
+			ifTrue: [ PRCEditFixture class removeSelector: #remoteClassProtocol ] ]
+]

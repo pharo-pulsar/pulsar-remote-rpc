@@ -30,6 +30,8 @@ PRCMethodCatalogService >> installOn: aDispatcher [
 	aDispatcher
 		register: 'Methods.open' withSessionDo: [ :parameters :session |
 			self open: parameters in: session ];
+		register: 'Methods.protocols' withSessionDo: [ :parameters :session |
+			self protocols: parameters in: session ];
 		register: 'Methods.source' withSessionDo: [ :parameters :session |
 			self source: parameters in: session ];
 		register: 'Methods.read' withSessionDo: [ :parameters :session |
@@ -57,12 +59,28 @@ PRCMethodCatalogService >> targetFor: parameters [
 
 { #category : #operations }
 PRCMethodCatalogService >> open: parameters in: session [
-	| aClass side names |
-	self targetFor: parameters.
+	| target aClass side protocol selectors names |
+	target := self targetFor: parameters.
 	aClass := parameters at: 'class'.
 	side := parameters at: 'side'.
-	names := ((selectorsBlock value: aClass value: side)
+	protocol := parameters at: 'protocol' ifAbsent: [ nil ].
+	(protocol isNil or: [ protocol isString and: [ protocol isEmpty not ] ])
+		ifFalse: [ self error: 'Expected a protocol name string' ].
+	selectors := selectorsBlock value: aClass value: side.
+	protocol ifNotNil: [
+		selectors := selectors select: [ :selector |
+			(target protocolOfSelector: selector) name asString = protocol ] ].
+	names := (selectors
 		collect: [ :selector | selector asString ]) asSortedCollection asArray.
+	^ session export: names
+]
+
+{ #category : #operations }
+PRCMethodCatalogService >> protocols: parameters in: session [
+	| target names |
+	target := self targetFor: parameters.
+	names := ((target protocols collect: [ :each | each name asString ])
+		asSortedCollection) asArray.
 	^ session export: names
 ]
 
