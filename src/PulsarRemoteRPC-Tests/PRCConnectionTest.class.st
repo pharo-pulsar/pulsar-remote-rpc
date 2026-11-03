@@ -512,3 +512,50 @@ PRCConnectionTest >> testMethodSourceBothSidesAndErrors [
 	self should: [ client call: 'Methods.source' with: parameters timeoutMilliseconds: 3000 ] raise: Error.
 	self assert: client isRunning
 ]
+
+{ #category : #tests }
+PRCConnectionTest >> testMethodCompileChecksRevisionAndPreservesProtocol [
+	| classReference params read result original instanceProtocol classProtocol classRead |
+	PRCClassCatalogService installOn: server dispatcher.
+	PRCMethodCatalogService installOn: server dispatcher.
+	classReference := client call: 'Classes.resolve' with: 'PRCEditFixture' timeoutMilliseconds: 3000.
+	params := Dictionary newFrom: {
+		'class' -> classReference. 'side' -> 'instance'. 'selector' -> 'value' }.
+	read := client call: 'Methods.read' with: params timeoutMilliseconds: 3000.
+	classRead := client call: 'Methods.read' with: (Dictionary newFrom: {
+		'class' -> classReference. 'side' -> 'class'. 'selector' -> 'answer' }) timeoutMilliseconds: 3000.
+	original := read at: 'source'.
+	instanceProtocol := (PRCEditFixture protocolOfSelector: #value) name.
+	classProtocol := (PRCEditFixture class protocolOfSelector: #answer) name.
+	[
+		params at: 'expectedRevision' put: (read at: 'revision').
+		params at: 'source' put: 'value ^ ('.
+		result := client call: 'Methods.compile' with: params timeoutMilliseconds: 3000.
+		self assert: (result at: 'code') equals: 'SyntaxError'.
+		params at: 'source' put: 'anotherSelector ^ 3'.
+		result := client call: 'Methods.compile' with: params timeoutMilliseconds: 3000.
+		self assert: (result at: 'code') equals: 'SelectorMismatch'.
+		self assert: PRCEditFixture new value equals: 1.
+		params at: 'source' put: 'value ^ 42'.
+		result := client call: 'Methods.compile' with: params timeoutMilliseconds: 3000.
+		self assert: (result at: 'ok').
+		self assert: PRCEditFixture new value equals: 42.
+		self assert: (PRCEditFixture protocolOfSelector: #value) name equals: instanceProtocol.
+		self assert: (result at: 'revision') equals:
+			((client call: 'Methods.read' with: params timeoutMilliseconds: 3000) at: 'revision').
+		params at: 'source' put: 'value ^ 99'.
+		result := client call: 'Methods.compile' with: params timeoutMilliseconds: 3000.
+		self assert: (result at: 'code') equals: 'Conflict'.
+		self assert: PRCEditFixture new value equals: 42.
+		params at: 'side' put: 'class'.
+		params at: 'selector' put: 'answer'.
+		params at: 'expectedRevision' put: (classRead at: 'revision').
+		params at: 'source' put: 'answer ^ 24'.
+		result := client call: 'Methods.compile' with: params timeoutMilliseconds: 3000.
+		self assert: (result at: 'ok').
+		self assert: PRCEditFixture answer equals: 24.
+		self assert: (PRCEditFixture class protocolOfSelector: #answer) name equals: classProtocol.
+	] ensure: [
+		PRCEditFixture compile: original classified: instanceProtocol.
+		PRCEditFixture class compile: (classRead at: 'source') classified: classProtocol ]
+]

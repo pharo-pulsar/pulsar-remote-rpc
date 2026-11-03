@@ -1,6 +1,6 @@
-# Pulsar Remote RPC (method source reads)
+# Pulsar Remote RPC (guarded method editing)
 
-Persistent, bidirectional RPC between two Pharo 14 images. Session-scoped references support explicit remote sends, leases, bounded page reads, opt-in class and method catalogs, and read-only method source retrieval.
+Persistent, bidirectional RPC between two Pharo 14 images. Session-scoped references support explicit remote sends, leases, bounded page reads, opt-in class and method catalogs, and guarded method editing.
 
 ## Load
 
@@ -140,6 +140,25 @@ remote release: classReference timeoutMilliseconds: 3000.
 
 `Methods.source` returns a string by copy; it creates no method handle. The selector must be defined directly on the specified side. Missing, inherited, or invalid selectors produce a call error. A selector snapshot does not freeze method bodies: if a method changes after listing, source retrieval returns its **current** source. The existing 1 MiB frame limit applies; an oversized source returns a result-encoding error rather than a partial string.
 
+## Edit an existing method
+
+`Methods.read` returns the current source with a SHA-256 revision token. Submit that token when compiling, so a changed source produces a conflict instead of silently replacing a newer edit:
+
+```smalltalk
+classReference := remote call: 'Classes.resolve' with: 'YourClass' timeoutMilliseconds: 3000.
+request := Dictionary newFrom: {
+    'class' -> classReference. 'side' -> 'instance'. 'selector' -> 'yourMethod:' }.
+read := remote call: 'Methods.read' with: request timeoutMilliseconds: 3000.
+request at: 'source' put: 'yourMethod: value ^ value + 1'.
+request at: 'expectedRevision' put: (read at: 'revision').
+result := remote call: 'Methods.compile' with: request timeoutMilliseconds: 3000.
+result at: 'ok'. "true on success"
+result at: 'revision'. "Revision of the installed source"
+remote release: classReference timeoutMilliseconds: 3000.
+```
+
+`Methods.compile` changes only an existing method defined directly on the selected side. It parses first, requires the selector to remain the same, and preserves the method protocol. Syntax errors, selector mismatch, compiler errors, and stale revisions return `{'ok' -> false. 'code' -> 'SyntaxError' / 'SelectorMismatch' / 'CompileError' / 'Conflict'. 'message' -> '...'}`. Invalid class references or arguments still produce a call error. A successful response returns the installed source revision. The source token detects changed **text**; recompiling the same text does not change the token. Concurrent `Methods.compile` calls through one installed service are serialized, but local edits and other invocation paths do not share that lock, so this is not yet an image-wide transactional edit guarantee. New methods, renames, deletions, and compilation diagnostics with source ranges remain future slices.
+
 ## Lifetime
 
 - Each exported ID has a 60-second lease. Using it or exporting the same object again renews its deadline. Lookup rejects an expired ID even before the periodic sweep removes it.
@@ -158,7 +177,7 @@ The defaults are intended for ordinary local use. `leaseMilliseconds:` and `main
 - Values: nil, booleans, signed 64-bit and unsigned 64-bit integers, Float64, UTF-8 strings, ByteArrays, arrays, maps with string keys, and explicit `PRCReference` or `PRCRemoteObject` instances. Nesting is limited to 64. Symbols become strings. Ordinary application handlers must still call `export:` for arbitrary object results.
 - Multiple requests may be outstanding. Timeouts remove pending IDs; late responses are discarded. Disconnect fails all pending calls. Notifications have no response. Handlers run in separate Pharo processes. An unsupported or oversized handler result yields a `ResultEncoding` error response without dropping the session.
 
-The MessagePack and frame classes remain value-only. Reference translation takes place at the session boundary. The handshake version remains 3; `Collection.page`, `Classes.open`, `Classes.resolve`, `Methods.open`, and `Methods.source` are additional RPC methods. Both images need this release to use method source reads. The 1 MiB frame limit remains in place for control messages.
+The MessagePack and frame classes remain value-only. Reference translation takes place at the session boundary. The handshake version remains 3; `Collection.page`, `Classes.open`, `Classes.resolve`, `Methods.open`, `Methods.source`, `Methods.read`, and `Methods.compile` are additional RPC methods. Both images need this release to use guarded edits. The 1 MiB frame limit remains in place for control messages.
 
 ## Verification
 
@@ -168,13 +187,13 @@ Run the SUnit suite on a clean image:
 ./scripts/run-tests.sh /absolute/path/to/pharo /absolute/path/to/Pharo.image
 ```
 
-The 35-test suite covers wire round trips, concurrent requests, callbacks, session ownership, remote sends and leases, bounded pages, scalar iteration, large values, element lifetime, class and method catalog snapshots and expiry, and method source reads. To exercise two **independent** headless images:
+The 36-test suite covers wire round trips, concurrent requests, callbacks, session ownership, remote sends and leases, bounded pages, scalar iteration, large values, element lifetime, class and method catalog snapshots and expiry, source reads, guarded compilation, and errors. To exercise two **independent** headless images:
 
 ```bash
 ./scripts/two-image-smoke.sh /absolute/path/to/pharo /absolute/path/to/Pharo.image
 ```
 
-The script copies the image into a temporary directory, loads the package in each copy, runs a server and client on separate VMs, verifies renewal, lazy access to 5,000 objects, both catalogs, and method source reads, then removes the copies afterward.
+The script copies the image into a temporary directory, loads the package in each copy, runs a server and client on separate VMs, verifies renewal, lazy access to 5,000 objects, both catalogs, source reads, and an edit and restore cycle, then removes the copies afterward.
 
 ## Current limits
 

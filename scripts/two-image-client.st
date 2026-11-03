@@ -1,4 +1,4 @@
-| directory port dispatcher client calls blob localObject localReference remoteReference proxy liveReference liveProxy collection item page classNames classProxy classReference methods instancePage classPage source |
+| directory port dispatcher client calls blob localObject localReference remoteReference proxy liveReference liveProxy collection item page classNames classProxy classReference methods instancePage classPage source editReference editParams editRead editResult editProxy |
 directory := FileLocator workingDirectory.
 port := (directory / 'ready.txt') readStreamDo: [ :stream | stream upToEnd asInteger ].
 dispatcher := PRCDispatcher new.
@@ -94,6 +94,28 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 	(source = (PRCMethodCatalogService class >> #installOn:) sourceCode)
 		ifFalse: [ Error signal: 'Class method source failed' ].
 	client release: classReference timeoutMilliseconds: 3000.
+	editReference := client call: 'Classes.resolve' with: 'PRCEditFixture' timeoutMilliseconds: 3000.
+	editProxy := client proxyFor: editReference.
+	editParams := Dictionary newFrom: {
+		'class' -> editReference. 'side' -> 'class'. 'selector' -> 'answer' }.
+	editRead := client call: 'Methods.read' with: editParams timeoutMilliseconds: 3000.
+	editParams at: 'expectedRevision' put: (editRead at: 'revision').
+	editParams at: 'source' put: 'answer ^ 24'.
+	editResult := client call: 'Methods.compile' with: editParams timeoutMilliseconds: 3000.
+	(editResult at: 'ok') ifFalse: [ Error signal: 'Remote compile failed' ].
+	(editProxy send: #answer withArguments: #() timeoutMilliseconds: 3000) = 24
+		ifFalse: [ Error signal: 'Remote compile did not change method behavior' ].
+	editParams at: 'source' put: 'answer ^ 99'.
+	editResult := client call: 'Methods.compile' with: editParams timeoutMilliseconds: 3000.
+	(editResult at: 'code') = 'Conflict'
+		ifFalse: [ Error signal: 'Stale revision did not conflict' ].
+	editParams at: 'expectedRevision' put: ((client call: 'Methods.read' with: editParams timeoutMilliseconds: 3000) at: 'revision').
+	editParams at: 'source' put: (editRead at: 'source').
+	editResult := client call: 'Methods.compile' with: editParams timeoutMilliseconds: 3000.
+	(editResult at: 'ok') ifFalse: [ Error signal: 'Could not restore compiled method' ].
+	(editProxy send: #answer withArguments: #() timeoutMilliseconds: 3000) = 2
+		ifFalse: [ Error signal: 'Method restore failed' ].
+	editProxy release.
 	Transcript show: 'Two-image RPC smoke passed'; cr.
 ] ensure: [
 	client close.

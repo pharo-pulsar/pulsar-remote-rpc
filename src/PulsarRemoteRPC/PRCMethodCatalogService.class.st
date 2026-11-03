@@ -2,7 +2,7 @@
 Class {
 	#name : #PRCMethodCatalogService,
 	#superclass : #Object,
-	#instVars : [ 'selectorsBlock' ],
+	#instVars : [ 'selectorsBlock', 'compileLock' ],
 	#category : #'PulsarRemoteRPC-Catalog',
 	#package : #PulsarRemoteRPC
 }
@@ -15,6 +15,7 @@ PRCMethodCatalogService class >> installOn: aDispatcher [
 { #category : #initialization }
 PRCMethodCatalogService >> initialize [
 	super initialize.
+	compileLock := Mutex new.
 	selectorsBlock := [ :aClass :side |
 		(side = 'instance' ifTrue: [ aClass ] ifFalse: [ aClass class ]) selectors ]
 ]
@@ -30,7 +31,11 @@ PRCMethodCatalogService >> installOn: aDispatcher [
 		register: 'Methods.open' withSessionDo: [ :parameters :session |
 			self open: parameters in: session ];
 		register: 'Methods.source' withSessionDo: [ :parameters :session |
-			self source: parameters in: session ].
+			self source: parameters in: session ];
+		register: 'Methods.read' withSessionDo: [ :parameters :session |
+			self read: parameters in: session ];
+		register: 'Methods.compile' withSessionDo: [ :parameters :session |
+			self compile: parameters in: session ].
 	^ self
 ]
 
@@ -59,13 +64,68 @@ PRCMethodCatalogService >> open: parameters in: session [
 
 { #category : #operations }
 PRCMethodCatalogService >> source: parameters in: session [
-	| target name selector |
+	| target selector |
 	target := self targetFor: parameters.
+	selector := self selectorFrom: parameters in: target.
+	^ (target compiledMethodAt: selector) sourceCode
+]
+
+{ #category : #validation }
+PRCMethodCatalogService >> selectorFrom: parameters in: target [
+	| name |
 	name := parameters at: 'selector' ifAbsent: [ nil ].
 	(name isString and: [ name isEmpty not ])
 		ifFalse: [ self error: 'Expected a selector string' ].
-	selector := target selectors
+	^ target selectors
 		detect: [ :each | each asString = name ]
-		ifNone: [ self error: 'Method is not defined on this side: ', name ].
-	^ (target compiledMethodAt: selector) sourceCode
+		ifNone: [ self error: 'Method is not defined on this side: ', name ]
+]
+
+{ #category : #revision }
+PRCMethodCatalogService >> revisionFor: source [
+	^ (SHA256 hashMessage: source utf8Encoded) hex
+]
+
+{ #category : #operations }
+PRCMethodCatalogService >> read: parameters in: session [
+	| target selector source |
+	target := self targetFor: parameters.
+	selector := self selectorFrom: parameters in: target.
+	source := (target compiledMethodAt: selector) sourceCode.
+	^ Dictionary newFrom: {
+		'source' -> source. 'revision' -> (self revisionFor: source) }
+]
+
+{ #category : #operations }
+PRCMethodCatalogService >> compile: parameters in: session [
+	| target selector source expected |
+	target := self targetFor: parameters.
+	selector := self selectorFrom: parameters in: target.
+	source := parameters at: 'source' ifAbsent: [ nil ].
+	expected := parameters at: 'expectedRevision' ifAbsent: [ nil ].
+	(source isString and: [ expected isString and: [ expected size = 64 ] ])
+		ifFalse: [ self error: 'Expected source and a SHA-256 revision' ].
+	^ compileLock critical: [
+		self compile: source expected: expected selector: selector in: target ]
+]
+
+{ #category : #compilation }
+PRCMethodCatalogService >> compile: source expected: expected selector: selector in: target [
+	| current parsed protocol updated |
+	current := (target compiledMethodAt: selector) sourceCode.
+	(self revisionFor: current) = expected ifFalse: [
+		^ Dictionary newFrom: { 'ok' -> false. 'code' -> 'Conflict'.
+			'message' -> 'Method source changed since it was read' } ].
+	parsed := [ OCParser parseMethod: source ] on: Error do: [ :error |
+		^ Dictionary newFrom: { 'ok' -> false. 'code' -> 'SyntaxError'.
+			'message' -> error messageText } ].
+	parsed selector = selector ifFalse: [
+		^ Dictionary newFrom: { 'ok' -> false. 'code' -> 'SelectorMismatch'.
+			'message' -> 'Compiled source must retain the selected selector' } ].
+	protocol := (target protocolOfSelector: selector) name.
+	[ target compile: source classified: protocol ] on: Error do: [ :error |
+		^ Dictionary newFrom: { 'ok' -> false. 'code' -> 'CompileError'.
+			'message' -> error messageText } ].
+	updated := (target compiledMethodAt: selector) sourceCode.
+	^ Dictionary newFrom: { 'ok' -> true. 'revision' -> (self revisionFor: updated) }
 ]
