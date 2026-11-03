@@ -1,4 +1,4 @@
-| directory port dispatcher client calls blob localObject localReference remoteReference proxy liveReference liveProxy collection item page classNames classProxy classReference details methods protocols instancePage classPage source editReference editParams editRead editResult editProxy createParams createResult removeParams createdRevision events eventSignal event |
+| directory port dispatcher client calls blob localObject localReference remoteReference proxy liveReference liveProxy collection item page classNames packages packageFound classProxy classReference details methods protocols instancePage classPage source editReference editParams editRead editResult editProxy createParams createResult removeParams createdRevision events eventSignal event |
 directory := FileLocator workingDirectory.
 port := (directory / 'ready.txt') readStreamDo: [ :stream | stream upToEnd asInteger ].
 dispatcher := PRCDispatcher new.
@@ -77,6 +77,17 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 		ifFalse: [ Error signal: 'Class resolution failed' ].
 	classNames release.
 	classProxy release.
+	packages := client collectionFor:
+		(client call: 'Packages.open' with: nil timeoutMilliseconds: 3000).
+	packageFound := false.
+	packages do: [ :name | name = 'PulsarRemoteRPC' ifTrue: [ packageFound := true ] ].
+	packageFound ifFalse: [ Error signal: 'Package catalog failed' ].
+	packages release.
+	classNames := client collectionFor: (client call: 'Classes.open' with:
+		(Dictionary newFrom: { 'package' -> 'PulsarRemoteRPC' }) timeoutMilliseconds: 3000).
+	(((classNames pageFrom: 1 count: 128) at: 'items') includes: 'PRCMethodCatalogService')
+		ifFalse: [ Error signal: 'Package-filtered class catalog failed' ].
+	classNames release.
 	classReference := client call: 'Classes.resolve' with: 'PRCMethodCatalogService' timeoutMilliseconds: 3000.
 	details := client call: 'Classes.details' with: classReference timeoutMilliseconds: 3000.
 	((details at: 'superclass') = 'Object' and: [

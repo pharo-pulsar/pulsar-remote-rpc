@@ -416,6 +416,47 @@ PRCConnectionTest >> testClassCatalogSnapshotAndExplicitResolution [
 ]
 
 { #category : #tests }
+PRCConnectionTest >> testPackageCatalogAndFilteredClassSnapshots [
+	| classes catalog owner packages filtered empty all params |
+	classes := { String. Object. ProtoObject }.
+	catalog := PRCClassCatalogService new.
+	catalog classesBlock: [ classes ].
+	catalog installOn: server dispatcher.
+	owner := server sessions first.
+	packages := client collectionFor:
+		(client call: 'Packages.open' with: nil timeoutMilliseconds: 3000).
+	self assert: ((packages pageFrom: 1 count: 128) at: 'items')
+		equals: #('Collections-Strings' 'Kernel').
+	params := Dictionary newFrom: { 'package' -> 'Kernel' }.
+	filtered := client collectionFor:
+		(client call: 'Classes.open' with: params timeoutMilliseconds: 3000).
+	self assert: ((filtered pageFrom: 1 count: 128) at: 'items')
+		equals: #('Object' 'ProtoObject').
+	self assert: owner exportedCount equals: 2.
+	classes := { String }.
+	self assert: ((filtered pageFrom: 1 count: 128) at: 'items')
+		equals: #('Object' 'ProtoObject').
+	self assert: ((packages pageFrom: 1 count: 128) at: 'items')
+		equals: #('Collections-Strings' 'Kernel').
+	params at: 'package' put: 'Missing'.
+	empty := client collectionFor:
+		(client call: 'Classes.open' with: params timeoutMilliseconds: 3000).
+	self assert: ((empty pageFrom: 1 count: 1) at: 'items') equals: #().
+	params at: 'package' put: 42.
+	self should: [ client call: 'Classes.open' with: params timeoutMilliseconds: 3000 ] raise: Error.
+	self should: [ client call: 'Classes.open' with: 42 timeoutMilliseconds: 3000 ] raise: Error.
+	all := client collectionFor:
+		(client call: 'Classes.open' with: nil timeoutMilliseconds: 3000).
+	self assert: ((all pageFrom: 1 count: 128) at: 'items') equals: #('String').
+	self assert: owner exportedCount equals: 4.
+	packages release.
+	filtered release.
+	empty release.
+	all release.
+	self assert: owner exportedCount equals: 0
+]
+
+{ #category : #tests }
 PRCConnectionTest >> testClassCatalogSnapshotExpiresWithoutClosingSession [
 	| now owner names |
 	PRCClassCatalogService installOn: server dispatcher.

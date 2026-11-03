@@ -26,7 +26,8 @@ PRCClassCatalogService >> classesBlock: aBlock [
 { #category : #registration }
 PRCClassCatalogService >> installOn: aDispatcher [
 	aDispatcher
-		register: 'Classes.open' withSessionDo: [ :ignored :session | self openIn: session ];
+		register: 'Packages.open' withSessionDo: [ :ignored :session | self packagesIn: session ];
+		register: 'Classes.open' withSessionDo: [ :parameters :session | self open: parameters in: session ];
 		register: 'Classes.resolve' withSessionDo: [ :name :session | self resolve: name in: session ];
 		register: 'Classes.details' withSessionDo: [ :aClass :session | self detailsFor: aClass ].
 	^ self
@@ -34,8 +35,30 @@ PRCClassCatalogService >> installOn: aDispatcher [
 
 { #category : #operations }
 PRCClassCatalogService >> openIn: session [
+	^ self open: nil in: session
+]
+
+{ #category : #operations }
+PRCClassCatalogService >> packagesIn: session [
 	| names |
-	names := ((classesBlock value collect: [ :aClass | aClass name asString ])
+	names := (((classesBlock value collect: [ :aClass | aClass packageName asString ])
+		asSet asSortedCollection) asArray).
+	^ session export: names
+]
+
+{ #category : #operations }
+PRCClassCatalogService >> open: parameters in: session [
+	| names package classes |
+	parameters ifNotNil: [
+		(parameters isKindOf: Dictionary)
+			ifFalse: [ self error: 'Expected class catalog parameters' ] ].
+	package := parameters ifNil: [ nil ] ifNotNil: [ parameters at: 'package' ifAbsent: [ nil ] ].
+	(package isNil or: [ package isString and: [ package isEmpty not ] ])
+		ifFalse: [ self error: 'Expected a package name string' ].
+	classes := classesBlock value.
+	package ifNotNil: [
+		classes := classes select: [ :aClass | aClass packageName asString = package ] ].
+	names := ((classes collect: [ :aClass | aClass name asString ])
 		asSortedCollection) asArray.
 	^ session export: names
 ]
