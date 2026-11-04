@@ -6,6 +6,10 @@ server := PRCServer new.
 PRCClassCatalogService installOn: server dispatcher.
 PRCMethodCatalogService installOn: server dispatcher.
 PRCMethodChangeService installOn: server dispatcher.
+PRCTestService installOn: server dispatcher.
+PRCTestRunFixture compile: 'testPass self assert: true' classified: #tests.
+PRCTestRunFixture compile: 'testFailure self assert: false' classified: #tests.
+PRCTestRunFixture compile: 'testError self error: ''fixture error''' classified: #tests.
 server dispatcher
 	register: 'echo' do: [ :value | value ];
 	register: 'exportObject' withSessionDo: [ :ignored :session |
@@ -32,3 +36,5 @@ server startOnPort: 0.
 (directory / 'ready.txt') writeStreamDo: [ :stream | stream nextPutAll: server port asString ].
 [ (directory / 'stop.txt') exists ] whileFalse: [ (Delay forMilliseconds: 50) wait ].
 server stop.
+#(testPass testFailure testError) do: [ :selector |
+	PRCTestRunFixture removeSelector: selector ].

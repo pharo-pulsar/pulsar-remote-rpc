@@ -386,6 +386,21 @@ PRCConnectionTest >> testPageByteLimitAndLargeScalarAsReference [
 ]
 
 { #category : #tests }
+PRCConnectionTest >> testRemoteTestExecutionRejectsInvalidTargets [
+	| owner request |
+	PRCTestService installOn: server dispatcher.
+	owner := server sessions first.
+	request := Dictionary newFrom: { 'class' -> 'PRCTestRunFixture'. 'selector' -> 'testMissing' }.
+	self should: [ client call: 'Tests.run' with: request timeoutMilliseconds: 3000 ] raise: Error.
+	request at: 'selector' put: 42.
+	self should: [ client call: 'Tests.run' with: request timeoutMilliseconds: 3000 ] raise: Error.
+	self should: [ client call: 'Tests.run' with: (Dictionary newFrom: { 'class' -> 'Object' }) timeoutMilliseconds: 3000 ] raise: Error.
+	self should: [ client call: 'Tests.run' with: (Dictionary newFrom: { 'class' -> 'NoSuchTest' }) timeoutMilliseconds: 3000 ] raise: Error.
+	self should: [ client call: 'Tests.run' with: nil timeoutMilliseconds: 3000 ] raise: Error.
+	self assert: owner exportedCount equals: 0
+]
+
+{ #category : #tests }
 PRCConnectionTest >> testClassCatalogSnapshotAndExplicitResolution [
 	| classes catalog owner names page reference classProxy |
 	classes := { String. Object }.

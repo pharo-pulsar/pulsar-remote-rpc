@@ -1,4 +1,4 @@
-| directory port dispatcher client calls blob localObject localReference remoteReference proxy liveReference liveProxy collection item page classNames packages packageFound subclasses subclassFound classProxy classReference details methods protocols instancePage classPage source editReference editParams editRead editResult editProxy createParams createResult removeParams createdRevision events eventSignal event |
+| directory port dispatcher client calls blob localObject localReference remoteReference proxy liveReference liveProxy collection item page classNames packages packageFound subclasses subclassFound classProxy classReference details methods protocols instancePage classPage source testResult editReference editParams editRead editResult editProxy createParams createResult removeParams createdRevision events eventSignal event |
 directory := FileLocator workingDirectory.
 port := (directory / 'ready.txt') readStreamDo: [ :stream | stream upToEnd asInteger ].
 dispatcher := PRCDispatcher new.
@@ -136,6 +136,17 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 	(source = (PRCMethodCatalogService class >> #installOn:) sourceCode)
 		ifFalse: [ Error signal: 'Class method source failed' ].
 	client release: classReference timeoutMilliseconds: 3000.
+	testResult := client call: 'Tests.run' with: (Dictionary newFrom: {
+		'class' -> 'PRCCodecTest'. 'selector' -> 'testKnownMessagePackBytes' }) timeoutMilliseconds: 3000.
+	((testResult at: 'run') = 1 and: [ (testResult at: 'passed') = 1 ])
+		ifFalse: [ Error signal: 'Remote SUnit execution failed' ].
+	testResult := client call: 'Tests.run' with:
+		(Dictionary newFrom: { 'class' -> 'PRCTestRunFixture' }) timeoutMilliseconds: 3000.
+	((testResult at: 'run') = 3 and: [
+		(testResult at: 'passed') = 1 and: [
+		(testResult at: 'failures') = #('testFailure') and: [
+		(testResult at: 'errors') = #('testError') ] ] ])
+		ifFalse: [ Error signal: 'Remote SUnit failures and errors were not classified' ].
 	(client call: 'Methods.subscribe' with: nil timeoutMilliseconds: 3000)
 		ifFalse: [ Error signal: 'Method subscription failed' ].
 	client call: 'touchLocalMethod' with: nil timeoutMilliseconds: 3000.
