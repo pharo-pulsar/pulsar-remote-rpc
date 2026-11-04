@@ -9,7 +9,7 @@ Optional catalog and debugger services are installed on server dispatcher before
 Class {
 	#name : #PRCServer,
 	#superclass : #Object,
-	#instVars : [ 'socket', 'dispatcher', 'sessions', 'lock', 'process', 'running' ],
+	#instVars : [ 'socket', 'dispatcher', 'sessions', 'lock', 'process', 'running', 'handlerLimits', 'maxSessions', 'acceptedCount' ],
 	#category : #'PulsarRemoteRPC-Session',
 	#package : #PulsarRemoteRPC
 }
@@ -20,7 +20,27 @@ PRCServer >> initialize [
 	dispatcher := PRCDispatcher new.
 	sessions := OrderedCollection new.
 	lock := Mutex new.
+	maxSessions := 16.
+	acceptedCount := 0.
 	running := false
+]
+
+{ #category : #configuration }
+PRCServer >> maxSessions: anInteger [
+	"Bound established sessions and handshakes before starting their workers."
+	(anInteger isInteger and: [ anInteger between: 1 and: 128 ])
+		ifFalse: [ self error: 'Invalid RPC session limit' ].
+	lock critical: [ maxSessions := anInteger ]
+]
+
+{ #category : #configuration }
+PRCServer >> handlersInteractive: interactive bulk: bulk queued: queued nested: nested [
+	"Set limits for future accepted sessions; defaults are 4 interactive,
+	 1 bulk, 64 queued and 8 nested handlers."
+	({ interactive. bulk. queued. nested } allSatisfy: [ :each |
+		each isInteger and: [ each between: 1 and: 128 ] ])
+		ifFalse: [ self error: 'Invalid RPC handler limits' ].
+	handlerLimits := { interactive. bulk. queued. nested }
 ]
 
 { #category : #accessing }
@@ -55,16 +75,33 @@ PRCServer >> startOnPort: port [
 PRCServer >> acceptLoop [
 	"Accept sockets in the listener process; start each session separately so one handshake cannot block other clients. Remove sessions on close or handshake failure."
 	[ [ running ] whileTrue: [
-		| accepted |
+		| accepted admitted |
 		accepted := socket waitForAcceptFor: 1.
 		accepted ifNotNil: [
-			[ | session |
-				session := PRCConnection onSocket: accepted dispatcher: dispatcher.
-				session onClose: [ lock critical: [ sessions remove: session ifAbsent: [ ] ] ].
-				lock critical: [ sessions add: session ].
-				[ session start ] on: Error do: [ :error |
-					lock critical: [ sessions remove: session ifAbsent: [ ] ].
-					accepted destroy ] ] forkAt: Processor userBackgroundPriority ] ] ]
+			admitted := lock critical: [
+				acceptedCount >= maxSessions ifTrue: [ false ] ifFalse: [
+					acceptedCount := acceptedCount + 1.
+					true ] ].
+			admitted ifFalse: [ accepted destroy ] ifTrue: [
+			[ | session releaseSlot released |
+				released := false.
+				releaseSlot := [ lock critical: [
+					released ifFalse: [
+						released := true.
+						sessions remove: session ifAbsent: [ ].
+						acceptedCount := acceptedCount - 1 ] ] ].
+				[
+					session := PRCConnection onSocket: accepted dispatcher: dispatcher.
+					handlerLimits ifNotNil: [
+						session handlersInteractive: handlerLimits first
+							bulk: handlerLimits second queued: handlerLimits third
+							nested: handlerLimits fourth ].
+					session onClose: releaseSlot.
+					lock critical: [ sessions add: session ].
+					session start
+				] on: Error do: [ :error |
+					releaseSlot value.
+					accepted destroy ] ] forkAt: Processor userBackgroundPriority ] ] ] ]
 		on: Error do: [ :ignored | running ifTrue: [ running := false ] ]
 ]
 

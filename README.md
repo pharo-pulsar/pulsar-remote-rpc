@@ -1,4 +1,4 @@
-# Pulsar Remote — object proxies and automatic reference cleanup (v24)
+# Pulsar Remote — object proxies and bounded RPC execution (v25)
 
 Persistent, bidirectional communication between two Pharo 14 images. Ordinary Smalltalk messages reach remote objects through canonical proxies. Application objects and blocks travel by reference, supported small values travel by copy, and collected references are released in batches. Existing catalog, editing, testing, and live failure-inspection services remain available during migration.
 
@@ -95,7 +95,7 @@ remote call: 'ping' with: nil timeoutMilliseconds: 3000.
 
 Raw registered handlers keep their structural arrays/maps and explicit object-transfer contract. `session export: object` returns a `PRCReference`, and `remote proxyFor: descriptor` obtains its canonical proxy. Foreign references in raw RPC results remain descriptors; ordinary object arguments and results become proxies automatically. Explicit `export:` creates a hold even before transmission; code that exports a reference and never sends it must release it or close the session.
 
-References contain `$prc`, session, owner, ID, metadata, and publication generation. This is wire version **4**: update both images together; version 3 peers are rejected. Session and owner checks protect reference correctness. The listener remains on loopback; security hardening is outside this version's scope.
+References contain `$prc`, session, owner, ID, metadata, and publication generation. This is wire version **5**: update both images together; version 4 peers are rejected. Session and owner checks protect reference correctness. The listener remains on loopback; security hardening is outside this version's scope.
 
 ## Collections
 
@@ -309,7 +309,7 @@ result := remote call: 'Tests.run' with: (Dictionary newFrom: {
 result at: 'passed'.
 ```
 
-Omit `selector` to run the entire class suite. The copied result contains `runId`, `class`, `run`, `passed`, `skipped`, `failures`, and `errors`; the last two are sorted selector-name arrays. An optional nonempty string `runId` lets the caller correlate notifications before the final response; if omitted, the server generates one and returns it. Each finished test sends `Tests.progress` with `runId`, `class`, `selector`, `completed`, `total`, and `status` (`passed`, `failed`, `error`, `skipped`, `expectedFailure`, or `unexpectedPass`). The suite still runs under SUnit's normal setup and teardown. Notifications are best-effort and may arrive at the client after the final response; use the final result as authoritative. Unknown classes, non-test classes, invalid arguments, and unknown test selectors produce a call error. No test objects are exported. Tests execute in the headless image and may change it; install this service only when that ability is intended. The call waits for completion, so the client must choose a timeout long enough for the selected tests. Failure messages, stack traces, and cancellation are not part of this slice.
+Omit `selector` to run the entire class suite. The copied result contains `runId`, `class`, `run`, `passed`, `skipped`, `failures`, and `errors`; the last two are sorted selector-name arrays. An optional nonempty string `runId` lets the caller correlate notifications before the final response; if omitted, the server generates one and returns it. Each finished test sends `Tests.progress` with `runId`, `class`, `selector`, `completed`, `total`, and `status` (`passed`, `failed`, `error`, `skipped`, `expectedFailure`, or `unexpectedPass`). The suite still runs under SUnit's normal setup and teardown. Notifications are best-effort and may arrive at the client after the final response; use the final result as authoritative. Unknown classes, non-test classes, invalid arguments, and unknown test selectors produce a call error. No test objects are exported. Tests execute in the headless image and may change it; install this service only when that ability is intended. The call waits for completion, so the client must choose a timeout long enough for the selected tests. RPC cancellation can remove a queued run, but it does not interrupt a suite already executing.
 
 ## Live test failure capture and stack inspection (M6.1)
 
@@ -368,6 +368,30 @@ This is automatic reference reclamation, **not a tracing distributed collector**
 
 Subscriptions and debugging resources have an explicit owner and disposal policy. Unsubscribe retained callbacks when their owner closes. The existing method subscription service removes registrations on unsubscribe/disconnect; captured debug stops settle on release, timeout, or disconnect. Releasing ordinary references alone does not decide whether a suspended process should resume or terminate.
 
+## M7 — reliability and performance
+
+Each connection now executes incoming calls in bounded lanes: four interactive workers, one bulk worker, a shared queue of at most 64 requests/notifications, and at most eight admitted nested handlers. `Tests.run`, `Debug.startTest`, `Classes.open`, `Packages.open`, `Methods.open`, and `Methods.protocols` use the bulk lane by default; ordinary proxy sends and other named operations use interactive. For custom slow operations, choose the bulk lane explicitly:
+
+```smalltalk
+result := remote call: 'mySlowOperation' with: parameters
+    timeoutMilliseconds: 30000 lane: 'bulk'.
+pending := remote request: 'mySlowOperation' with: parameters lane: 'bulk'.
+```
+
+The reader decodes references before admission so a later drop cannot invalidate an in-flight receiver. A full queue answers a request with a structured `PRCRemoteError` whose `code` is `'Overloaded'`; a notification has no reply and may be dropped. Callbacks generated by a handler carry its nesting depth and bypass the ordinary queues, up to the nested limit. Excess depth answers `'CallbackDepth'`; a full nested lane answers `'Overloaded'`. These errors unwind the callback chain instead of waiting on an occupied fixed worker pool. The local caller can inspect `PRCRemoteError>>code` and `messageText`.
+
+A timeout on `call:with:timeoutMilliseconds:` sends a cancellation for the peer request. For an asynchronous call, `remote cancelRequest: pending` fails the local pending call and sends the same cancellation. Queued work is removed. A handler already running is **not** interrupted; its eventual answer is suppressed when cancellation arrives in time. If a reply races with cancellation, the reader still decodes it, allowing unused exported references to be reclaimed. Cancellation of an RPC request does not stop a running SUnit test or settle a live debugger stop; those resources retain their own lifecycle.
+
+Use `remote diagnostics` for the local session and `remote call: 'RPC.diagnostics' with: nil timeoutMilliseconds: 3000` for the peer. The snapshot reports active and queued counts by lane, limits, queue high-water mark, rejected/canceled/completed jobs, pending calls, and exported objects. The server accepts at most 16 connections including unfinished handshakes by default. Before starting, configure `server maxSessions: anInteger` or `server handlersInteractive: 4 bulk: 1 queued: 64 nested: 8`. Existing sessions keep their limits.
+
+The frame writer now sends the length prefix and MessagePack payload together. This avoids TCP delayed-ACK latency caused by two small writes. The independent-image benchmark is reproducible with:
+
+```bash
+./scripts/benchmark.sh /absolute/path/to/pharo /absolute/path/to/Pharo.image
+```
+
+On the Pharo 14 build used for verification, 500 sequential 1 KiB echoes took 57–76 ms after the frame change (6,579–8,772 calls/s); the same scheduler with separate header/payload writes took 44,296 ms (11 calls/s). Twenty batches of 32 concurrent echoes took 885–901 ms for 640 calls (710–723 calls/s). An interactive echo completed within the benchmark clock's 1 ms resolution while a 500 ms bulk operation was running. These are local measurements, not portable targets. The concurrency benchmark includes the cost of sending and waiting on 640 Pharo requests.
+
 ## Verification
 
 Run the SUnit suite on a clean image:
@@ -376,7 +400,7 @@ Run the SUnit suite on a clean image:
 ./scripts/run-tests.sh /absolute/path/to/pharo /absolute/path/to/Pharo.image
 ```
 
-The 73-test SUnit suite covers wire round trips, concurrent requests, callbacks, session ownership, remote sends and leases, bounded pages, scalar iteration, large values, element lifetime, package and class catalog snapshots and expiry, class metadata, comments, and subclass navigation, protocol discovery and filtering, source reads, guarded compilation, creation, removal, change notifications, remote test and debug service validation, and cleanup. To exercise two **independent** headless images:
+The 79-test SUnit suite covers wire round trips, concurrent requests, bounded scheduling, bulk/interactive isolation, queue overload and cancellation, callback reentrancy and depth limits, session caps, session ownership, remote sends and leases, bounded pages, scalar iteration, large values, element lifetime, package and class catalog snapshots and expiry, class metadata, comments, and subclass navigation, protocol discovery and filtering, source reads, guarded compilation, creation, removal, change notifications, remote test and debug service validation, and cleanup. To exercise two **independent** headless images:
 
 ```bash
 ./scripts/two-image-smoke.sh /absolute/path/to/pharo /absolute/path/to/Pharo.image
@@ -388,7 +412,7 @@ The script stages the image with its `.sources` file and runs independent server
 
 **M6 — Headless image services: complete for the agreed development workflow.** The controlling image can browse packages, classes, protocols, and methods; read and change method source with revision checks; receive method changes; and run SUnit tests with results and progress. The independent two-image workflow above verifies those operations together. Class comments are currently read-only; class structure edits and general evaluation remain outside this milestone.
 
-**M6.1 — Remote debugging: in progress between M6 and M7 (reliability and performance).** The implementation proceeds in reviewable slices:
+**M6.1 — Remote debugging: in progress.** This milestone was introduced after the original M6/M7 plan. M7 can be verified independently while debugger stepping remains to do. The implementation proceeds in reviewable slices:
 
 1. Capture an opted-in test failure or unhandled exception *before its context unwinds*, and provide an explicit pause or breakpoint path for normal execution. Create a session-owned debug handle and define when the process is suspended. The first slice now captures a selected test failure or error with a bounded, session-owned stop and release. General unhandled exceptions and explicit pause/breakpoint entry remain to do. Ordinary `Tests.run` reports failures after SUnit has handled them, so its result alone cannot provide a live stack.
 2. Expose bounded stack summaries, frame source locations, and inspection of receiver, arguments, and temporaries. `Debug.stack` supplies paginated summaries and source spans; `Debug.frame` now inspects receiver, arguments, local temporaries, and visible outer bindings for live test stops. Large or non-value objects use the existing reference and paging model. This part of the milestone is implemented for captured test exceptions.
@@ -401,7 +425,7 @@ M6.1 is complete when a failing test can be paused and inspected, a normally pau
 
 - Full distributed cycle collection is not implemented; retained reverse references require an explicit lifetime.
 - Blocks execute in their owning image, with ordinary results; mobile code, distributed non-local returns, and distributed stack unwinding are not implemented.
-- Per-request execution remains a separate Pharo process. Bounded scheduling under sustained high concurrency is a later performance task.
+- Handler execution and queued work are bounded per session, including a separate bulk lane and fast rejection for saturated nested callbacks. Running handler code is not forcibly interrupted by request cancellation.
 - Generic paging is a live view without projection or a stable snapshot. Optional catalog services provide specific snapshots.
 - Live test failure capture and frame inspection remain available. Actual `DebugSession` stepping, including `stepThrough`, and Pulsar tool migration are subsequent work.
-- Both peers must use wire version 4. Raw RPC maps still require string keys (Symbol keys normalize to strings); ordinary application dictionaries travel by reference.
+- Both peers must use wire version 5. Raw RPC maps still require string keys (Symbol keys normalize to strings); ordinary application dictionaries travel by reference.

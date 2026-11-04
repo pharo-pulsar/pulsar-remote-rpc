@@ -45,10 +45,15 @@ PRCPendingCall >> failWith: aMessage [
 
 { #category : #waiting }
 PRCPendingCall >> waitForMilliseconds: milliseconds [
-	"Wait for a response or failure up to the specified timeout. On timeout signal an RPC timeout; PRCConnection removes the pending entry, but does not cancel remote execution."
+	"Wait for a response or failure up to the specified timeout. PRCConnection
+	 removes a timed-out pending call and cancels queued work at the peer;
+	 an already running handler is not interrupted."
 	semaphore waitTimeoutMilliseconds: milliseconds.
 	^ lock critical: [
 		completed ifFalse: [ self error: 'RPC timeout' ].
-		failure ifNotNil: [ self error: failure ].
+		failure ifNotNil: [
+			(failure isKindOf: Exception)
+				ifTrue: [ failure signal ]
+				ifFalse: [ self error: failure ] ].
 		value ]
 ]

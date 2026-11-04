@@ -11,11 +11,11 @@ Client image:
     collection size.
     remote close.
 
-Ordinary sends use Object.invoke. Raw call:with:timeoutMilliseconds: remains for opt-in services. Both peers must speak wire version 4. References and proxies are valid only during this session; close clears exports and wakes pending calls. Default export retention has no clock timeout. Collected proxies trigger bounded background Object.drop batches. Cross-image cycles and externally owned resources still need explicit application cleanup."
+Ordinary sends use Object.invoke. Raw call:with:timeoutMilliseconds: remains for opt-in services. Both peers must speak wire version 5. References and proxies are valid only during this session; close clears exports and wakes pending calls. Default export retention has no clock timeout. Collected proxies trigger bounded background Object.drop batches. Handler execution is bounded and callback chains fail fast at their configured depth. Cross-image cycles and externally owned resources still need explicit application cleanup."
 Class {
 	#name : #PRCConnection,
 	#superclass : #Object,
-	#instVars : [ 'socket', 'frame', 'dispatcher', 'sendLock', 'stateLock', 'pending', 'nextId', 'running', 'readerProcess', 'onClose', 'localEndpointId', 'remoteEndpointId', 'sessionId', 'objectRegistry', 'referenceCodec', 'referenceTracker', 'maintenanceProcess', 'maintenanceWakeup', 'maintenanceIntervalMilliseconds', 'proxiesById', 'releaseLock' ],
+	#instVars : [ 'socket', 'frame', 'dispatcher', 'sendLock', 'stateLock', 'pending', 'nextId', 'running', 'readerProcess', 'onClose', 'localEndpointId', 'remoteEndpointId', 'sessionId', 'objectRegistry', 'referenceCodec', 'referenceTracker', 'maintenanceProcess', 'maintenanceWakeup', 'maintenanceIntervalMilliseconds', 'proxiesById', 'releaseLock', 'scheduler' ],
 	#category : #'PulsarRemoteRPC-Session',
 	#package : #PulsarRemoteRPC
 }
@@ -58,10 +58,13 @@ PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
 	referenceTracker := PRCReferenceTracker new.
 	proxiesById := Dictionary new.
 	releaseLock := Mutex new.
+	scheduler := PRCRequestScheduler on: self.
 	maintenanceWakeup := Semaphore new.
 	maintenanceIntervalMilliseconds := 15000.
 	PRCObjectService installOn: dispatcher.
 	PRCCollectionService installOn: dispatcher.
+	dispatcher register: 'RPC.diagnostics' withSessionDo: [ :ignored :session |
+		session diagnostics ].
 	running := false.
 	^ self
 ]
@@ -72,11 +75,11 @@ PRCConnection >> start [
 	| hello |
 	"Both peers write first, then read; neither peer waits for an application request."
 	hello := Dictionary newFrom: {
-		'kind' -> 'hello'. 'version' -> 4. 'endpoint' -> localEndpointId }.
+		'kind' -> 'hello'. 'version' -> 5. 'endpoint' -> localEndpointId }.
 	[ frame write: hello to: socket.
 		hello := frame readFrom: socket timeoutSeconds: 5.
 		((hello isKindOf: Dictionary) and: [ (hello at: 'kind' ifAbsent: [ nil ]) = 'hello'
-			and: [ (hello at: 'version' ifAbsent: [ nil ]) = 4 ] ])
+			and: [ (hello at: 'version' ifAbsent: [ nil ]) = 5 ] ])
 			ifFalse: [ self error: 'Incompatible RPC protocol version' ].
 		remoteEndpointId := hello at: 'endpoint' ifAbsent: [ self error: 'Missing RPC endpoint identity' ].
 		(remoteEndpointId isString and: [ remoteEndpointId isEmpty not
@@ -89,15 +92,36 @@ PRCConnection >> start [
 			session: sessionId local: localEndpointId remote: remoteEndpointId
 			registry: objectRegistry tracker: referenceTracker.
 		running := true.
+		scheduler start.
 		readerProcess := [ self readLoop ] forkAt: Processor userBackgroundPriority.
 		maintenanceProcess := [ self maintenanceLoop ] forkAt: Processor userBackgroundPriority.
-		^ self ] on: Error do: [ :error | socket destroy. error pass ]
+		^ self ] on: Error do: [ :error |
+			scheduler stop.
+			socket destroy.
+			error pass ]
 ]
 
 { #category : #accessing }
 PRCConnection >> dispatcher [
 	"Answer the handlers installed in this image. Register notification and callback names here before asking the peer to send them."
 	^ dispatcher
+]
+
+{ #category : #configuration }
+PRCConnection >> handlersInteractive: interactive bulk: bulk queued: queued nested: nested [
+	"Configure bounded execution before start."
+	scheduler interactive: interactive bulk: bulk queued: queued nested: nested
+]
+
+{ #category : #diagnostics }
+PRCConnection >> diagnostics [
+	"Answer per-session scheduler and reference counters. RPC.diagnostics
+	 returns the same snapshot to the peer."
+	| snapshot |
+	snapshot := scheduler diagnostics.
+	snapshot at: 'pending' put: self pendingCount.
+	snapshot at: 'exported' put: self exportedCount.
+	^ snapshot
 ]
 
 { #category : #accessing }
@@ -292,7 +316,17 @@ PRCConnection >> addOnClose: aBlock [
 { #category : #'private' }
 PRCConnection >> request: methodName with: parameters [
 	"Allocate a request ID, register a pending completion, and send the raw RPC operation. Answer the pending call without waiting; call:with:timeoutMilliseconds: provides the synchronous API."
+	^ self request: methodName with: parameters lane: (
+		(#('Tests.run' 'Debug.startTest' 'Classes.open' 'Packages.open'
+			'Methods.open' 'Methods.protocols') includes: methodName)
+			ifTrue: [ 'bulk' ] ifFalse: [ 'interactive' ])
+]
+
+{ #category : #sending }
+PRCConnection >> request: methodName with: parameters lane: lane [
+	"Use bulk for slow operations; the ordinary object path is interactive."
 | call identifier message |
+(#('interactive' 'bulk') includes: lane) ifFalse: [ self error: 'Invalid RPC request lane' ].
 call := PRCPendingCall new.
 identifier := stateLock critical: [
     running ifFalse: [ self error: 'RPC connection closed' ].
@@ -301,7 +335,8 @@ identifier := stateLock critical: [
     nextId ].
 call identifier: identifier.
 message := Dictionary newFrom: {
-    't' -> 0. 'id' -> identifier. 'm' -> methodName. 'p' -> parameters }.
+    't' -> 0. 'id' -> identifier. 'm' -> methodName. 'p' -> parameters.
+    'lane' -> lane. 'depth' -> scheduler outgoingDepth }.
 [ self send: message ] on: Error do: [ :error |
     self removePending: call.
     call failWith: error messageText.
@@ -312,8 +347,8 @@ message := Dictionary newFrom: {
 { #category : #sending }
 PRCConnection >> call: methodName with: parameters timeoutMilliseconds: milliseconds [
 	"Send a named RPC operation to the peer and wait for its reply.
-        The peer must register that name on its dispatcher. A timeout removes
-        this local pending call; it does not cancel a handler already running
+        The peer must register that name on its dispatcher. A timeout cancels
+        queued work when possible; it does not interrupt a handler already running
         in the other image. Explicit service results keep reference descriptors;
         ordinary proxy sends use invoke:selector:arguments:timeoutMilliseconds:
         to convert an application result to its local proxy.
@@ -322,14 +357,41 @@ PRCConnection >> call: methodName with: parameters timeoutMilliseconds: millisec
 	| call |
 	call := self request: methodName with: parameters.
 	^ [ call waitForMilliseconds: milliseconds ] on: Error do: [ :error |
-		self removePending: call.
+		(self removePending: call) ifTrue: [ self sendCancellationFor: call identifier ].
 		error pass ]
+]
+
+{ #category : #sending }
+PRCConnection >> call: methodName with: parameters timeoutMilliseconds: milliseconds lane: lane [
+	"Choose interactive or bulk explicitly for a named operation."
+	| call |
+	call := self request: methodName with: parameters lane: lane.
+	^ [ call waitForMilliseconds: milliseconds ] on: Error do: [ :error |
+		(self removePending: call) ifTrue: [ self sendCancellationFor: call identifier ].
+		error pass ]
+]
+
+{ #category : #cancellation }
+PRCConnection >> cancelRequest: aCall [
+	"Stop queued work on the peer when possible. Running work is allowed to
+	 finish, but its response is discarded."
+	(self removePending: aCall) ifFalse: [ ^ false ].
+	aCall failWith: 'Canceled: RPC request canceled'.
+	self sendCancellationFor: aCall identifier.
+	^ true
+]
+
+{ #category : #'private' }
+PRCConnection >> sendCancellationFor: identifier [
+	[ self send: (Dictionary newFrom: { 't' -> 3. 'id' -> identifier }) ]
+		on: Error do: [ :ignored | ]
 ]
 
 { #category : #'private' }
 PRCConnection >> notify: methodName with: parameters [
 	"Send a one-way operation without allocating a pending call or waiting for a reply. The peer dispatches it in a handler process and does not return handler errors."
-self send: (Dictionary newFrom: { 't' -> 2. 'm' -> methodName. 'p' -> parameters })
+self send: (Dictionary newFrom: { 't' -> 2. 'm' -> methodName.
+	'p' -> parameters. 'depth' -> scheduler outgoingDepth. 'lane' -> 'interactive' })
 ]
 
 { #category : #'private' }
@@ -356,10 +418,17 @@ PRCConnection >> readLoop [
 
 { #category : #'private' }
 PRCConnection >> processMessage: message [
-	"Decode parameters on the reader before forking a handler, pinning owner objects ahead of subsequent drop messages. Decode even timed-out responses so unused foreign exports can be collected; never execute a handler on the reader."
-| kind identifier method parameters call error result decodingError |
+	"Decode on the reader to pin receivers and observe late replies. Admit
+	 requests to bounded workers; never run application code on this process."
+| kind identifier method parameters call error result decodingError depth lane status job |
 (message isKindOf: Dictionary) ifFalse: [ self error: 'Invalid RPC envelope' ].
 kind := message at: 't' ifAbsent: [ self error: 'Missing RPC message type' ].
+kind = 3 ifTrue: [
+	identifier := message at: 'id' ifAbsent: [ nil ].
+	(identifier isInteger and: [ identifier > 0 ])
+		ifFalse: [ self error: 'Invalid RPC cancellation ID' ].
+	scheduler cancel: identifier.
+	^ self ].
 kind = 1 ifTrue: [
     identifier := message at: 'id'.
     call := stateLock critical: [ pending removeKey: identifier ifAbsent: [ nil ] ].
@@ -369,30 +438,59 @@ kind = 1 ifTrue: [
             [ result := referenceCodec decode: (message at: 'r' ifAbsent: [ nil ]).
                 call ifNotNil: [ call completeWith: result ] ]
                 on: Error do: [ :decodeError |
-                    call ifNotNil: [ call failWith: 'ResponseDecoding: ', decodeError messageText ] ] ]
+                    call ifNotNil: [ call failWith: (PRCRemoteError
+						code: 'ResponseDecoding'
+						message: 'ResponseDecoding: ', decodeError messageText) ] ] ]
         ifFalse: [
             error := message at: 'e' ifAbsent: [ Dictionary new ].
-            call ifNotNil: [ call failWith: ((error at: 'code' ifAbsent: [ 'RemoteError' ]), ': ',
-                (error at: 'message' ifAbsent: [ 'Unknown error' ])) ] ].
+            call ifNotNil: [
+				| code explanation |
+				code := error at: 'code' ifAbsent: [ 'RemoteError' ].
+				explanation := error at: 'message' ifAbsent: [ 'Unknown error' ].
+				call failWith: (PRCRemoteError code: code message: code , ': ' , explanation) ] ].
     ^ self ].
 ((kind = 0) or: [ kind = 2 ]) ifFalse: [ self error: 'Invalid RPC message type' ].
 method := message at: 'm'.
 method isString ifFalse: [ self error: 'Invalid RPC method name' ].
+depth := message at: 'depth' ifAbsent: [ 0 ].
+lane := message at: 'lane' ifAbsent: [ 'interactive' ].
+((depth isInteger and: [ depth between: 0 and: 128 ])
+	and: [ #('interactive' 'bulk') includes: lane ])
+	ifFalse: [ self error: 'Invalid RPC scheduling fields' ].
 "Resolve owner references on the reader before a later drop can overtake this call."
 [ parameters := referenceCodec decode: (message at: 'p' ifAbsent: [ nil ]) ]
     on: Error do: [ :decodeError | decodingError := decodeError messageText ].
 kind = 2 ifTrue: [
     decodingError ifNil: [
-        [ [ dispatcher dispatch: method with: parameters in: self ] on: Error do: [ :ignored | ] ]
-            forkAt: Processor userBackgroundPriority ].
+		scheduler submit: (Dictionary newFrom: {
+			'kind' -> kind. 'm' -> method. 'p' -> parameters.
+			'depth' -> depth. 'lane' -> lane }) ].
     ^ self ].
 identifier := message at: 'id'.
 decodingError ifNotNil: [
     [ [ self sendError: decodingError code: 'ParameterDecoding' request: identifier ]
         on: Error do: [ :ignored | ] ] forkAt: Processor userBackgroundPriority.
     ^ self ].
-[ self answerRequest: identifier method: method parameters: parameters ]
-    forkAt: Processor userBackgroundPriority
+job := Dictionary newFrom: {
+	'kind' -> kind. 'id' -> identifier. 'm' -> method. 'p' -> parameters.
+	'depth' -> depth. 'lane' -> lane }.
+status := scheduler submit: job.
+status = #overloaded ifTrue: [
+	self sendError: 'RPC handler capacity exhausted' code: 'Overloaded' request: identifier ].
+status = #depth ifTrue: [
+	self sendError: 'RPC callback depth exceeded' code: 'CallbackDepth' request: identifier ]
+]
+
+{ #category : #'private' }
+PRCConnection >> processScheduled: job [
+	| identifier |
+	(job at: 'kind') = 2 ifTrue: [
+		[ dispatcher dispatch: (job at: 'm') with: (job at: 'p') in: self ]
+			on: Error do: [ :ignored | ].
+		^ self ].
+	identifier := job at: 'id'.
+	(scheduler isCancelled: identifier) ifTrue: [ ^ self ].
+	self answerRequest: identifier method: (job at: 'm') parameters: (job at: 'p')
 ]
 
 { #category : #'private' }
@@ -400,6 +498,7 @@ PRCConnection >> answerRequest: identifier method: method parameters: parameters
 | result failure |
 [ result := dispatcher dispatch: method with: parameters in: self ]
     on: Error do: [ :error | failure := error messageText ].
+(scheduler isCancelled: identifier) ifTrue: [ ^ self ].
 [ failure ifNotNil: [ self sendError: failure code: 'HandlerError' request: identifier ]
     ifNil: [
         [ self send: (Dictionary newFrom: { 't' -> 1. 'id' -> identifier. 'ok' -> true. 'r' -> result }) ]
@@ -412,9 +511,10 @@ PRCConnection >> answerRequest: identifier method: method parameters: parameters
 
 { #category : #receiving }
 PRCConnection >> removePending: aCall [
-	stateLock critical: [
+	^ stateLock critical: [
 		(pending at: aCall identifier ifAbsent: [ nil ]) == aCall
-			ifTrue: [ pending removeKey: aCall identifier ] ]
+			ifTrue: [ pending removeKey: aCall identifier. true ]
+			ifFalse: [ false ] ]
 ]
 
 { #category : #lifecycle }
@@ -438,6 +538,7 @@ PRCConnection >> closeWithReason: reason [
 		proxiesById removeAll.
 		values ].
 	socket destroy.
+	scheduler stop.
 	maintenanceWakeup signal.
 	outstanding do: [ :call | call failWith: reason ].
 	wasOpen ifTrue: [ onClose ifNotNil: [ onClose value ] ]

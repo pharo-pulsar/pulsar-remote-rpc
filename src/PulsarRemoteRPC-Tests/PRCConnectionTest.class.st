@@ -44,6 +44,164 @@ PRCConnectionTest >> testNestedBidirectionalCall [
 ]
 
 { #category : #tests }
+PRCConnectionTest >> testBulkHandlerDoesNotBlockInteractiveCall [
+	| entered gate bulk start elapsed |
+	entered := Semaphore new.
+	gate := Semaphore new.
+	server dispatcher register: 'slowBulk' do: [ :ignored |
+		entered signal.
+		gate wait.
+		true ].
+	bulk := client request: 'slowBulk' with: nil lane: 'bulk'.
+	[ self deny: (entered waitTimeoutMilliseconds: 3000).
+		start := Time millisecondClockValue.
+		self assert: (client call: 'echo' with: 42 timeoutMilliseconds: 1000) equals: 42.
+		elapsed := Time milliseconds: Time millisecondClockValue since: start.
+		self assert: elapsed < 1000.
+		self assert: ((server sessions first diagnostics) at: 'activeBulk') equals: 1 ]
+		ensure: [ gate signal ].
+	self assert: (bulk waitForMilliseconds: 3000)
+]
+
+{ #category : #tests }
+PRCConnectionTest >> testQueueOverloadAndCancellation [
+	| limited peer entered gate first second third rejected code session |
+	limited := PRCServer new.
+	limited handlersInteractive: 1 bulk: 1 queued: 2 nested: 2.
+	entered := Semaphore new.
+	gate := Semaphore new.
+	limited dispatcher register: 'blocked' do: [ :value |
+		entered signal.
+		gate wait.
+		value ].
+	limited startOnPort: 0.
+	peer := PRCConnection connectTo: '127.0.0.1'
+		port: limited port dispatcher: PRCDispatcher new.
+	[ session := limited sessions first.
+		first := peer request: 'blocked' with: 1.
+		self deny: (entered waitTimeoutMilliseconds: 3000).
+		second := peer request: 'blocked' with: 2.
+		third := peer request: 'blocked' with: 3.
+		1 to: 100 do: [ :ignored |
+			((session diagnostics at: 'queuedInteractive') = 2)
+				ifTrue: [ ^ self assertQueueOverloadFor: peer
+					session: session first: first second: second third: third gate: gate ].
+			(Delay forMilliseconds: 10) wait ].
+		self fail: 'RPC requests did not enter the bounded queue' ]
+		ensure: [ gate signal. peer close. limited stop ]
+]
+
+{ #category : #tests }
+PRCConnectionTest >> assertQueueOverloadFor: peer session: session first: first second: second third: third gate: gate [
+	| rejected code |
+	rejected := peer request: 'blocked' with: 4.
+	code := [ rejected waitForMilliseconds: 3000 ]
+		on: PRCRemoteError do: [ :error | error code ].
+	self assert: code equals: 'Overloaded'.
+	self assert: (session diagnostics at: 'rejected') equals: 1.
+	self assert: (peer cancelRequest: second).
+	self assert: (peer cancelRequest: third).
+	self should: [ second waitForMilliseconds: 1000 ] raise: Error.
+	gate signal.
+	self assert: (first waitForMilliseconds: 3000) equals: 1.
+	1 to: 100 do: [ :ignored |
+		(session diagnostics at: 'canceled') >= 2 ifTrue: [
+			self assert: (session diagnostics at: 'queuedInteractive') equals: 0.
+			^ self ].
+		(Delay forMilliseconds: 10) wait ].
+	self fail: 'Queued cancellation did not reach the peer'
+]
+
+{ #category : #tests }
+PRCConnectionTest >> testCallbackCanReenterWithOnlyOneInteractiveWorker [
+	| limited peer callbacks |
+	limited := PRCServer new.
+	limited handlersInteractive: 1 bulk: 1 queued: 2 nested: 2.
+	limited dispatcher register: 'outer' withSessionDo: [ :number :session |
+		session call: 'callback' with: number timeoutMilliseconds: 3000 ].
+	limited dispatcher register: 'inner' do: [ :number | number + 1 ].
+	limited startOnPort: 0.
+	callbacks := PRCDispatcher new.
+	peer := PRCConnection connectTo: '127.0.0.1' port: limited port
+		dispatcher: callbacks.
+	[ callbacks register: 'callback' do: [ :number |
+		peer call: 'inner' with: number timeoutMilliseconds: 3000 ].
+		self assert: (peer call: 'outer' with: 41 timeoutMilliseconds: 3000)
+			equals: 42.
+		self assert: ((limited sessions first diagnostics) at: 'activeNested')
+			equals: 0 ]
+		ensure: [ peer close. limited stop ]
+]
+
+{ #category : #tests }
+PRCConnectionTest >> testSessionCapRejectsAndThenAdmitsNextClient [
+	| limited first second |
+	limited := PRCServer new.
+	limited maxSessions: 1.
+	limited startOnPort: 0.
+	first := PRCConnection connectTo: '127.0.0.1'
+		port: limited port dispatcher: PRCDispatcher new.
+	[ self should: [
+		PRCConnection connectTo: '127.0.0.1'
+			port: limited port dispatcher: PRCDispatcher new ] raise: Error.
+		first close.
+		1 to: 100 do: [ :ignored |
+			limited sessions isEmpty ifTrue: [
+				second := PRCConnection connectTo: '127.0.0.1'
+					port: limited port dispatcher: PRCDispatcher new.
+				[ self assert: second isRunning ] ensure: [ second close ].
+				^ self ].
+			(Delay forMilliseconds: 10) wait ].
+		self fail: 'First session was not removed' ]
+		ensure: [ first close. limited stop ]
+]
+
+{ #category : #tests }
+PRCConnectionTest >> testRunningCancellationDiscardsAutomaticResult [
+	| entered gate call owner |
+	entered := Semaphore new.
+	gate := Semaphore new.
+	server dispatcher register: 'cancelWhileRunning' do: [ :ignored |
+		entered signal.
+		gate wait.
+		PRCValueTransfer on: Object new ].
+	owner := server sessions first.
+	call := client request: 'cancelWhileRunning' with: nil.
+	[ self deny: (entered waitTimeoutMilliseconds: 3000).
+		self assert: (client cancelRequest: call).
+		1 to: 100 do: [ :ignored |
+			(owner diagnostics at: 'canceled') >= 1 ifTrue: [
+				gate signal.
+				(Delay forMilliseconds: 50) wait.
+				self assert: owner exportedCount equals: 0.
+				self assert: client pendingCount equals: 0.
+				^ self ].
+			(Delay forMilliseconds: 10) wait ].
+		self fail: 'Cancellation did not reach the running handler' ]
+		ensure: [ gate signal ]
+]
+
+{ #category : #tests }
+PRCConnectionTest >> testNestedDepthFailsFastInsteadOfDeadlocking [
+	| limited peer callbacks |
+	limited := PRCServer new.
+	limited handlersInteractive: 1 bulk: 1 queued: 2 nested: 1.
+	limited dispatcher register: 'outer' withSessionDo: [ :ignored :session |
+		session call: 'callback' with: nil timeoutMilliseconds: 3000 ].
+	limited dispatcher register: 'inner' do: [ :ignored | 'unexpected' ].
+	limited startOnPort: 0.
+	callbacks := PRCDispatcher new.
+	peer := PRCConnection connectTo: '127.0.0.1' port: limited port
+		dispatcher: callbacks.
+	[ callbacks register: 'callback' do: [ :ignored |
+			[ peer call: 'inner' with: nil timeoutMilliseconds: 3000 ]
+				on: PRCRemoteError do: [ :error | error code ] ].
+		self assert: (peer call: 'outer' with: nil timeoutMilliseconds: 3000)
+			equals: 'CallbackDepth' ]
+		ensure: [ peer close. limited stop ]
+]
+
+{ #category : #tests }
 PRCConnectionTest >> testNotificationsAndRemoteError [
 	| received notice |
 	received := Semaphore new.

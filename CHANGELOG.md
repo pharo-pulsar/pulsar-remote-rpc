@@ -1,3 +1,13 @@
+# v25 — M7 bounded execution and latency
+
+Completed 4 November 2026, from v24 (wire version 4).
+
+Per-session scheduling now has four interactive workers, one bulk worker, a shared queue of 64, and at most eight nested callback handlers by default. Bulk catalog/test operations use their own lane; custom callers can select a lane. Saturation and excessive callback depth answer structured `PRCRemoteError` codes. Timeouts and explicit cancellation remove queued work and suppress a running handler's reply without forcibly terminating user code. Connection diagnostics report activity and limits. The loopback server caps concurrent sessions and handshakes at 16 by default.
+
+The frame header and payload are now written together. On two independent Pharo 14 images, 500 sequential 1 KiB echoes took 57–73 ms after this change, compared with 44,296 ms with separate writes in the same scheduler. The included benchmark also measures concurrent requests and interactive latency while a bulk handler runs.
+
+Wire version **5**: update both images together. M6.1 debugger stepping and general pause remain separate work. Verification: 79 SUnit tests, the independent two-image workflow, and the new repeatable benchmark.
+
 # v24 — object proxies and automatic reference cleanup
 
 Completed 4 November 2026, from v23 (wire version 3).

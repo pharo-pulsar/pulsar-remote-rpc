@@ -37,13 +37,15 @@ PRCFrame >> encodedBytesFor: aValue [
 
 { #category : #writing }
 PRCFrame >> writeBytes: bytes to: socket [
-	| size header |
+	"Write length and payload together. Separate small writes can interact with
+	 TCP delayed acknowledgements and add tens of milliseconds per RPC."
+	| size packet |
 	size := bytes size.
 	(size between: 1 and: maxFrameSize) ifFalse: [ self error: 'Frame exceeds size limit' ].
-	header := ByteArray new: 4.
-	1 to: 4 do: [ :index | header at: index put: ((size bitShift: (index - 1) * -8) bitAnd: 16rFF) ].
-	socket sendData: header.
-	socket sendData: bytes
+	packet := ByteArray new: size + 4.
+	1 to: 4 do: [ :index | packet at: index put: ((size bitShift: (index - 1) * -8) bitAnd: 16rFF) ].
+	packet replaceFrom: 5 to: size + 4 with: bytes startingAt: 1.
+	socket sendData: packet
 ]
 
 { #category : #reading }
