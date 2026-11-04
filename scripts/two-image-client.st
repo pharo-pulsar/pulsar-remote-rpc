@@ -1,13 +1,18 @@
-| directory port dispatcher client calls blob localObject localReference remoteReference proxy liveReference liveProxy collection item page classNames packages packageFound subclasses subclassFound classProxy classReference details methods protocols instancePage classPage source testResult editReference editParams editRead editResult editProxy createParams createResult removeParams createdRevision events eventSignal event |
+| directory port dispatcher client calls blob localObject localReference remoteReference proxy liveReference liveProxy collection item page classNames packages packageFound subclasses subclassFound classProxy classReference details methods protocols instancePage classPage source testResult testEvents testSignal testEvent editReference editParams editRead editResult editProxy createParams createResult removeParams createdRevision events eventSignal event |
 directory := FileLocator workingDirectory.
 port := (directory / 'ready.txt') readStreamDo: [ :stream | stream upToEnd asInteger ].
 dispatcher := PRCDispatcher new.
 dispatcher register: 'double' do: [ :number | number * 2 ].
 events := OrderedCollection new.
 eventSignal := Semaphore new.
+testEvents := OrderedCollection new.
+testSignal := Semaphore new.
 dispatcher register: 'Methods.changed' do: [ :payload |
 	events add: payload.
 	eventSignal signal ].
+dispatcher register: 'Tests.progress' do: [ :payload |
+	testEvents add: payload.
+	testSignal signal ].
 client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher.
 [
 	blob := ByteArray new: 200000 withAll: 42.
@@ -140,13 +145,35 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 		'class' -> 'PRCCodecTest'. 'selector' -> 'testKnownMessagePackBytes' }) timeoutMilliseconds: 3000.
 	((testResult at: 'run') = 1 and: [ (testResult at: 'passed') = 1 ])
 		ifFalse: [ Error signal: 'Remote SUnit execution failed' ].
+	(testSignal waitTimeoutMilliseconds: 3000)
+		ifTrue: [ Error signal: 'Selected test progress missing' ].
+	testEvent := testEvents removeFirst.
+	((testEvent at: 'runId') = (testResult at: 'runId') and: [
+		(testEvent at: 'selector') = 'testKnownMessagePackBytes' and: [
+		(testEvent at: 'status') = 'passed' and: [
+		(testEvent at: 'completed') = 1 and: [ (testEvent at: 'total') = 1 ] ] ] ])
+		ifFalse: [ Error signal: 'Selected test progress invalid' ].
 	testResult := client call: 'Tests.run' with:
-		(Dictionary newFrom: { 'class' -> 'PRCTestRunFixture' }) timeoutMilliseconds: 3000.
+		(Dictionary newFrom: { 'class' -> 'PRCTestRunFixture'. 'runId' -> 'suite-smoke' }) timeoutMilliseconds: 3000.
 	((testResult at: 'run') = 3 and: [
 		(testResult at: 'passed') = 1 and: [
 		(testResult at: 'failures') = #('testFailure') and: [
-		(testResult at: 'errors') = #('testError') ] ] ])
+		(testResult at: 'errors') = #('testError') and: [
+		(testResult at: 'runId') = 'suite-smoke' ] ] ] ])
 		ifFalse: [ Error signal: 'Remote SUnit failures and errors were not classified' ].
+	3 timesRepeat: [ (testSignal waitTimeoutMilliseconds: 3000)
+		ifTrue: [ Error signal: 'Suite progress missing' ] ].
+	(testEvents size = 3 and: [
+		((testEvents collect: [ :each | each at: 'completed' ]) asSortedCollection asArray) = #(1 2 3) ])
+		ifFalse: [ Error signal: 'Suite progress counts invalid' ].
+	testEvents do: [ :each |
+		((each at: 'runId') = 'suite-smoke' and: [ (each at: 'total') = 3 ])
+			ifFalse: [ Error signal: 'Suite progress correlation invalid' ] ].
+	((testEvents detect: [ :each | (each at: 'selector') = 'testFailure' ]) at: 'status') = 'failed'
+		ifFalse: [ Error signal: 'Failure progress invalid' ].
+	((testEvents detect: [ :each | (each at: 'selector') = 'testError' ]) at: 'status') = 'error'
+		ifFalse: [ Error signal: 'Error progress invalid' ].
+	testEvents removeAll.
 	(client call: 'Methods.subscribe' with: nil timeoutMilliseconds: 3000)
 		ifFalse: [ Error signal: 'Method subscription failed' ].
 	client call: 'touchLocalMethod' with: nil timeoutMilliseconds: 3000.

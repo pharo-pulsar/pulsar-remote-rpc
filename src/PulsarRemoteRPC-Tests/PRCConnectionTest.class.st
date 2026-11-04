@@ -394,6 +394,9 @@ PRCConnectionTest >> testRemoteTestExecutionRejectsInvalidTargets [
 	self should: [ client call: 'Tests.run' with: request timeoutMilliseconds: 3000 ] raise: Error.
 	request at: 'selector' put: 42.
 	self should: [ client call: 'Tests.run' with: request timeoutMilliseconds: 3000 ] raise: Error.
+	request at: 'selector' put: 'testMissing'.
+	request at: 'runId' put: 42.
+	self should: [ client call: 'Tests.run' with: request timeoutMilliseconds: 3000 ] raise: Error.
 	self should: [ client call: 'Tests.run' with: (Dictionary newFrom: { 'class' -> 'Object' }) timeoutMilliseconds: 3000 ] raise: Error.
 	self should: [ client call: 'Tests.run' with: (Dictionary newFrom: { 'class' -> 'NoSuchTest' }) timeoutMilliseconds: 3000 ] raise: Error.
 	self should: [ client call: 'Tests.run' with: nil timeoutMilliseconds: 3000 ] raise: Error.

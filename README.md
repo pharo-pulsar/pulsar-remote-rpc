@@ -268,16 +268,19 @@ Events contain `className`, `side` (`instance` or `class`), `selector`, and `cha
 
 ## Run tests
 
-Install `PRCTestService` explicitly on the headless dispatcher. Run a SUnit `TestCase` subclass or one named test:
+Install `PRCTestService` explicitly on the headless dispatcher. Register a progress handler on the controlling image before running a SUnit `TestCase` subclass or one named test:
 
 ```smalltalk
+dispatcher register: 'Tests.progress' do: [ :event |
+    Transcript show: (event at: 'selector'), ': ', (event at: 'status'); cr ].
 result := remote call: 'Tests.run' with: (Dictionary newFrom: {
-    'class' -> 'YourTestClass'. 'selector' -> 'testSomething' })
+    'class' -> 'YourTestClass'. 'selector' -> 'testSomething'.
+    'runId' -> 'pulsar-test-1' })
     timeoutMilliseconds: 30000.
 result at: 'passed'.
 ```
 
-Omit `selector` to run the entire class suite. The copied result contains `class`, `run`, `passed`, `skipped`, `failures`, and `errors`; the last two are sorted selector-name arrays. Unknown classes, non-test classes, invalid arguments, and unknown test selectors produce a call error. No test objects are exported. Tests execute in the headless image and may change it; install this service only when that ability is intended. The call waits for completion, so the client must choose a timeout long enough for the selected tests. Failure messages, stack traces, progress, and cancellation are not part of this first slice.
+Omit `selector` to run the entire class suite. The copied result contains `runId`, `class`, `run`, `passed`, `skipped`, `failures`, and `errors`; the last two are sorted selector-name arrays. An optional nonempty string `runId` lets the caller correlate notifications before the final response; if omitted, the server generates one and returns it. Each finished test sends `Tests.progress` with `runId`, `class`, `selector`, `completed`, `total`, and `status` (`passed`, `failed`, `error`, `skipped`, `expectedFailure`, or `unexpectedPass`). The suite still runs under SUnit's normal setup and teardown. Notifications are best-effort and may arrive at the client after the final response; use the final result as authoritative. Unknown classes, non-test classes, invalid arguments, and unknown test selectors produce a call error. No test objects are exported. Tests execute in the headless image and may change it; install this service only when that ability is intended. The call waits for completion, so the client must choose a timeout long enough for the selected tests. Failure messages, stack traces, and cancellation are not part of this slice.
 
 ## Lifetime
 
@@ -297,7 +300,7 @@ The defaults are intended for ordinary local use. `leaseMilliseconds:` and `main
 - Values: nil, booleans, signed 64-bit and unsigned 64-bit integers, Float64, UTF-8 strings, ByteArrays, arrays, maps with string keys, and explicit `PRCReference` or `PRCRemoteObject` instances. Nesting is limited to 64. Symbols become strings. Ordinary application handlers must still call `export:` for arbitrary object results.
 - Multiple requests may be outstanding. Timeouts remove pending IDs; late responses are discarded. Disconnect fails all pending calls. Notifications have no response. Handlers run in separate Pharo processes. An unsupported or oversized handler result yields a `ResultEncoding` error response without dropping the session.
 
-The MessagePack and frame classes remain value-only. Reference translation takes place at the session boundary. The handshake version remains 3; `Collection.page`, `Packages.open`, `Classes.open`, `Classes.resolve`, `Classes.details`, `Classes.comment`, `Classes.subclasses`, `Methods.protocols`, `Methods.open`, `Methods.source`, `Methods.read`, `Methods.compile`, `Methods.create`, `Methods.remove`, `Methods.subscribe`, `Methods.unsubscribe`, and `Tests.run` are additional RPC methods. Both images need this release to run tests remotely. The 1 MiB frame limit remains in place for control messages.
+The MessagePack and frame classes remain value-only. Reference translation takes place at the session boundary. The handshake version remains 3; `Collection.page`, `Packages.open`, `Classes.open`, `Classes.resolve`, `Classes.details`, `Classes.comment`, `Classes.subclasses`, `Methods.protocols`, `Methods.open`, `Methods.source`, `Methods.read`, `Methods.compile`, `Methods.create`, `Methods.remove`, `Methods.subscribe`, `Methods.unsubscribe`, and `Tests.run` are additional RPC methods. `Tests.progress` is a notification. Both images need this release to receive test progress. The 1 MiB frame limit remains in place for control messages.
 
 ## Verification
 
@@ -307,13 +310,13 @@ Run the SUnit suite on a clean image:
 ./scripts/run-tests.sh /absolute/path/to/pharo /absolute/path/to/Pharo.image
 ```
 
-The 45-test suite covers wire round trips, concurrent requests, callbacks, session ownership, remote sends and leases, bounded pages, scalar iteration, large values, element lifetime, package and class catalog snapshots and expiry, class metadata, comments, and subclass navigation, protocol discovery and filtering, source reads, guarded compilation, creation, removal, change notifications, remote test execution, and cleanup. To exercise two **independent** headless images:
+The 45-test suite covers wire round trips, concurrent requests, callbacks, session ownership, remote sends and leases, bounded pages, scalar iteration, large values, element lifetime, package and class catalog snapshots and expiry, class metadata, comments, and subclass navigation, protocol discovery and filtering, source reads, guarded compilation, creation, removal, change notifications, remote test execution validation, and cleanup. To exercise two **independent** headless images:
 
 ```bash
 ./scripts/two-image-smoke.sh /absolute/path/to/pharo /absolute/path/to/Pharo.image
 ```
 
-The script copies the image into a temporary directory, loads the package in each copy, runs a server and client on separate VMs, verifies renewal, lazy access to 5,000 objects, package and class catalogs, subclass navigation, class details and comments, protocol discovery and filtering, source reads, edit and create cycles, guarded method removal, test results including failure and error classification, and notifications for local and remote changes, then removes the copies afterward.
+The script copies the image into a temporary directory, loads the package in each copy, runs a server and client on separate VMs, verifies renewal, lazy access to 5,000 objects, package and class catalogs, subclass navigation, class details and comments, protocol discovery and filtering, source reads, edit and create cycles, guarded method removal, test results and per-test progress including failure and error classification, and notifications for local and remote changes, then removes the copies afterward.
 
 ## Current limits
 

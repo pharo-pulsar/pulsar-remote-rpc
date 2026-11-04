@@ -13,13 +13,19 @@ PRCTestService class >> installOn: aDispatcher [
 
 { #category : #registration }
 PRCTestService >> installOn: aDispatcher [
-	aDispatcher register: 'Tests.run' do: [ :parameters | self run: parameters ].
+	aDispatcher register: 'Tests.run' withSessionDo: [ :parameters :session |
+		self run: parameters in: session ].
 	^ self
 ]
 
 { #category : #operations }
 PRCTestService >> run: parameters [
-	| className selectorName testClass selector result |
+	^ self run: parameters in: nil
+]
+
+{ #category : #operations }
+PRCTestService >> run: parameters in: session [
+	| className selectorName runId testClass selector suite result completed total |
 	(parameters isKindOf: Dictionary)
 		ifFalse: [ self error: 'Expected test parameters' ].
 	className := parameters at: 'class' ifAbsent: [ nil ].
@@ -28,21 +34,50 @@ PRCTestService >> run: parameters [
 	selectorName := parameters at: 'selector' ifAbsent: [ nil ].
 	(selectorName isNil or: [ selectorName isString and: [ selectorName isEmpty not ] ])
 		ifFalse: [ self error: 'Expected a test selector string' ].
+	runId := parameters at: 'runId' ifAbsent: [ nil ].
+	(runId isNil or: [ runId isString and: [ runId isEmpty not ] ])
+		ifFalse: [ self error: 'Expected a run ID string' ].
+	runId ifNil: [ runId := UUID new asString ].
 	testClass := Smalltalk allClasses
 		detect: [ :each | each name asString = className ]
 		ifNone: [ self error: 'Unknown test class: ', className ].
 	(testClass inheritsFrom: TestCase)
 		ifFalse: [ self error: 'Class is not a TestCase subclass' ].
-	selectorName ifNil: [ result := testClass suite run ] ifNotNil: [
+	selectorName ifNil: [ suite := testClass suite ] ifNotNil: [
 		selector := testClass testSelectors
 			detect: [ :each | each asString = selectorName ]
 			ifNone: [ self error: 'Unknown test selector: ', selectorName ].
-		result := (testClass selector: selector) run ].
+		suite := TestSuite new.
+		suite addTest: (testClass selector: selector) ].
+	total := suite tests size.
+	completed := 0.
+	result := PRCProgressTestResult new.
+	result onCaseFinished: [ :aTest :current |
+		completed := completed + 1.
+		session ifNotNil: [ session notify: 'Tests.progress' with: (Dictionary newFrom: {
+			'runId' -> runId.
+			'class' -> className.
+			'selector' -> aTest selector asString.
+			'completed' -> completed.
+			'total' -> total.
+			'status' -> (self statusOf: aTest in: current) }) ] ].
+	suite run: result.
 	^ Dictionary newFrom: {
+		'runId' -> runId.
 		'class' -> className.
 		'run' -> result runCount.
 		'passed' -> result passedCount.
 		'skipped' -> result skippedCount.
 		'failures' -> (((result failures collect: [ :each | each selector asString ]) asSortedCollection) asArray).
 		'errors' -> (((result errors collect: [ :each | each selector asString ]) asSortedCollection) asArray) }
+]
+
+{ #category : #results }
+PRCTestService >> statusOf: aTest in: result [
+	(result errors includes: aTest) ifTrue: [ ^ 'error' ].
+	(result failures includes: aTest) ifTrue: [ ^ 'failed' ].
+	(result expectedDefects includes: aTest) ifTrue: [ ^ 'expectedFailure' ].
+	(result unexpectedPasses includes: aTest) ifTrue: [ ^ 'unexpectedPass' ].
+	(result skipped includes: aTest) ifTrue: [ ^ 'skipped' ].
+	^ 'passed'
 ]
