@@ -1,4 +1,4 @@
-"Opt-in test failure capture with bounded, session-owned live stops."
+"Opt-in test failure capture and bounded stack summaries for session-owned live stops."
 Class {
 	#name : #PRCDebugService,
 	#superclass : #Object,
@@ -26,10 +26,18 @@ PRCDebugService >> installOn: aDispatcher [
 	aDispatcher
 		register: 'Debug.startTest' withSessionDo: [ :parameters :session |
 			self startTest: parameters in: session ];
+		register: 'Debug.stack' withSessionDo: [ :parameters :session |
+			self stack: parameters in: session ];
 		register: 'Debug.release' withSessionDo: [ :identifier :session |
 			self release: identifier in: session ].
 	^ self
 ]
+
+{ #category : #accessing }
+PRCDebugService class >> maxStackPageItems [ ^ 32 ]
+
+{ #category : #accessing }
+PRCDebugService class >> maxStackFrames [ ^ 512 ]
 
 { #category : #accessing }
 PRCDebugService >> activeCount [
@@ -123,6 +131,95 @@ PRCDebugService >> release: identifier in: session [
 		stops removeKey: identifier.
 		found ].
 	^ stop release
+]
+
+{ #category : #operations }
+PRCDebugService >> stack: parameters in: session [
+	| identifier start count |
+	(parameters isKindOf: Dictionary)
+		ifFalse: [ self error: 'Expected debug stack parameters' ].
+	identifier := parameters at: 'stopId' ifAbsent: [ nil ].
+	start := parameters at: 'start' ifAbsent: [ nil ].
+	count := parameters at: 'count' ifAbsent: [ nil ].
+	(identifier isString and: [ identifier isEmpty not ])
+		ifFalse: [ self error: 'Expected a debug stop ID string' ].
+	((start isInteger and: [ start between: 1 and: self class maxStackFrames + 1 ])
+		and: [ count isInteger and: [ count > 0 ] ])
+		ifFalse: [ self error: 'Invalid debug stack page range' ].
+	^ lock critical: [
+		| stop |
+		stop := stops at: identifier ifAbsent: [ self error: 'Unknown debug stop' ].
+		stop session == session ifFalse: [ self error: 'Debug stop belongs to another session' ].
+		self stackFrom: start count: (count min: self class maxStackPageItems)
+			for: stop ]
+]
+
+{ #category : #paging }
+PRCDebugService >> stackFrom: start count: count for: stop [
+	| context index items truncated |
+	context := stop context.
+	index := 1.
+	[ index < start and: [ context notNil ] ] whileTrue: [
+		context := context sender.
+		index := index + 1 ].
+	context ifNil: [ index := start ].
+	items := OrderedCollection new.
+	[ context notNil and: [ index <= self class maxStackFrames and: [
+		items size < count ] ] ] whileTrue: [
+		items add: (self frameFor: context index: index).
+		context := context sender.
+		index := index + 1 ].
+	truncated := context notNil and: [ index > self class maxStackFrames ].
+	^ Dictionary newFrom: {
+		'stopId' -> stop identifier. 'items' -> items asArray.
+		'start' -> start. 'next' -> index.
+		'done' -> (context isNil or: [ truncated ]).
+		'truncated' -> truncated }
+]
+
+{ #category : #paging }
+PRCDebugService >> frameFor: context index: index [
+	| method methodClass pc source interval first last line |
+	method := context method.
+	methodClass := method methodClass.
+	pc := context pc.
+	first := nil.
+	last := nil.
+	line := nil.
+	source := [ method sourceCodeOrNil ] on: Error do: [ :ignored | nil ].
+	source ifNotNil: [
+		interval := [ method rangeForPC: pc ] on: Error do: [ :ignored | nil ].
+		(interval notNil and: [ interval first isInteger and: [
+			interval last isInteger and: [
+				(interval first between: 1 and: source size) and: [
+					interval last >= interval first ] ] ] ]) ifTrue: [
+			first := interval first.
+			last := interval last min: source size.
+			line := self lineAt: first in: source ] ].
+	^ Dictionary newFrom: {
+		'index' -> index.
+		'class' -> (methodClass isMeta
+			ifTrue: [ methodClass instanceSide name asString ]
+			ifFalse: [ methodClass name asString ]).
+		'side' -> (methodClass isMeta ifTrue: [ 'class' ] ifFalse: [ 'instance' ]).
+		'selector' -> method selector asString.
+		'block' -> context isBlockContext.
+		'pc' -> pc.
+		'sourceStart' -> first. 'sourceEnd' -> last. 'line' -> line }
+]
+
+{ #category : #paging }
+PRCDebugService >> lineAt: position in: source [
+	| line |
+	line := 1.
+	1 to: position - 1 do: [ :index |
+		| character |
+		character := source at: index.
+		(character = Character cr or: [
+			character = Character lf and: [
+				index = 1 or: [ (source at: index - 1) ~= Character cr ] ] ])
+			ifTrue: [ line := line + 1 ] ].
+	^ line
 ]
 
 { #category : #lifecycle }

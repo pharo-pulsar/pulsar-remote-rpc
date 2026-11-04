@@ -184,7 +184,7 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 	((testEvents detect: [ :each | (each at: 'selector') = 'testError' ]) at: 'status') = 'error'
 		ifFalse: [ Error signal: 'Error progress invalid' ].
 	testEvents removeAll.
-	[ | started stopped completed otherDispatcher otherClient otherStops otherSignal |
+	[ | started stopped completed otherDispatcher otherClient otherStops otherSignal stackRequest stackPage frames testFrame pages |
 		started := client call: 'Debug.startTest' with: (Dictionary newFrom: {
 			'class' -> 'PRCTestRunFixture'. 'selector' -> 'testError' }) timeoutMilliseconds: 3000.
 		(debugStopSignal waitTimeoutMilliseconds: 3000)
@@ -196,6 +196,42 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 			ifFalse: [ Error signal: 'Invalid live debug stop' ].
 		(client call: 'debugActiveCount' with: nil timeoutMilliseconds: 3000) = 1
 			ifFalse: [ Error signal: 'Debug stop was not retained' ].
+		stackRequest := Dictionary newFrom: {
+			'stopId' -> (stopped at: 'stopId'). 'start' -> 1. 'count' -> 2 }.
+		stackPage := client call: 'Debug.stack' with: (Dictionary newFrom: {
+			'stopId' -> (stopped at: 'stopId'). 'start' -> 1. 'count' -> 10000 })
+			timeoutMilliseconds: 3000.
+		(stackPage at: 'items') size <= 32
+			ifFalse: [ Error signal: 'Debug stack page exceeded the frame limit' ].
+		frames := OrderedCollection new.
+		pages := 0.
+		[ stackPage := client call: 'Debug.stack' with: stackRequest timeoutMilliseconds: 3000.
+			pages := pages + 1.
+			(pages <= 256 and: [ (stackPage at: 'truncated') not ])
+				ifFalse: [ Error signal: 'Debug stack was truncated or did not terminate' ].
+			((stackPage at: 'stopId') = (stopped at: 'stopId') and: [
+				(stackPage at: 'start') = (stackRequest at: 'start') ])
+				ifFalse: [ Error signal: 'Debug stack page does not match request' ].
+			(stackPage at: 'items') do: [ :frame |
+				(frame at: 'index') = (frames size + 1)
+					ifFalse: [ Error signal: 'Debug stack index is not consecutive' ].
+				frames add: frame ].
+			(stackPage at: 'items') size <= 2
+				ifFalse: [ Error signal: 'Debug stack page exceeded the requested size' ].
+			(stackPage at: 'next') = (frames size + 1)
+				ifFalse: [ Error signal: 'Debug stack cursor is incorrect' ].
+			(stackPage at: 'done') ] whileFalse: [
+			stackRequest at: 'start' put: (stackPage at: 'next') ].
+		frames size >= 3 ifFalse: [ Error signal: 'Debug stack is too short' ].
+		testFrame := frames detect: [ :frame |
+			(frame at: 'class') = 'PRCTestRunFixture' and: [
+				(frame at: 'selector') = 'testError' ] ] ifNone: [ nil ].
+		(testFrame notNil and: [
+			(testFrame at: 'side') = 'instance' and: [
+			(testFrame at: 'sourceStart') isInteger and: [
+			(testFrame at: 'sourceEnd') >= (testFrame at: 'sourceStart') and: [
+			(testFrame at: 'line') = 2 ] ] ] ])
+			ifFalse: [ Error signal: 'Debug stack lost the test source location' ].
 		otherDispatcher := PRCDispatcher new.
 		otherStops := OrderedCollection new.
 		otherSignal := Semaphore new.
@@ -204,6 +240,11 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 			otherSignal signal ].
 		otherClient := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: otherDispatcher.
 		[ 
+			[ otherClient call: 'Debug.stack' with: stackRequest timeoutMilliseconds: 3000.
+				Error signal: 'Other session read a debug stack' ]
+				on: Error do: [ :error |
+					(error messageText = 'Other session read a debug stack')
+						ifTrue: [ error pass ] ].
 			[ otherClient call: 'Debug.release' with: (stopped at: 'stopId') timeoutMilliseconds: 3000.
 				Error signal: 'Other session released a debug stop' ]
 				on: Error do: [ :error |
@@ -211,6 +252,11 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 						ifTrue: [ error pass ] ].
 			(client call: 'Debug.release' with: (stopped at: 'stopId') timeoutMilliseconds: 3000)
 				ifFalse: [ Error signal: 'Debug release failed' ].
+			[ client call: 'Debug.stack' with: stackRequest timeoutMilliseconds: 3000.
+				Error signal: 'Released debug stack remained readable' ]
+				on: Error do: [ :error |
+					(error messageText = 'Released debug stack remained readable')
+						ifTrue: [ error pass ] ].
 			(debugCompleteSignal waitTimeoutMilliseconds: 3000)
 				ifTrue: [ Error signal: 'Debug completion missing' ].
 			completed := debugCompletions removeFirst.
@@ -236,7 +282,7 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 				'class' -> 'PRCTestRunFixture'. 'selector' -> 'testError' }) timeoutMilliseconds: 3000.
 			(debugStopSignal waitTimeoutMilliseconds: 3000)
 				ifTrue: [ Error signal: 'Expiring debug stop missing' ].
-			debugStops removeFirst.
+			stopped := debugStops removeFirst.
 			(debugCompleteSignal waitTimeoutMilliseconds: 3000)
 				ifTrue: [ Error signal: 'Timed debug completion missing' ].
 			completed := debugCompletions removeFirst.
@@ -244,7 +290,13 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 				(completed at: 'errors') = 1 ])
 				ifFalse: [ Error signal: 'Timed debug completion invalid' ].
 			(client call: 'debugActiveCount' with: nil timeoutMilliseconds: 3000) = 0
-				ifFalse: [ Error signal: 'Expired debug stop leaked' ]
+				ifFalse: [ Error signal: 'Expired debug stop leaked' ].
+			stackRequest at: 'stopId' put: (stopped at: 'stopId').
+			[ client call: 'Debug.stack' with: stackRequest timeoutMilliseconds: 3000.
+				Error signal: 'Expired debug stack remained readable' ]
+				on: Error do: [ :error |
+					(error messageText = 'Expired debug stack remained readable')
+						ifTrue: [ error pass ] ]
 		] ensure: [ otherClient close ]
 	] value.
 	[ | packageNames classNamesForPackage fixture testClass fixtureProtocols fixtureMethods

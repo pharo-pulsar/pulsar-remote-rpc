@@ -10,7 +10,8 @@ PRCTestService installOn: server dispatcher.
 debugService := PRCDebugService installOn: server dispatcher.
 PRCTestRunFixture compile: 'testPass self assert: true' classified: #tests.
 PRCTestRunFixture compile: 'testFailure self assert: false' classified: #tests.
-PRCTestRunFixture compile: 'testError self error: ''fixture error''' classified: #tests.
+PRCTestRunFixture compile: 'testError
+	self error: ''fixture error''' classified: #tests.
 server dispatcher
 	register: 'echo' do: [ :value | value ];
 	register: 'exportObject' withSessionDo: [ :ignored :session |
