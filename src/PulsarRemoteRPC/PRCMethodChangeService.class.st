@@ -18,6 +18,7 @@ Class {
 
 { #category : #registration }
 PRCMethodChangeService class >> installOn: aDispatcher [
+	"Install Methods.subscribe and Methods.unsubscribe on the target dispatcher. Keep the returned instance if the owner needs subscriberCount diagnostics."
 	^ self new installOn: aDispatcher
 ]
 
@@ -39,6 +40,7 @@ PRCMethodChangeService >> installOn: aDispatcher [
 
 { #category : #subscription }
 PRCMethodChangeService >> subscribe: session [
+	"Add this one connection once, start listening to method announcements on first subscription, and arrange automatic unsubscribe on disconnect. Answer whether a subscription was newly added."
 	| added |
 	added := lock critical: [
 		(subscribers includes: session) ifTrue: [ false ] ifFalse: [
@@ -55,6 +57,7 @@ PRCMethodChangeService >> subscribe: session [
 
 { #category : #subscription }
 PRCMethodChangeService >> unsubscribe: session [
+	"Remove this connection and stop listening to the system announcer when no subscribers remain. Answer whether the connection had been subscribed."
 	^ lock critical: [
 		(subscribers includes: session) ifFalse: [ false ] ifTrue: [
 			subscribers remove: session.
@@ -71,6 +74,7 @@ PRCMethodChangeService >> subscriberCount [
 
 { #category : #announcements }
 PRCMethodChangeService >> methodChanged: announcement [
+	"Copy a method event into className, side, selector and change fields and notify each subscribed session. An unsuccessful send removes that subscriber."
 	| origin className side change payload recipients |
 	origin := announcement methodOrigin.
 	(origin isKindOf: Class) ifTrue: [

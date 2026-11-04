@@ -16,6 +16,7 @@ Class {
 
 { #category : #registration }
 PRCTestService class >> installOn: aDispatcher [
+	"Install the optional Tests.run request handler on the target dispatcher. The client may register Tests.progress on its own dispatcher before running a suite."
 	^ self new installOn: aDispatcher
 ]
 
@@ -33,6 +34,11 @@ PRCTestService >> run: parameters [
 
 { #category : #operations }
 PRCTestService >> run: parameters in: session [
+	"Run a test class or one selected selector in the target image.
+        Parameters contain class, optional selector and optional runId strings.
+        Report Tests.progress after each case when a session is present, then
+        answer copied run, passed, skipped, failures and errors counts/lists.
+        The request remains pending until the suite finishes."
 	| className selectorName runId testClass selector suite result completed total |
 	(parameters isKindOf: Dictionary)
 		ifFalse: [ self error: 'Expected test parameters' ].

@@ -27,6 +27,7 @@ PRCFrame >> write: aValue to: socket [
 
 { #category : #writing }
 PRCFrame >> encodedBytesFor: aValue [
+	"Encode one MessagePack payload and reject an empty or oversized frame before any bytes reach the socket. The caller may still roll back object publications on this error."
 	| bytes size |
 	bytes := codec encode: aValue.
 	size := bytes size.
@@ -68,6 +69,7 @@ PRCFrame >> readFrom: socket timeoutSeconds: seconds [
 
 { #category : #reading }
 PRCFrame >> readExactly: count from: socket [
+	"Accumulate short socket reads until count bytes arrive. A zero-byte read means the connection closed within a frame and is an error, not an empty payload."
 	| bytes offset received |
 	bytes := ByteArray new: count.
 	offset := 1.

@@ -31,6 +31,7 @@ connection := aConnection. object := aProxy. pageSize := 128. ^ self
 
 { #category : #'private' }
 PRCRemoteCollection >> remoteObject [
+	"Answer the canonical underlying proxy. Other references to the same target object have this identity, even if this paging view is discarded."
 ^ object
 ]
 
@@ -56,11 +57,13 @@ PRCRemoteCollection >> send: selector withArguments: arguments timeoutMillisecon
 
 { #category : #'private' }
 PRCRemoteCollection >> release [
+	"Explicitly revoke the underlying remote ID for every alias in this session. Only use when ownership calls for revocation; dropping the view normally allows automatic GC cleanup."
 ^ connection release: object timeoutMilliseconds: 3000
 ]
 
 { #category : #'private' }
 PRCRemoteCollection >> pageSize: anInteger [
+	"Set the maximum number of items requested by do: per page (1 through 128). Individual pages may be shorter to meet the byte budget."
 (anInteger isInteger and: [ anInteger between: 1 and: 128 ])
     ifFalse: [ self error: 'Invalid remote collection page size' ].
 pageSize := anInteger
@@ -73,6 +76,7 @@ PRCRemoteCollection >> size [
 
 { #category : #'private' }
 PRCRemoteCollection >> at: anIndex [
+	"Fetch exactly one one-based item from the current target collection. A non-scalar item becomes a canonical proxy; this is a remote round trip."
 | page |
 page := self pageFrom: anIndex count: 1.
 (page at: 'items') isEmpty ifTrue: [ self error: 'Index out of bounds' ].
@@ -81,6 +85,10 @@ page := self pageFrom: anIndex count: 1.
 
 { #category : #'private' }
 PRCRemoteCollection >> pageFrom: start count: count [
+	"Fetch one bounded page beginning at the one-based start index. Answer a
+        map with items, start, next, size and done. Convert reference items to
+        canonical proxies; continue at the returned next index because the
+        server may stop early to meet its byte limit."
 | response |
 connection validateRemoteReference: self reference.
 response := connection call: 'Collection.page' with: (Dictionary newFrom: {

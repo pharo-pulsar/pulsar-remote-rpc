@@ -6,7 +6,7 @@ Ordinary Smalltalk sends now reach target objects through canonical weakly cache
 
 Default object retention lasts for the session and survives long image pauses. A background process releases collected references in batches of at most 1,000 IDs. Publication generations protect newer references from delayed releases. Reader-side reference resolution protects running calls, unused late responses are reclaimed, and automatic exports are rolled back on message-encoding failure. Invalid owner references do not strand later exports in a rejected message. Disconnect, server stop, and client VM exit clear session exports.
 
-Documentation update: every class now has a responsibility comment; user-facing classes include examples from the target and client images. Complex transport, reference lifetime, paging, editing, and debug methods explain their invariants inline. No protocol or behavior changed in this update.
+Documentation update: every class now has a responsibility comment; user-facing classes include examples from the target and client images. Method comments explain the local registration and remote invocation contract, plus transport, reference lifetime, paging, editing, testing, and debug behavior. No protocol or behavior changed in this update.
 
 ## Compatibility
 

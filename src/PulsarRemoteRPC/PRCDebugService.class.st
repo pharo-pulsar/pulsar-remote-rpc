@@ -19,6 +19,7 @@ Class {
 
 { #category : #registration }
 PRCDebugService class >> installOn: aDispatcher [
+	"Install the optional Debug.startTest, Debug.stack, Debug.frame and Debug.release operations on the target dispatcher."
 	^ self new installOn: aDispatcher
 ]
 
@@ -71,6 +72,7 @@ PRCDebugService >> pauseMilliseconds: anInteger [
 
 { #category : #operations }
 PRCDebugService >> startTest: parameters in: session [
+	"Validate the selected TestCase and selector, register disconnect cleanup, fork its run, and answer a runId immediately. The client receives Debug.stopped and Debug.completed notifications separately."
 	| className selectorName testClass selector runId |
 	(parameters isKindOf: Dictionary)
 		ifFalse: [ self error: 'Expected debug test parameters' ].
@@ -140,6 +142,7 @@ PRCDebugService >> pauseFor: exception test: test runId: runId in: session [
 
 { #category : #operations }
 PRCDebugService >> release: identifier in: session [
+	"Remove and release a stop owned by this connection, waking the waiting test worker. This lets SUnit finish handling the exception; it is not a debugger resume or step command."
 	| stop |
 	(identifier isString and: [ identifier isEmpty not ])
 		ifFalse: [ self error: 'Expected a debug stop ID string' ].
@@ -154,6 +157,7 @@ PRCDebugService >> release: identifier in: session [
 
 { #category : #operations }
 PRCDebugService >> stack: parameters in: session [
+	"For this session’s live stopId, answer one bounded stack page starting at a one-based frame index. Reject unknown, foreign or released stops."
 	| identifier start count |
 	(parameters isKindOf: Dictionary)
 		ifFalse: [ self error: 'Expected debug stack parameters' ].
@@ -175,6 +179,7 @@ PRCDebugService >> stack: parameters in: session [
 
 { #category : #operations }
 PRCDebugService >> inspectFrame: parameters in: session [
+	"For this session’s live stopId and one-based frame index, answer receiver, arguments and bounded temporaries. Complex values are exported as references for inspection."
 	| identifier index |
 	(parameters isKindOf: Dictionary)
 		ifFalse: [ self error: 'Expected debug frame parameters' ].

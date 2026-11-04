@@ -22,6 +22,13 @@ Class {
 
 { #category : #'instance creation' }
 PRCConnection class >> connectTo: host port: port dispatcher: aDispatcher [
+	"Create and start the client-side connection to a loopback listener. The
+        supplied dispatcher handles requests and notifications that arrive in
+        this image, including callbacks. It need not register the built-in
+        object operations; initialization installs those on both sides.
+
+        remote := PRCConnection connectTo: '127.0.0.1' port: 9000
+            dispatcher: PRCDispatcher new."
 	| socket connection |
 	(#('127.0.0.1' 'localhost') includes: host) ifFalse: [ self error: 'RPC permits loopback connections only' ].
 	socket := Socket newTCP: SocketAddressInformation addressFamilyINET4.
@@ -33,6 +40,7 @@ PRCConnection class >> connectTo: host port: port dispatcher: aDispatcher [
 
 { #category : #'instance creation' }
 PRCConnection class >> onSocket: aSocket dispatcher: aDispatcher [
+	"Construct one session around an already accepted socket. PRCServer starts it after arranging close cleanup; direct clients normally use connectTo:port:dispatcher:."
 	^ self new initializeOnSocket: aSocket dispatcher: aDispatcher
 ]
 
@@ -88,6 +96,7 @@ PRCConnection >> start [
 
 { #category : #accessing }
 PRCConnection >> dispatcher [
+	"Answer the handlers installed in this image. Register notification and callback names here before asking the peer to send them."
 	^ dispatcher
 ]
 
@@ -111,10 +120,12 @@ PRCConnection >> localEndpointId [ ^ localEndpointId ]
 PRCConnection >> remoteEndpointId [ ^ remoteEndpointId ]
 
 { #category : #accessing }
-PRCConnection >> exportedCount [ ^ objectRegistry size ]
+PRCConnection >> exportedCount [
+	"Answer the number of objects currently held by this session on behalf of the peer. Useful for diagnostics; a live application root is independent of this count." ^ objectRegistry size ]
 
 { #category : #accessing }
 PRCConnection >> leaseMilliseconds: anInteger [
+	"Opt into a finite owner-side lease for compatibility experiments. Normal sessions retain live references without a time limit, so long pauses do not invalidate them."
 	objectRegistry leaseMilliseconds: anInteger
 ]
 
@@ -125,6 +136,7 @@ PRCConnection >> leaseClock: aBlock [
 
 { #category : #accessing }
 PRCConnection >> maintenanceIntervalMilliseconds: anInteger [
+	"Set the optional lease-renewal interval in milliseconds (10 through 60000) and wake maintenance. Collected references are checked at least once per bounded maintenance wait, regardless of the renewal interval."
 	(anInteger isInteger and: [ anInteger between: 10 and: 60000 ])
 		ifFalse: [ self error: 'Invalid RPC maintenance interval' ].
 	maintenanceIntervalMilliseconds := anInteger.
@@ -133,6 +145,11 @@ PRCConnection >> maintenanceIntervalMilliseconds: anInteger [
 
 { #category : #'private' }
 PRCConnection >> export: anObject [
+	"Explicitly give anObject a stable ID in this session and answer its
+        PRCReference descriptor. The registry roots this object immediately,
+        even if the descriptor is never sent. Release an unused explicit export
+        or close the session. Ordinary invocation results use automatic export
+        instead and do not need this method."
 | identifier |
 (PRCRemoteObject isProxy: anObject) ifTrue: [ ^ self referenceFor: anObject ].
 identifier := stateLock critical: [
@@ -183,6 +200,7 @@ referenceTracker track: descriptor.
 
 { #category : #'private' }
 PRCConnection >> collectionFor: aReference [
+	"Build a local paging view from a foreign descriptor or proxy. The view holds the canonical proxy; pageFrom:count: fetches only the requested slice."
 ^ PRCRemoteCollection on: self object: (self proxyFor: aReference)
 ]
 
@@ -203,6 +221,10 @@ PRCConnection >> validateRemoteReferenceOwnership: aReference [
 
 { #category : #'private' }
 PRCConnection >> release: aReference timeoutMilliseconds: milliseconds [
+	"Explicitly revoke the peer-owned ID and mark all local aliases unusable.
+        This is for owned resources whose lifetime must end now; closing a view
+        usually just drops its local references and lets GC send Object.drop.
+        A second release of an already revoked local ID answers false."
 | didRelease descriptor |
 descriptor := self referenceFor: aReference.
 self validateRemoteReferenceOwnership: descriptor.
@@ -250,11 +272,13 @@ PRCConnection >> sweepExpiredExports [
 
 { #category : #accessing }
 PRCConnection >> onClose: aBlock [
+	"Replace the single close callback. The server uses it to remove this session from its list. Use addOnClose: to compose cleanup for services without replacing an existing callback."
 	onClose := aBlock
 ]
 
 { #category : #accessing }
 PRCConnection >> addOnClose: aBlock [
+	"Append a close callback without losing earlier callbacks. If the session has already closed, run the block immediately; otherwise it runs once at close."
 	| alreadyClosed previous |
 	alreadyClosed := stateLock critical: [
 		running ifFalse: [ true ] ifTrue: [
@@ -267,6 +291,7 @@ PRCConnection >> addOnClose: aBlock [
 
 { #category : #'private' }
 PRCConnection >> request: methodName with: parameters [
+	"Allocate a request ID, register a pending completion, and send the raw RPC operation. Answer the pending call without waiting; call:with:timeoutMilliseconds: provides the synchronous API."
 | call identifier message |
 call := PRCPendingCall new.
 identifier := stateLock critical: [
@@ -286,6 +311,14 @@ message := Dictionary newFrom: {
 
 { #category : #sending }
 PRCConnection >> call: methodName with: parameters timeoutMilliseconds: milliseconds [
+	"Send a named RPC operation to the peer and wait for its reply.
+        The peer must register that name on its dispatcher. A timeout removes
+        this local pending call; it does not cancel a handler already running
+        in the other image. Explicit service results keep reference descriptors;
+        ordinary proxy sends use invoke:selector:arguments:timeoutMilliseconds:
+        to convert an application result to its local proxy.
+
+        remote call: 'ping' with: nil timeoutMilliseconds: 3000."
 	| call |
 	call := self request: methodName with: parameters.
 	^ [ call waitForMilliseconds: milliseconds ] on: Error do: [ :error |
@@ -295,6 +328,7 @@ PRCConnection >> call: methodName with: parameters timeoutMilliseconds: millisec
 
 { #category : #'private' }
 PRCConnection >> notify: methodName with: parameters [
+	"Send a one-way operation without allocating a pending call or waiting for a reply. The peer dispatches it in a handler process and does not return handler errors."
 self send: (Dictionary newFrom: { 't' -> 2. 'm' -> methodName. 'p' -> parameters })
 ]
 
@@ -385,6 +419,7 @@ PRCConnection >> removePending: aCall [
 
 { #category : #lifecycle }
 PRCConnection >> close [
+	"Close the session, revoke its exported roots, fail outstanding callers, and run close callbacks. Server stop and socket loss also lead to this cleanup."
 	self closeWithReason: 'RPC connection closed'
 ]
 
@@ -410,12 +445,14 @@ PRCConnection >> closeWithReason: reason [
 
 { #category : #'private' }
 PRCConnection >> referenceFor: anObject [
+	"Answer the underlying descriptor when anObject is a PRCRemoteObject; otherwise answer the argument unchanged. This does not export a local object or convert one into a proxy."
 ^ (PRCRemoteObject isProxy: anObject)
     ifTrue: [ anObject prcReference ] ifFalse: [ anObject ]
 ]
 
 { #category : #'private' }
 PRCConnection >> objectFor: aValue [
+	"Turn a foreign PRCReference into this session’s canonical local proxy. Leave copied values and existing proxies alone; object-level results and paged items use this conversion."
 (PRCRemoteObject isProxy: aValue) ifTrue: [ ^ aValue ].
 ^ (PRCObjectService isInstance: aValue of: PRCReference)
     ifTrue: [ self proxyFor: aValue ] ifFalse: [ aValue ]
@@ -423,6 +460,9 @@ PRCConnection >> objectFor: aValue [
 
 { #category : #'private' }
 PRCConnection >> environment [
+	"Bootstrap the target Smalltalk globals as a proxy without a catalog.
+        For example, (remote environment at: #OrderedCollection) new constructs
+        an object in the target image. The root is scoped to this connection."
 ^ self objectFor: (self call: 'Object.root' with: nil timeoutMilliseconds: 3000)
 ]
 

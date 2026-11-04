@@ -19,6 +19,7 @@ Class {
 
 { #category : #registration }
 PRCMethodCatalogService class >> installOn: aDispatcher [
+	"Install the optional Methods.* handlers in the target image. A returned service instance owns the compile mutex used for guarded edits."
 	^ self new installOn: aDispatcher
 ]
 
@@ -69,6 +70,7 @@ PRCMethodCatalogService >> targetFor: parameters [
 
 { #category : #operations }
 PRCMethodCatalogService >> open: parameters in: session [
+	"Snapshot sorted direct selector strings for a class and instance or class side. An optional protocol string filters that snapshot. Export one array for bounded paging."
 	| target aClass side protocol selectors names |
 	target := self targetFor: parameters.
 	aClass := parameters at: 'class'.
@@ -120,6 +122,7 @@ PRCMethodCatalogService >> revisionFor: source [
 
 { #category : #operations }
 PRCMethodCatalogService >> read: parameters in: session [
+	"Answer current method source and a SHA-256 revision token. Send the token back as expectedRevision for compile or remove to detect a source change."
 	| target selector source |
 	target := self targetFor: parameters.
 	selector := self selectorFrom: parameters in: target.
@@ -130,6 +133,7 @@ PRCMethodCatalogService >> read: parameters in: session [
 
 { #category : #operations }
 PRCMethodCatalogService >> compile: parameters in: session [
+	"Validate source and revision, then compare and compile inside this service’s mutex. Answer a structured ok/revision result or a Conflict, SyntaxError, SelectorMismatch or CompileError result."
 	| target selector source expected |
 	target := self targetFor: parameters.
 	selector := self selectorFrom: parameters in: target.
@@ -165,6 +169,7 @@ PRCMethodCatalogService >> compile: source expected: expected selector: selector
 
 { #category : #operations }
 PRCMethodCatalogService >> create: parameters in: session [
+	"Parse a new method on the requested class side, reject an existing direct selector, and compile under the requested protocol. Answer its selector and revision or a structured error."
 	| target source protocol |
 	target := self targetFor: parameters.
 	source := parameters at: 'source' ifAbsent: [ nil ].
@@ -195,6 +200,7 @@ PRCMethodCatalogService >> create: source classified: protocol in: target [
 
 { #category : #operations }
 PRCMethodCatalogService >> remove: parameters in: session [
+	"Resolve a direct selector and compare expectedRevision under the service mutex before removing it. A stale editor gets a Conflict instead of deleting newer source."
 	| target expected selector |
 	target := self targetFor: parameters.
 	expected := parameters at: 'expectedRevision' ifAbsent: [ nil ].

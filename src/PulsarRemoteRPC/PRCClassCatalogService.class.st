@@ -18,6 +18,7 @@ Class {
 
 { #category : #registration }
 PRCClassCatalogService class >> installOn: aDispatcher [
+	"Install optional Classes.* and Packages.open handlers in the target image, using one service instance. Ordinary proxy access to Smalltalk globals does not require this catalog."
 	^ self new installOn: aDispatcher
 ]
 
@@ -59,6 +60,7 @@ PRCClassCatalogService >> packagesIn: session [
 
 { #category : #operations }
 PRCClassCatalogService >> open: parameters in: session [
+	"Snapshot sorted class names, optionally filtered by a package string, and export one array handle. Paging that handle copies names without exporting every class."
 	| names package classes |
 	parameters ifNotNil: [
 		(parameters isKindOf: Dictionary)
@@ -76,6 +78,7 @@ PRCClassCatalogService >> open: parameters in: session [
 
 { #category : #operations }
 PRCClassCatalogService >> resolve: name in: session [
+	"Look up a current class by exact name and export the actual class, not a name snapshot. The client can turn its returned descriptor into a proxy using remote proxyFor:."
 	| aClass |
 	(name isString and: [ name isEmpty not ])
 		ifFalse: [ self error: 'Expected a class name string' ].

@@ -25,21 +25,25 @@ PRCServer >> initialize [
 
 { #category : #accessing }
 PRCServer >> dispatcher [
+	"Answer the server-side handler registry. Install optional services or register:do: operations here; each accepted session dispatches incoming requests through it."
 	^ dispatcher
 ]
 
 { #category : #accessing }
 PRCServer >> port [
+	"Answer the listening TCP port after startOnPort:. Passing port 0 on startup lets the system choose an available port for tests."
 	^ socket localPort
 ]
 
 { #category : #accessing }
 PRCServer >> sessions [
+	"Answer a copy of the currently connected sessions so callers can inspect or close one without mutating the server’s internal collection."
 	^ lock critical: [ sessions copy ]
 ]
 
 { #category : #lifecycle }
 PRCServer >> startOnPort: port [
+	"Bind a loopback listener and accept each connection into an independent session. Answer the server so callers can write server := PRCServer new startOnPort: 9000."
 	socket := Socket newTCP: SocketAddressInformation addressFamilyINET4.
 	socket listenOn: port backlogSize: 16 interface: (NetNameResolver addressForName: '127.0.0.1').
 	running := true.
@@ -49,6 +53,7 @@ PRCServer >> startOnPort: port [
 
 { #category : #lifecycle }
 PRCServer >> acceptLoop [
+	"Accept sockets in the listener process; start each session separately so one handshake cannot block other clients. Remove sessions on close or handshake failure."
 	[ [ running ] whileTrue: [
 		| accepted |
 		accepted := socket waitForAcceptFor: 1.
@@ -65,6 +70,7 @@ PRCServer >> acceptLoop [
 
 { #category : #lifecycle }
 PRCServer >> stop [
+	"Stop accepting clients and close the currently tracked sessions. Their export registries and pending requests are cleared by PRCConnection>>close."
 	running := false.
 	socket ifNotNil: [ socket destroy ].
 	self sessions do: [ :session | session close ]
