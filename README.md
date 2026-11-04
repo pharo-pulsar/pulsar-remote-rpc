@@ -282,6 +282,26 @@ result at: 'passed'.
 
 Omit `selector` to run the entire class suite. The copied result contains `runId`, `class`, `run`, `passed`, `skipped`, `failures`, and `errors`; the last two are sorted selector-name arrays. An optional nonempty string `runId` lets the caller correlate notifications before the final response; if omitted, the server generates one and returns it. Each finished test sends `Tests.progress` with `runId`, `class`, `selector`, `completed`, `total`, and `status` (`passed`, `failed`, `error`, `skipped`, `expectedFailure`, or `unexpectedPass`). The suite still runs under SUnit's normal setup and teardown. Notifications are best-effort and may arrive at the client after the final response; use the final result as authoritative. Unknown classes, non-test classes, invalid arguments, and unknown test selectors produce a call error. No test objects are exported. Tests execute in the headless image and may change it; install this service only when that ability is intended. The call waits for completion, so the client must choose a timeout long enough for the selected tests. Failure messages, stack traces, and cancellation are not part of this slice.
 
+## Live test failure capture (M6.1 first slice)
+
+Install `PRCDebugService` explicitly on the headless dispatcher and register handlers on the controlling image:
+
+```smalltalk
+dispatcher register: 'Debug.stopped' do: [ :event |
+    "event includes runId, stopId, class, selector, reason, and message."
+    Transcript show: (event at: 'message'); cr ].
+dispatcher register: 'Debug.completed' do: [ :event |
+    "The selected test finished after the stop was released."
+    Transcript show: (event at: 'errors') printString; cr ].
+started := remote call: 'Debug.startTest' with: (Dictionary newFrom: {
+    'class' -> 'YourTestClass'. 'selector' -> 'testSomething' })
+    timeoutMilliseconds: 3000.
+"After receiving Debug.stopped:"
+remote call: 'Debug.release' with: stopId timeoutMilliseconds: 3000.
+```
+
+`Debug.startTest` returns a `runId` immediately and runs exactly one selected SUnit test in a background process. A failure or error sends `Debug.stopped` **before SUnit unwinds the signaling context**. The service retains that context in a session-owned stop; only that session can release it. `Debug.release` lets SUnit finish handling the exception, so it records a failure or error and then sends `Debug.completed` with `runId`, `class`, `selector`, `passed`, `failures`, and `errors`. A passing test sends only `Debug.completed`. Stops are released automatically after 60 seconds or on disconnect. A paused test holds SUnit's suite execution until released; another test run in the image may wait for it. This first slice does not expose stack frames or stepping yet; `Debug.release` does not continue normal execution past the exception. Use `Tests.run` for ordinary test runs.
+
 ## Lifetime
 
 - Each exported ID has a 60-second lease. Using it or exporting the same object again renews its deadline. Lookup rejects an expired ID even before the periodic sweep removes it.
@@ -300,7 +320,7 @@ The defaults are intended for ordinary local use. `leaseMilliseconds:` and `main
 - Values: nil, booleans, signed 64-bit and unsigned 64-bit integers, Float64, UTF-8 strings, ByteArrays, arrays, maps with string keys, and explicit `PRCReference` or `PRCRemoteObject` instances. Nesting is limited to 64. Symbols become strings. Ordinary application handlers must still call `export:` for arbitrary object results.
 - Multiple requests may be outstanding. Timeouts remove pending IDs; late responses are discarded. Disconnect fails all pending calls. Notifications have no response. Handlers run in separate Pharo processes. An unsupported or oversized handler result yields a `ResultEncoding` error response without dropping the session.
 
-The MessagePack and frame classes remain value-only. Reference translation takes place at the session boundary. The handshake version remains 3; `Collection.page`, `Packages.open`, `Classes.open`, `Classes.resolve`, `Classes.details`, `Classes.comment`, `Classes.subclasses`, `Methods.protocols`, `Methods.open`, `Methods.source`, `Methods.read`, `Methods.compile`, `Methods.create`, `Methods.remove`, `Methods.subscribe`, `Methods.unsubscribe`, and `Tests.run` are additional RPC methods. `Tests.progress` is a notification. Both images need this release to receive test progress. The 1 MiB frame limit remains in place for control messages.
+The MessagePack and frame classes remain value-only. Reference translation takes place at the session boundary. The handshake version remains 3; `Collection.page`, `Packages.open`, `Classes.open`, `Classes.resolve`, `Classes.details`, `Classes.comment`, `Classes.subclasses`, `Methods.protocols`, `Methods.open`, `Methods.source`, `Methods.read`, `Methods.compile`, `Methods.create`, `Methods.remove`, `Methods.subscribe`, `Methods.unsubscribe`, `Tests.run`, `Debug.startTest`, and `Debug.release` are additional RPC methods. `Tests.progress`, `Debug.stopped`, and `Debug.completed` are notifications. Both images need this release to use live test failure capture. The 1 MiB frame limit remains in place for control messages.
 
 ## Verification
 
@@ -310,21 +330,21 @@ Run the SUnit suite on a clean image:
 ./scripts/run-tests.sh /absolute/path/to/pharo /absolute/path/to/Pharo.image
 ```
 
-The 45-test suite covers wire round trips, concurrent requests, callbacks, session ownership, remote sends and leases, bounded pages, scalar iteration, large values, element lifetime, package and class catalog snapshots and expiry, class metadata, comments, and subclass navigation, protocol discovery and filtering, source reads, guarded compilation, creation, removal, change notifications, remote test execution validation, and cleanup. To exercise two **independent** headless images:
+The 46-test suite covers wire round trips, concurrent requests, callbacks, session ownership, remote sends and leases, bounded pages, scalar iteration, large values, element lifetime, package and class catalog snapshots and expiry, class metadata, comments, and subclass navigation, protocol discovery and filtering, source reads, guarded compilation, creation, removal, change notifications, remote test and debug service validation, and cleanup. To exercise two **independent** headless images:
 
 ```bash
 ./scripts/two-image-smoke.sh /absolute/path/to/pharo /absolute/path/to/Pharo.image
 ```
 
-The script copies the image into a temporary directory, loads the package in each copy, runs a server and client on separate VMs, verifies renewal, lazy access to 5,000 objects, package and class catalogs, subclass navigation, class details and comments, protocol discovery and filtering, source reads, edit and create cycles, guarded method removal, test results and per-test progress including failure and error classification, and notifications for local and remote changes, then removes the copies afterward. It also executes the full M6 workflow: browse package, class, protocol, and method; read the source and revision; create a dependent test; edit the method with a revision check; observe the test change from pass to failure; restore the original source; observe a pass; and remove the temporary test.
+The script copies the image into a temporary directory, loads the package in each copy, runs a server and client on separate VMs, verifies renewal, lazy access to 5,000 objects, package and class catalogs, subclass navigation, class details and comments, protocol discovery and filtering, source reads, edit and create cycles, guarded method removal, test results and per-test progress including failure and error classification, and notifications for local and remote changes, then removes the copies afterward. It also verifies a live debug stop, session ownership, explicit release, completion, and automatic release on disconnect or timeout. The full M6 workflow browses package, class, protocol, and method; reads the source and revision; creates a dependent test; edits the method with a revision check; observes the test change from pass to failure; restores the original source; observes a pass; and removes the temporary test.
 
 ## Milestones 6 and 6.1
 
 **M6 — Headless image services: complete for the agreed development workflow.** The controlling image can browse packages, classes, protocols, and methods; read and change method source with revision checks; receive method changes; and run SUnit tests with results and progress. The independent two-image workflow above verifies those operations together. Class comments are currently read-only; class structure edits and general evaluation remain outside this milestone.
 
-**M6.1 — Remote debugging: planned between M6 and M7 (reliability and performance).** The implementation will proceed in reviewable slices:
+**M6.1 — Remote debugging: in progress between M6 and M7 (reliability and performance).** The implementation proceeds in reviewable slices:
 
-1. Capture an opted-in test failure or unhandled exception *before its context unwinds*, and provide an explicit pause or breakpoint path for normal execution. Create a session-owned debug handle and define when the process is suspended. Today's `Tests.run` reports failures after SUnit has handled them, so its result alone cannot provide a live stack.
+1. Capture an opted-in test failure or unhandled exception *before its context unwinds*, and provide an explicit pause or breakpoint path for normal execution. Create a session-owned debug handle and define when the process is suspended. The first slice now captures a selected test failure or error with a bounded, session-owned stop and release. General unhandled exceptions and explicit pause/breakpoint entry remain to do. Ordinary `Tests.run` reports failures after SUnit has handled them, so its result alone cannot provide a live stack.
 2. Expose bounded stack summaries, frame source locations, and inspection of receiver, arguments, and temporaries. Large or non-value objects use the existing leased-reference and paging model.
 3. Add explicit control of the suspended process: **step into**, **step over**, **step through** (Pharo's distinct debugger action), **step out**, resume/continue, restart a frame where supported, and terminate. Each step must report the next stop with an updated stack and source position. Commands must reject stale frames and enforce one controlling session; disconnect and expiry must release handles and settle paused processes safely.
 4. Verify failure → inspect → control and pause → step into/over/through/out → resume across two independent images, including nested calls and cleanup. Connect these operations to Pulsar's debugger in the later Pulsar integration milestone.

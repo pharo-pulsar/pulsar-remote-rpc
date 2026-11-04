@@ -386,6 +386,22 @@ PRCConnectionTest >> testPageByteLimitAndLargeScalarAsReference [
 ]
 
 { #category : #tests }
+PRCConnectionTest >> testDebugStartAndReleaseValidation [
+	| service request |
+	service := PRCDebugService installOn: server dispatcher.
+	request := Dictionary newFrom: { 'class' -> 'PRCTestRunFixture'. 'selector' -> 'testMissing' }.
+	self should: [ client call: 'Debug.startTest' with: request timeoutMilliseconds: 3000 ] raise: Error.
+	request at: 'selector' put: 42.
+	self should: [ client call: 'Debug.startTest' with: request timeoutMilliseconds: 3000 ] raise: Error.
+	self should: [ client call: 'Debug.startTest' with: (Dictionary newFrom: {
+		'class' -> 'Object'. 'selector' -> 'testAnything' }) timeoutMilliseconds: 3000 ] raise: Error.
+	self should: [ client call: 'Debug.startTest' with: nil timeoutMilliseconds: 3000 ] raise: Error.
+	self should: [ client call: 'Debug.release' with: 'missing' timeoutMilliseconds: 3000 ] raise: Error.
+	self should: [ client call: 'Debug.release' with: 42 timeoutMilliseconds: 3000 ] raise: Error.
+	self assert: service activeCount equals: 0
+]
+
+{ #category : #tests }
 PRCConnectionTest >> testRemoteTestExecutionRejectsInvalidTargets [
 	| owner request |
 	PRCTestService installOn: server dispatcher.

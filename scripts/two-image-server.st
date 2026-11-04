@@ -1,4 +1,4 @@
-| server directory remoteObject largeObjects |
+| server directory remoteObject largeObjects debugService |
 directory := FileLocator workingDirectory.
 remoteObject := OrderedCollection with: 'remote'.
 largeObjects := (1 to: 5000) collect: [ :ignored | Object new ].
@@ -7,6 +7,7 @@ PRCClassCatalogService installOn: server dispatcher.
 PRCMethodCatalogService installOn: server dispatcher.
 PRCMethodChangeService installOn: server dispatcher.
 PRCTestService installOn: server dispatcher.
+debugService := PRCDebugService installOn: server dispatcher.
 PRCTestRunFixture compile: 'testPass self assert: true' classified: #tests.
 PRCTestRunFixture compile: 'testFailure self assert: false' classified: #tests.
 PRCTestRunFixture compile: 'testError self error: ''fixture error''' classified: #tests.
@@ -22,6 +23,10 @@ server dispatcher
 		true ];
 	register: 'exportedCount' withSessionDo: [ :ignored :session |
 		session exportedCount ];
+	register: 'debugActiveCount' do: [ :ignored | debugService activeCount ];
+	register: 'shortDebugPause' do: [ :ignored |
+		debugService pauseMilliseconds: 100.
+		true ];
 	register: 'touchLocalMethod' do: [ :ignored |
 		PRCEditFixture compile: 'value ^ 7' classified: #examples.
 		true ];

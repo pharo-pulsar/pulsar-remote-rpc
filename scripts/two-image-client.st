@@ -1,4 +1,4 @@
-| directory port dispatcher client calls blob localObject localReference remoteReference proxy liveReference liveProxy collection item page classNames packages packageFound subclasses subclassFound classProxy classReference details methods protocols instancePage classPage source testResult testEvents testSignal testEvent editReference editParams editRead editResult editProxy createParams createResult removeParams createdRevision events eventSignal event |
+| directory port dispatcher client calls blob localObject localReference remoteReference proxy liveReference liveProxy collection item page classNames packages packageFound subclasses subclassFound classProxy classReference details methods protocols instancePage classPage source testResult testEvents testSignal testEvent debugStops debugStopSignal debugCompletions debugCompleteSignal editReference editParams editRead editResult editProxy createParams createResult removeParams createdRevision events eventSignal event |
 directory := FileLocator workingDirectory.
 port := (directory / 'ready.txt') readStreamDo: [ :stream | stream upToEnd asInteger ].
 dispatcher := PRCDispatcher new.
@@ -7,12 +7,22 @@ events := OrderedCollection new.
 eventSignal := Semaphore new.
 testEvents := OrderedCollection new.
 testSignal := Semaphore new.
+debugStops := OrderedCollection new.
+debugStopSignal := Semaphore new.
+debugCompletions := OrderedCollection new.
+debugCompleteSignal := Semaphore new.
 dispatcher register: 'Methods.changed' do: [ :payload |
 	events add: payload.
 	eventSignal signal ].
 dispatcher register: 'Tests.progress' do: [ :payload |
 	testEvents add: payload.
 	testSignal signal ].
+dispatcher register: 'Debug.stopped' do: [ :payload |
+	debugStops add: payload.
+	debugStopSignal signal ].
+dispatcher register: 'Debug.completed' do: [ :payload |
+	debugCompletions add: payload.
+	debugCompleteSignal signal ].
 client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher.
 [
 	blob := ByteArray new: 200000 withAll: 42.
@@ -174,6 +184,69 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 	((testEvents detect: [ :each | (each at: 'selector') = 'testError' ]) at: 'status') = 'error'
 		ifFalse: [ Error signal: 'Error progress invalid' ].
 	testEvents removeAll.
+	[ | started stopped completed otherDispatcher otherClient otherStops otherSignal |
+		started := client call: 'Debug.startTest' with: (Dictionary newFrom: {
+			'class' -> 'PRCTestRunFixture'. 'selector' -> 'testError' }) timeoutMilliseconds: 3000.
+		(debugStopSignal waitTimeoutMilliseconds: 3000)
+			ifTrue: [ Error signal: 'Live debug stop missing' ].
+		stopped := debugStops removeFirst.
+		((stopped at: 'runId') = (started at: 'runId') and: [
+			(stopped at: 'reason') = 'error' and: [
+			(stopped at: 'selector') = 'testError' ] ])
+			ifFalse: [ Error signal: 'Invalid live debug stop' ].
+		(client call: 'debugActiveCount' with: nil timeoutMilliseconds: 3000) = 1
+			ifFalse: [ Error signal: 'Debug stop was not retained' ].
+		otherDispatcher := PRCDispatcher new.
+		otherStops := OrderedCollection new.
+		otherSignal := Semaphore new.
+		otherDispatcher register: 'Debug.stopped' do: [ :event |
+			otherStops add: event.
+			otherSignal signal ].
+		otherClient := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: otherDispatcher.
+		[ 
+			[ otherClient call: 'Debug.release' with: (stopped at: 'stopId') timeoutMilliseconds: 3000.
+				Error signal: 'Other session released a debug stop' ]
+				on: Error do: [ :error |
+					(error messageText = 'Other session released a debug stop')
+						ifTrue: [ error pass ] ].
+			(client call: 'Debug.release' with: (stopped at: 'stopId') timeoutMilliseconds: 3000)
+				ifFalse: [ Error signal: 'Debug release failed' ].
+			(debugCompleteSignal waitTimeoutMilliseconds: 3000)
+				ifTrue: [ Error signal: 'Debug completion missing' ].
+			completed := debugCompletions removeFirst.
+			((completed at: 'runId') = (started at: 'runId') and: [
+				(completed at: 'errors') = 1 ])
+				ifFalse: [ Error signal: 'Debug completion invalid' ].
+			(client call: 'debugActiveCount' with: nil timeoutMilliseconds: 3000) = 0
+				ifFalse: [ Error signal: 'Debug stop leaked after release' ].
+			otherClient call: 'Debug.startTest' with: (Dictionary newFrom: {
+				'class' -> 'PRCTestRunFixture'. 'selector' -> 'testFailure' }) timeoutMilliseconds: 3000.
+			(otherSignal waitTimeoutMilliseconds: 3000)
+				ifTrue: [ Error signal: 'Second debug stop missing' ].
+			(otherStops removeFirst at: 'reason') = 'failure'
+				ifFalse: [ Error signal: 'Failure debug stop invalid' ].
+			(client call: 'debugActiveCount' with: nil timeoutMilliseconds: 3000) = 1
+				ifFalse: [ Error signal: 'Second debug stop not retained' ].
+			otherClient close.
+			(Delay forMilliseconds: 100) wait.
+			(client call: 'debugActiveCount' with: nil timeoutMilliseconds: 3000) = 0
+				ifFalse: [ Error signal: 'Disconnected debug stop leaked' ].
+			client call: 'shortDebugPause' with: nil timeoutMilliseconds: 3000.
+			started := client call: 'Debug.startTest' with: (Dictionary newFrom: {
+				'class' -> 'PRCTestRunFixture'. 'selector' -> 'testError' }) timeoutMilliseconds: 3000.
+			(debugStopSignal waitTimeoutMilliseconds: 3000)
+				ifTrue: [ Error signal: 'Expiring debug stop missing' ].
+			debugStops removeFirst.
+			(debugCompleteSignal waitTimeoutMilliseconds: 3000)
+				ifTrue: [ Error signal: 'Timed debug completion missing' ].
+			completed := debugCompletions removeFirst.
+			((completed at: 'runId') = (started at: 'runId') and: [
+				(completed at: 'errors') = 1 ])
+				ifFalse: [ Error signal: 'Timed debug completion invalid' ].
+			(client call: 'debugActiveCount' with: nil timeoutMilliseconds: 3000) = 0
+				ifFalse: [ Error signal: 'Expired debug stop leaked' ]
+		] ensure: [ otherClient close ]
+	] value.
 	[ | packageNames classNamesForPackage fixture testClass fixtureProtocols fixtureMethods
 	    methodParams initialRead compileResult createRequest created testRequest runResult
 	    restoredRead removeRequest progress expectedStatus packageSeen |
