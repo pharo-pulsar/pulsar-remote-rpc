@@ -1,124 +1,179 @@
-"Strong references owned by one connection, each with a bounded lease."
+"Strong exported objects. Session lifetime is the default; publication generations protect batched drops."
 Class {
 	#name : #PRCObjectRegistry,
 	#superclass : #Object,
-	#instVars : [ 'objectsById', 'idsByObject', 'lastRenewedById', 'nextId', 'lock', 'clock', 'leaseMilliseconds' ],
+	#instVars : [ 'objectsById', 'idsByObject', 'lastRenewedById', 'generationsById', 'explicitIds', 'nextId', 'nextGeneration', 'lock', 'clock', 'leaseMilliseconds' ],
 	#category : #'PulsarRemoteRPC-References',
 	#package : #PulsarRemoteRPC
 }
 
-{ #category : #initialization }
+{ #category : #'private' }
 PRCObjectRegistry >> initialize [
-	super initialize.
-	objectsById := Dictionary new.
-	idsByObject := IdentityDictionary new.
-	lastRenewedById := Dictionary new.
-	nextId := 0.
-	lock := Mutex new.
-	clock := [ Time millisecondClockValue ].
-	leaseMilliseconds := 60000
+super initialize.
+objectsById := Dictionary new.
+idsByObject := IdentityDictionary new.
+lastRenewedById := Dictionary new.
+generationsById := Dictionary new.
+explicitIds := Set new.
+nextId := 0.
+nextGeneration := 0.
+lock := Mutex new.
+clock := [ Time millisecondClockValue ].
+leaseMilliseconds := nil
 ]
 
-{ #category : #accessing }
+{ #category : #'private' }
 PRCObjectRegistry >> idFor: anObject [
-	^ lock critical: [
-		| identifier now |
-		now := clock value.
-		identifier := idsByObject at: anObject ifAbsent: [ nil ].
-		identifier ifNotNil: [
-			(self expiredId: identifier at: now)
-				ifTrue: [ self removeIdUnlocked: identifier. identifier := nil ]
-				ifFalse: [ lastRenewedById at: identifier put: now ] ].
-		identifier ifNil: [
-			nextId := nextId + 1.
-			identifier := nextId.
-			objectsById at: identifier put: anObject.
-			idsByObject at: anObject put: identifier.
-			lastRenewedById at: identifier put: now ].
-		identifier ]
+^ self idFor: anObject explicit: true
 ]
 
-{ #category : #accessing }
+{ #category : #'private' }
+PRCObjectRegistry >> automaticIdFor: anObject [
+^ self idFor: anObject explicit: false
+]
+
+{ #category : #'private' }
+PRCObjectRegistry >> idFor: anObject explicit: explicit [
+^ lock critical: [
+    | identifier now |
+    now := clock value.
+    identifier := idsByObject at: anObject ifAbsent: [ nil ].
+    identifier ifNotNil: [
+        (self expiredId: identifier at: now)
+            ifTrue: [ self removeIdUnlocked: identifier. identifier := nil ] ].
+    identifier ifNil: [
+        nextId := nextId + 1.
+        identifier := nextId.
+        objectsById at: identifier put: anObject.
+        idsByObject at: anObject put: identifier.
+        generationsById at: identifier put: 0 ].
+    explicit ifTrue: [ explicitIds add: identifier ].
+    lastRenewedById at: identifier put: now.
+    identifier ]
+]
+
+{ #category : #'private' }
 PRCObjectRegistry >> objectAt: anIdentifier [
-	^ lock critical: [
-		| object now |
-		(objectsById includesKey: anIdentifier)
-			ifFalse: [ self error: 'Unknown or released RPC reference' ].
-		now := clock value.
-		(self expiredId: anIdentifier at: now) ifTrue: [
-			self removeIdUnlocked: anIdentifier.
-			self error: 'Expired RPC reference' ].
-		object := objectsById at: anIdentifier.
-		lastRenewedById at: anIdentifier put: now.
-		object ]
+^ lock critical: [
+    | now |
+    (objectsById includesKey: anIdentifier)
+        ifFalse: [ self error: 'Unknown or released RPC reference' ].
+    now := clock value.
+    (self expiredId: anIdentifier at: now) ifTrue: [
+        self removeIdUnlocked: anIdentifier.
+        self error: 'Expired RPC reference' ].
+    lastRenewedById at: anIdentifier put: now.
+    objectsById at: anIdentifier ]
 ]
 
-{ #category : #accessing }
+{ #category : #'private' }
+PRCObjectRegistry >> publishId: identifier into: publications [
+^ lock critical: [
+    | entry previous |
+    entry := publications at: identifier ifAbsent: [ nil ].
+    entry ifNil: [
+        previous := generationsById at: identifier ifAbsent: [ self error: 'Released RPC reference' ].
+        nextGeneration := nextGeneration + 1.
+        entry := { previous. nextGeneration }.
+        generationsById at: identifier put: nextGeneration.
+        publications at: identifier put: entry ].
+    entry second ]
+]
+
+{ #category : #'private' }
+PRCObjectRegistry >> rollbackPublications: publications [
+lock critical: [
+    publications keysAndValuesDo: [ :identifier :entry |
+        (generationsById at: identifier ifAbsent: [ nil ]) = entry second ifTrue: [
+            (entry first = 0 and: [ (explicitIds includes: identifier) not ])
+                ifTrue: [ self removeIdUnlocked: identifier ]
+                ifFalse: [ generationsById at: identifier put: entry first ] ] ] ]
+]
+
+{ #category : #'private' }
+PRCObjectRegistry >> dropReferences: references [
+^ lock critical: [
+    | acknowledged |
+    acknowledged := OrderedCollection new.
+    references do: [ :entry |
+        | generation |
+        generation := generationsById at: entry first ifAbsent: [ nil ].
+        (generation isNil or: [ generation = entry second ]) ifTrue: [
+            generation ifNotNil: [ self removeIdUnlocked: entry first ].
+            acknowledged add: entry ] ].
+    acknowledged asArray ]
+]
+
+{ #category : #'private' }
 PRCObjectRegistry >> leaseMilliseconds: anInteger [
-	(anInteger isInteger and: [ anInteger between: 1 and: 600000 ])
-		ifFalse: [ self error: 'Invalid RPC lease duration' ].
-	lock critical: [ leaseMilliseconds := anInteger ]
+(anInteger isInteger and: [ anInteger between: 1 and: 600000 ])
+    ifFalse: [ self error: 'Invalid RPC lease duration' ].
+lock critical: [ leaseMilliseconds := anInteger ]
 ]
 
-{ #category : #accessing }
+{ #category : #'private' }
 PRCObjectRegistry >> clock: aBlock [
-	lock critical: [ clock := aBlock ]
+lock critical: [ clock := aBlock ]
 ]
 
-{ #category : #private }
+{ #category : #'private' }
 PRCObjectRegistry >> expiredId: anIdentifier at: now [
-	^ (Time milliseconds: now since: (lastRenewedById at: anIdentifier)) >= leaseMilliseconds
+leaseMilliseconds ifNil: [ ^ false ].
+^ (Time milliseconds: now since: (lastRenewedById at: anIdentifier)) >= leaseMilliseconds
 ]
 
-{ #category : #private }
-PRCObjectRegistry >> removeIdUnlocked: anIdentifier [
-	| object |
-	object := objectsById removeKey: anIdentifier.
-	idsByObject removeKey: object ifAbsent: [ ].
-	lastRenewedById removeKey: anIdentifier
+{ #category : #'private' }
+PRCObjectRegistry >> removeIdUnlocked: identifier [
+| object |
+object := objectsById removeKey: identifier.
+idsByObject removeKey: object ifAbsent: [ ].
+lastRenewedById removeKey: identifier.
+generationsById removeKey: identifier.
+explicitIds remove: identifier ifAbsent: [ ]
 ]
 
-{ #category : #lifecycle }
+{ #category : #'private' }
 PRCObjectRegistry >> renewIds: identifiers [
-	^ lock critical: [
-		| now missing renewed |
-		now := clock value.
-		missing := OrderedCollection new.
-		renewed := 0.
-		identifiers do: [ :identifier |
-			(objectsById includesKey: identifier)
-				ifTrue: [
-					(self expiredId: identifier at: now)
-						ifTrue: [ self removeIdUnlocked: identifier. missing add: identifier ]
-						ifFalse: [ lastRenewedById at: identifier put: now. renewed := renewed + 1 ] ]
-				ifFalse: [ missing add: identifier ] ].
-		Dictionary newFrom: { 'renewed' -> renewed. 'missing' -> missing asArray } ]
+^ lock critical: [
+    | now missing renewed |
+    now := clock value.
+    missing := OrderedCollection new.
+    renewed := 0.
+    identifiers do: [ :identifier |
+        (objectsById includesKey: identifier)
+            ifTrue: [
+                (self expiredId: identifier at: now)
+                    ifTrue: [ self removeIdUnlocked: identifier. missing add: identifier ]
+                    ifFalse: [ lastRenewedById at: identifier put: now. renewed := renewed + 1 ] ]
+            ifFalse: [ missing add: identifier ] ].
+    Dictionary newFrom: { 'renewed' -> renewed. 'missing' -> missing asArray } ]
 ]
 
-{ #category : #lifecycle }
+{ #category : #'private' }
 PRCObjectRegistry >> sweepExpired [
-	^ lock critical: [
-		| now expired |
-		now := clock value.
-		expired := objectsById keys select: [ :identifier | self expiredId: identifier at: now ].
-		expired do: [ :identifier | self removeIdUnlocked: identifier ].
-		expired size ]
+^ lock critical: [
+    | now expired |
+    now := clock value.
+    expired := objectsById keys select: [ :identifier | self expiredId: identifier at: now ].
+    expired do: [ :identifier | self removeIdUnlocked: identifier ].
+    expired size ]
 ]
 
-{ #category : #accessing }
+{ #category : #'private' }
+PRCObjectRegistry >> releaseId: identifier [
+^ lock critical: [
+    (objectsById includesKey: identifier)
+        ifTrue: [ self removeIdUnlocked: identifier. true ]
+        ifFalse: [ false ] ]
+]
+
+{ #category : #'private' }
 PRCObjectRegistry >> size [
-	^ lock critical: [ objectsById size ]
+^ lock critical: [ objectsById size ]
 ]
 
-{ #category : #lifecycle }
-PRCObjectRegistry >> releaseId: anIdentifier [
-	^ lock critical: [
-		(objectsById includesKey: anIdentifier)
-			ifTrue: [ self removeIdUnlocked: anIdentifier. true ]
-			ifFalse: [ false ] ]
-]
-
-{ #category : #lifecycle }
+{ #category : #'private' }
 PRCObjectRegistry >> clear [
-	lock critical: [ objectsById removeAll. idsByObject removeAll. lastRenewedById removeAll ]
+lock critical: [ objectsById removeAll. idsByObject removeAll.
+    lastRenewedById removeAll. generationsById removeAll. explicitIds removeAll ]
 ]

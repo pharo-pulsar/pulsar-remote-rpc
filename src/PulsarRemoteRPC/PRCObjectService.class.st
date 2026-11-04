@@ -6,15 +6,14 @@ Class {
 	#package : #PulsarRemoteRPC
 }
 
-{ #category : #registration }
+{ #category : #'private' }
 PRCObjectService class >> installOn: aDispatcher [
-	aDispatcher
-		register: 'Object.invoke' withSessionDo: [ :parameters :session |
-			self invoke: parameters in: session ];
-		register: 'Object.release' withSessionDo: [ :parameters :session |
-			self release: parameters in: session ];
-		register: 'Object.renew' withSessionDo: [ :parameters :session |
-			self renew: parameters in: session ]
+aDispatcher
+    register: 'Object.root' withSessionDo: [ :ignored :session | self resultFor: Smalltalk globals in: session ];
+    register: 'Object.invoke' withSessionDo: [ :parameters :session | self invoke: parameters in: session ];
+    register: 'Object.release' withSessionDo: [ :parameters :session | self release: parameters in: session ];
+    register: 'Object.drop' withSessionDo: [ :entries :session | self drop: entries in: session ];
+    register: 'Object.renew' withSessionDo: [ :parameters :session | self renew: parameters in: session ]
 ]
 
 { #category : #validation }
@@ -30,33 +29,33 @@ PRCObjectService class >> targetIdFrom: parameters in: session [
 	^ identifier
 ]
 
-{ #category : #invocation }
+{ #category : #'private' }
 PRCObjectService class >> invoke: parameters in: session [
-	| target selector arguments result |
-	target := session objectAtExportedId: (self targetIdFrom: parameters in: session).
-	selector := parameters at: 'selector' ifAbsent: [ nil ].
-	arguments := parameters at: 'arguments' ifAbsent: [ nil ].
-	(selector isString and: [ selector isEmpty not and: [ arguments isArray ] ])
-		ifFalse: [ self error: 'Invalid selector or argument array' ].
-	result := target perform: selector asSymbol withArguments: arguments.
-	^ self resultFor: result in: session
+| target selector arguments |
+target := parameters at: 'receiver'.
+selector := parameters at: 'selector'.
+arguments := parameters at: 'arguments'.
+(selector isString and: [ selector isEmpty not and: [ arguments isArray ] ])
+    ifFalse: [ self error: 'Invalid selector or argument array' ].
+arguments := arguments collect: [ :each | session objectFor: each ].
+^ self resultFor: ((Object >> #perform:withArguments:)
+        valueWithReceiver: target arguments: { selector asSymbol. arguments }) in: session
 ]
 
-{ #category : #invocation }
+{ #category : #'private' }
 PRCObjectService class >> resultFor: result in: session [
-	(result isKindOf: PRCRemoteObject) ifTrue: [ ^ result reference ].
-	(result isKindOf: PRCReference) ifTrue: [ ^ result ].
-	(self isCopyValue: result) ifTrue: [ ^ result ].
-	^ session export: result
+^ PRCValueTransfer on: result
 ]
 
-{ #category : #validation }
+{ #category : #'private' }
 PRCObjectService class >> isCopyValue: result [
-	result ifNil: [ ^ true ].
-	(result == true or: [ result == false ]) ifTrue: [ ^ true ].
-	(result isInteger or: [ result isKindOf: Float ]) ifTrue: [ ^ true ].
-	(result isString or: [ result isSymbol ]) ifTrue: [ ^ true ].
-	^ result isKindOf: ByteArray
+result ifNil: [ ^ true ].
+(result == true or: [ result == false ]) ifTrue: [ ^ true ].
+(self isInstance: result of: Integer) ifTrue: [
+    ^ result between: -9223372036854775808 and: 18446744073709551615 ].
+((self isInstance: result of: Float) or: [ self isInstance: result of: Character ]) ifTrue: [ ^ true ].
+(self isInstance: result of: String) ifTrue: [ ^ result utf8Encoded size <= self maxCopyBytes ].
+^ (PRCRemoteObject localClassOf: result) == ByteArray and: [ result size <= self maxCopyBytes ]
 ]
 
 { #category : #lifecycle }
@@ -73,4 +72,24 @@ PRCObjectService class >> renew: parameters in: session [
 		and: [ identifiers allSatisfy: [ :identifier | identifier isInteger and: [ identifier > 0 ] ] ] ])
 		ifFalse: [ self error: 'Invalid renewal batch' ].
 	^ session renewExportedIds: identifiers
+]
+
+{ #category : #'private' }
+PRCObjectService class >> isInstance: anObject of: aClass [
+| actualClass |
+actualClass := PRCRemoteObject localClassOf: anObject.
+^ actualClass == aClass or: [ actualClass inheritsFrom: aClass ]
+]
+
+{ #category : #'private' }
+PRCObjectService class >> maxCopyBytes [
+^ 262144
+]
+
+{ #category : #'private' }
+PRCObjectService class >> drop: entries in: session [
+(entries isArray and: [ entries size <= 1000 and: [ entries allSatisfy: [ :entry |
+    entry isArray and: [ entry size = 2 and: [ entry allSatisfy: [ :number | number isInteger and: [ number > 0 ] ] ] ] ] ] ])
+    ifFalse: [ self error: 'Invalid reference-drop batch' ].
+^ session dropExportedReferences: entries
 ]

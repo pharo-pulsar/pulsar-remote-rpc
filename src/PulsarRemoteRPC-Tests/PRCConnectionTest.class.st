@@ -153,13 +153,13 @@ PRCConnectionTest >> testExplicitRemoteSendsAndIdentity [
 		session export: object ].
 	reference := client call: 'model' with: nil timeoutMilliseconds: 3000.
 	proxy := client proxyFor: reference.
-	self assert: (proxy send: #size withArguments: #() timeoutMilliseconds: 3000) equals: 1.
-	self assert: (proxy send: #add: withArguments: { 'two' } timeoutMilliseconds: 3000) equals: 'two'.
-	self assert: (proxy send: #at: withArguments: { 2 } timeoutMilliseconds: 3000) equals: 'two'.
-	again := proxy send: #yourself withArguments: #() timeoutMilliseconds: 3000.
+	self assert: (client invoke: proxy selector: #size arguments: #() timeoutMilliseconds: 3000) equals: 1.
+	self assert: (client invoke: proxy selector: #add: arguments: { 'two' } timeoutMilliseconds: 3000) equals: 'two'.
+	self assert: (client invoke: proxy selector: #at: arguments: { 2 } timeoutMilliseconds: 3000) equals: 'two'.
+	again := client invoke: proxy selector: #yourself arguments: #() timeoutMilliseconds: 3000.
 	self assert: again equals: proxy.
 	self assert: (server sessions first exportedCount) equals: 1.
-	self assert: (proxy send: #size withArguments: #() timeoutMilliseconds: 3000) equals: 2.
+	self assert: (client invoke: proxy selector: #size arguments: #() timeoutMilliseconds: 3000) equals: 2.
 	self assert: object size equals: 2
 ]
 
@@ -172,10 +172,10 @@ PRCConnectionTest >> testObjectResultsBecomeReferencesWithoutTraversingArray [
 		session export: array ].
 	proxy := client proxyFor: (client call: 'array' with: nil timeoutMilliseconds: 3000).
 	self assert: (server sessions first exportedCount) equals: 1.
-	element := proxy send: #first withArguments: #() timeoutMilliseconds: 3000.
-	self assert: (element isKindOf: PRCRemoteObject).
-	self assert: (element metadata at: 'className') equals: 'OrderedCollection'.
-	self assert: (element send: #first withArguments: #() timeoutMilliseconds: 3000) equals: 42.
+	element := client invoke: proxy selector: #first arguments: #() timeoutMilliseconds: 3000.
+	self assert: (PRCRemoteObject isProxy: element).
+	self assert: ((client referenceFor: element) metadata at: 'className') equals: 'OrderedCollection'.
+	self assert: (client invoke: element selector: #first arguments: #() timeoutMilliseconds: 3000) equals: 42.
 	self assert: (server sessions first exportedCount) equals: 2
 ]
 
@@ -188,11 +188,11 @@ PRCConnectionTest >> testExplicitReleaseRevokesAliasesWithoutClosingSession [
 	reference := client call: 'model' with: nil timeoutMilliseconds: 3000.
 	proxy := client proxyFor: reference.
 	alias := client proxyFor: reference.
-	self assert: proxy release.
-	self deny: proxy release.
+	self assert: (client release: proxy timeoutMilliseconds: 3000).
+	self deny: (client release: proxy timeoutMilliseconds: 3000).
 	self assert: (server sessions first exportedCount) equals: 0.
-	self should: [ proxy send: #size withArguments: #() timeoutMilliseconds: 3000 ] raise: Error.
-	self should: [ alias send: #size withArguments: #() timeoutMilliseconds: 3000 ] raise: Error.
+	self should: [ client invoke: proxy selector: #size arguments: #() timeoutMilliseconds: 3000 ] raise: Error.
+	self should: [ client invoke: alias selector: #size arguments: #() timeoutMilliseconds: 3000 ] raise: Error.
 	self deny: (client release: reference timeoutMilliseconds: 3000).
 	client renewTrackedReferences.
 	self assert: (server sessions first exportedCount) equals: 0.
@@ -205,16 +205,15 @@ PRCConnectionTest >> testInvocationFailureAndBidirectionalCallback [
 	localObject := OrderedCollection with: 1 with: 2.
 	reference := client export: localObject.
 	server dispatcher register: 'callClientObject' withSessionDo: [ :value :session |
-		(session proxyFor: value)
-			send: #size withArguments: #() timeoutMilliseconds: 3000 ].
+		(session proxyFor: value) size ].
 	self assert: (client call: 'callClientObject' with: reference timeoutMilliseconds: 3000)
 		equals: 2.
 	remoteObject := OrderedCollection with: 'still here'.
 	server dispatcher register: 'model' withSessionDo: [ :ignored :session |
 		session export: remoteObject ].
 	proxy := client proxyFor: (client call: 'model' with: nil timeoutMilliseconds: 3000).
-	self should: [ proxy send: #notASelector withArguments: #() timeoutMilliseconds: 3000 ] raise: Error.
-	self assert: (proxy send: #size withArguments: #() timeoutMilliseconds: 3000) equals: 1
+	self should: [ client invoke: proxy selector: #notASelector arguments: #() timeoutMilliseconds: 3000 ] raise: Error.
+	self assert: (client invoke: proxy selector: #size arguments: #() timeoutMilliseconds: 3000) equals: 1
 ]
 
 { #category : #tests }
@@ -228,7 +227,7 @@ PRCConnectionTest >> testProxyArgumentReturnsToOwningImage [
 		session export: object ].
 	collectionProxy := client proxyFor: (client call: 'collection' with: nil timeoutMilliseconds: 3000).
 	objectProxy := client proxyFor: (client call: 'object' with: nil timeoutMilliseconds: 3000).
-	returned := collectionProxy send: #add: withArguments: { objectProxy } timeoutMilliseconds: 3000.
+	returned := client invoke: collectionProxy selector: #add: arguments: { objectProxy } timeoutMilliseconds: 3000.
 	self assert: returned equals: objectProxy.
 	self assert: collection first identicalTo: object.
 	self assert: (server sessions first exportedCount) equals: 2
@@ -251,8 +250,7 @@ PRCConnectionTest >> testReachableBareReferenceIsRenewedInBatch [
 	now := 1180.
 	self assert: owner sweepExpiredExports equals: 0.
 	self assert: owner exportedCount equals: 1.
-	self assert: ((client proxyFor: reference)
-		send: #first withArguments: #() timeoutMilliseconds: 3000) equals: 42
+	self assert: (client proxyFor: reference) first equals: 42
 ]
 
 { #category : #tests }
@@ -295,7 +293,7 @@ PRCConnectionTest >> testExpiredReferenceCannotBeRenewedOrInvoked [
 	now := 1100.
 	self assert: owner sweepExpiredExports equals: 1.
 	client renewTrackedReferences.
-	self should: [ proxy send: #yourself withArguments: #() timeoutMilliseconds: 3000 ] raise: Error.
+	self should: [ client invoke: proxy selector: #yourself arguments: #() timeoutMilliseconds: 3000 ] raise: Error.
 	self assert: (client call: 'echo' with: 9 timeoutMilliseconds: 3000) equals: 9
 ]
 
@@ -328,7 +326,7 @@ PRCConnectionTest >> testLargeCollectionPagesOnlyRequestedObjects [
 	collection := client collectionFor: reference.
 	self assert: collection size equals: 5000.
 	item := collection at: 2500.
-	self assert: (item isKindOf: PRCRemoteObject).
+	self assert: (PRCRemoteObject isProxy: item).
 	self assert: owner exportedCount equals: 2.
 	page := collection pageFrom: 2501 count: 128.
 	self assert: (page at: 'items') size equals: 128.
@@ -336,7 +334,7 @@ PRCConnectionTest >> testLargeCollectionPagesOnlyRequestedObjects [
 	self deny: (page at: 'done').
 	self assert: owner exportedCount equals: 130.
 	self assert: collection release.
-	self assert: (item send: #yourself withArguments: #() timeoutMilliseconds: 3000) equals: item
+	self assert: (client invoke: item selector: #yourself arguments: #() timeoutMilliseconds: 3000) equals: item
 ]
 
 { #category : #tests }
@@ -380,9 +378,8 @@ PRCConnectionTest >> testPageByteLimitAndLargeScalarAsReference [
 		session export: { payload } ].
 	collection := client collectionFor: (client call: 'blobArray' with: nil timeoutMilliseconds: 3000).
 	page := collection pageFrom: 1 count: 1.
-	self assert: ((page at: 'items') first isKindOf: PRCRemoteObject).
-	self assert: (((page at: 'items') first)
-		send: #size withArguments: #() timeoutMilliseconds: 3000) equals: 300000
+	self assert: (PRCRemoteObject isProxy: (page at: 'items') first).
+	self assert: ((page at: 'items') first size) equals: 300000
 ]
 
 { #category : #tests }
@@ -462,12 +459,12 @@ PRCConnectionTest >> testClassCatalogSnapshotAndExplicitResolution [
 	self should: [ client call: 'Classes.resolve' with: 42 timeoutMilliseconds: 3000 ] raise: Error.
 	classProxy := client proxyFor: (client call: 'Classes.resolve' with: 'Object' timeoutMilliseconds: 3000).
 	self assert: owner exportedCount equals: 2.
-	self assert: (classProxy send: #name withArguments: #() timeoutMilliseconds: 3000) equals: 'Object'.
+	self assert: (client invoke: classProxy selector: #name arguments: #() timeoutMilliseconds: 3000) equals: #Object.
 	self assert: names release.
 	self assert: owner exportedCount equals: 1.
 	self should: [ names pageFrom: 1 count: 1 ] raise: Error.
-	self assert: (classProxy send: #name withArguments: #() timeoutMilliseconds: 3000) equals: 'Object'.
-	self assert: classProxy release.
+	self assert: (client invoke: classProxy selector: #name arguments: #() timeoutMilliseconds: 3000) equals: #Object.
+	self assert: (client release: classProxy timeoutMilliseconds: 3000).
 	self assert: owner exportedCount equals: 0.
 	self assert: (client call: 'echo' with: 8 timeoutMilliseconds: 3000) equals: 8
 ]

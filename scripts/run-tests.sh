@@ -14,6 +14,9 @@ trap 'rm -rf "$work_dir"' EXIT
 cp "$source_image" "$work_dir/Pharo.image"
 source_changes="${source_image%.image}.changes"
 if [[ -f "$source_changes" ]]; then cp "$source_changes" "$work_dir/Pharo.changes"; fi
+for source_file in "$(dirname "$source_image")"/*.sources; do
+  if [[ -f "$source_file" ]]; then ln -s "$source_file" "$work_dir/$(basename "$source_file")"; fi
+done
 ln -s "$project_dir/src" "$work_dir/src"
 cd "$work_dir"
 "$launcher" "$work_dir/Pharo.image" st --save --quit "$project_dir/scripts/load.st"

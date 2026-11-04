@@ -44,13 +44,13 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 	(client call: 'isOriginal' with: remoteReference timeoutMilliseconds: 3000)
 		ifFalse: [ Error signal: 'Owner did not resolve its own reference' ].
 	proxy := client proxyFor: remoteReference.
-	(proxy send: #add: withArguments: { 'another' } timeoutMilliseconds: 3000) = 'another'
+	(client invoke: proxy selector: #add: arguments: { 'another' } timeoutMilliseconds: 3000) = 'another'
 		ifFalse: [ Error signal: 'Remote mutation failed' ].
-	(proxy send: #size withArguments: #() timeoutMilliseconds: 3000) = 2
+	(client invoke: proxy selector: #size arguments: #() timeoutMilliseconds: 3000) = 2
 		ifFalse: [ Error signal: 'Remote size failed' ].
-	(proxy send: #yourself withArguments: #() timeoutMilliseconds: 3000) = proxy
+	(client invoke: proxy selector: #yourself arguments: #() timeoutMilliseconds: 3000) = proxy
 		ifFalse: [ Error signal: 'Remote identity changed' ].
-	proxy release ifFalse: [ Error signal: 'Remote release failed' ].
+	(client release: proxy timeoutMilliseconds: 3000) ifFalse: [ Error signal: 'Remote release failed' ].
 	(client release: remoteReference timeoutMilliseconds: 3000)
 		ifTrue: [ Error signal: 'Released reference still exists' ].
 	client maintenanceIntervalMilliseconds: 100.
@@ -59,7 +59,7 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 	liveReference := client call: 'exportObject' with: nil timeoutMilliseconds: 3000.
 	liveProxy := client proxyFor: liveReference.
 	(Delay forMilliseconds: 2200) wait.
-	(liveProxy send: #size withArguments: #() timeoutMilliseconds: 3000) = 2
+	(client invoke: liveProxy selector: #size arguments: #() timeoutMilliseconds: 3000) = 2
 		ifFalse: [ Error signal: 'Live remote reference was not renewed' ].
 	liveProxy := nil.
 	liveReference := nil.
@@ -78,7 +78,7 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 	(client call: 'exportedCount' with: nil timeoutMilliseconds: 3000) = 130
 		ifFalse: [ Error signal: 'Collection exported more than the requested elements' ].
 	collection release.
-	(item send: #yourself withArguments: #() timeoutMilliseconds: 3000) = item
+	(client invoke: item selector: #yourself arguments: #() timeoutMilliseconds: 3000) = item
 		ifFalse: [ Error signal: 'Element escaped collection lifetime incorrectly' ].
 	classNames := client collectionFor:
 		(client call: 'Classes.open' with: nil timeoutMilliseconds: 3000).
@@ -88,10 +88,10 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 		ifFalse: [ Error signal: 'Class catalog did not copy names' ].
 	classProxy := client proxyFor:
 		(client call: 'Classes.resolve' with: 'Object' timeoutMilliseconds: 3000).
-	(classProxy send: #name withArguments: #() timeoutMilliseconds: 3000) = 'Object'
+	(client invoke: classProxy selector: #name arguments: #() timeoutMilliseconds: 3000) = #Object
 		ifFalse: [ Error signal: 'Class resolution failed' ].
 	classNames release.
-	classProxy release.
+	client release: classProxy timeoutMilliseconds: 3000.
 	classReference := client call: 'Classes.resolve' with: 'Object' timeoutMilliseconds: 3000.
 	subclasses := client collectionFor:
 		(client call: 'Classes.subclasses' with: classReference timeoutMilliseconds: 3000).
@@ -285,8 +285,8 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 		((methodLocal at: 'scope') = 'local' and: [
 			((methodLocal at: 'value') identifier) = ((outerLocal at: 'value') identifier) ])
 			ifFalse: [ Error signal: 'Block and method frame disagree on enclosing value' ].
-		(client proxyFor: (frameDetails at: 'receiver')) release.
-		(client proxyFor: (outerLocal at: 'value')) release.
+		client release: (frameDetails at: 'receiver') timeoutMilliseconds: 3000.
+		client release: (outerLocal at: 'value') timeoutMilliseconds: 3000.
 		(client call: 'exportedCount' with: nil timeoutMilliseconds: 3000) = baselineExports
 			ifFalse: [ Error signal: 'Debug frame value references were not released' ].
 		frameRequest at: 'index' put: 512.
@@ -481,7 +481,7 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 		ifTrue: [ Error signal: 'Remote compile notification missing' ].
 	event := events removeFirst.
 	(event at: 'change') = 'modified' ifFalse: [ Error signal: 'Invalid compile notification' ].
-	(editProxy send: #answer withArguments: #() timeoutMilliseconds: 3000) = 24
+	(client invoke: editProxy selector: #answer arguments: #() timeoutMilliseconds: 3000) = 24
 		ifFalse: [ Error signal: 'Remote compile did not change method behavior' ].
 	editParams at: 'source' put: 'answer ^ 99'.
 	editResult := client call: 'Methods.compile' with: editParams timeoutMilliseconds: 3000.
@@ -494,7 +494,7 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 	(eventSignal waitTimeoutMilliseconds: 3000)
 		ifTrue: [ Error signal: 'Remote restore notification missing' ].
 	events removeFirst.
-	(editProxy send: #answer withArguments: #() timeoutMilliseconds: 3000) = 2
+	(client invoke: editProxy selector: #answer arguments: #() timeoutMilliseconds: 3000) = 2
 		ifFalse: [ Error signal: 'Method restore failed' ].
 	createParams := Dictionary newFrom: {
 		'class' -> editReference. 'side' -> 'class'. 'protocol' -> 'remote-examples'.
@@ -506,7 +506,7 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 		ifTrue: [ Error signal: 'Remote creation notification missing' ].
 	event := events removeFirst.
 	(event at: 'change') = 'added' ifFalse: [ Error signal: 'Invalid creation notification' ].
-	(editProxy send: #remoteClassCreated withArguments: #() timeoutMilliseconds: 3000) = 31
+	(client invoke: editProxy selector: #remoteClassCreated arguments: #() timeoutMilliseconds: 3000) = 31
 		ifFalse: [ Error signal: 'New remote method failed' ].
 	createParams at: 'source' put: 'remoteClassCreated ^ 99'.
 	createResult := client call: 'Methods.create' with: createParams timeoutMilliseconds: 3000.
@@ -526,7 +526,7 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 	(((methods pageFrom: 1 count: 128) at: 'items') includes: 'remoteClassCreated')
 		ifTrue: [ Error signal: 'Created method survived removal' ].
 	methods release.
-	editProxy release.
+	client release: editProxy timeoutMilliseconds: 3000.
 	(client call: 'Methods.unsubscribe' with: nil timeoutMilliseconds: 3000)
 		ifFalse: [ Error signal: 'Method unsubscribe failed' ].
 	Transcript show: 'Two-image RPC smoke passed'; cr.

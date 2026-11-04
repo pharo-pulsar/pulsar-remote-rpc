@@ -50,3 +50,18 @@ PRCObjectRegistryTest >> testSweepAndReleaseRemoveStrongEntries [
 	self assert: registry size equals: 0.
 	self assert: ((registry renewIds: { firstId }) at: 'missing') equals: { firstId }
 ]
+
+{ #category : #'tests' }
+PRCObjectRegistryTest >> testRollbackAllowsRetryOfOlderDrop [
+| registry identifier first second generation |
+registry := PRCObjectRegistry new.
+identifier := registry automaticIdFor: Object new.
+first := Dictionary new.
+generation := registry publishId: identifier into: first.
+second := Dictionary new.
+registry publishId: identifier into: second.
+self assert: (registry dropReferences: { { identifier. generation } }) isEmpty.
+registry rollbackPublications: second.
+self assert: (registry dropReferences: { { identifier. generation } }) size equals: 1.
+self assert: registry size equals: 0
+]

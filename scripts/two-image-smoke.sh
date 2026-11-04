@@ -25,6 +25,9 @@ source_changes="${source_image%.image}.changes"
 if [[ -f "$source_changes" ]]; then
   cp "$source_changes" "$work_dir/server.changes"
 fi
+for source_file in "$(dirname "$source_image")"/*.sources; do
+  if [[ -f "$source_file" ]]; then ln -s "$source_file" "$work_dir/$(basename "$source_file")"; fi
+done
 ln -s "$project_dir/src" "$work_dir/src"
 cd "$work_dir"
 "$launcher" "$work_dir/server.image" st --save --quit "$project_dir/scripts/load.st" >load.log 2>&1
@@ -40,8 +43,11 @@ for _ in {1..100}; do
 done
 if [[ ! -f ready.txt ]]; then cat server.log >&2; exit 1; fi
 
+"$launcher" "$work_dir/client.image" st --quit "$project_dir/scripts/two-image-abrupt-client.st" >abrupt.log 2>&1 || { cat abrupt.log >&2; cat server.log >&2; exit 1; }
+"$launcher" "$work_dir/client.image" st --quit "$project_dir/scripts/two-image-objects-client.st" >objects.log 2>&1 || { cat objects.log >&2; cat server.log >&2; exit 1; }
 "$launcher" "$work_dir/client.image" st --quit "$project_dir/scripts/two-image-client.st" >client.log 2>&1 || { cat client.log >&2; cat server.log >&2; exit 1; }
 wait "$server_pid"
 server_pid=''
 cat client.log
+cat objects.log
 echo 'Two separate Pharo images completed the RPC smoke test.'

@@ -30,8 +30,10 @@ PRCCodec >> write: value on: stream depth: depth [
 	value == true ifTrue: [ stream nextPut: 16rC3. ^ self ].
 	value == false ifTrue: [ stream nextPut: 16rC2. ^ self ].
 	value isInteger ifTrue: [ ^ self writeInteger: value on: stream ].
+	value isSymbol ifTrue: [ ^ self writeExtension: 1 bytes: value asString utf8Encoded on: stream ].
+	value isCharacter ifTrue: [ stream nextPut: 16rD6; nextPut: 2.
+		^ self writeUnsigned: value codePoint bytes: 4 on: stream ].
 	(value isKindOf: String) ifTrue: [ ^ self writeString: value on: stream ].
-	(value isKindOf: Symbol) ifTrue: [ ^ self writeString: value asString on: stream ].
 	(value isKindOf: ByteArray) ifTrue: [ ^ self writeBinary: value on: stream ].
 	(value isKindOf: Float) ifTrue: [ stream nextPut: 16rCB. ^ self writeUnsigned: value asIEEE64BitWord bytes: 8 on: stream ].
 	(value isKindOf: Dictionary) ifTrue: [
@@ -113,6 +115,10 @@ PRCCodec >> readFrom: stream depth: depth [
 	code = 16rC4 ifTrue: [ ^ self readBytes: (self readUnsigned: 1 from: stream) from: stream ].
 	code = 16rC5 ifTrue: [ ^ self readBytes: (self readUnsigned: 2 from: stream) from: stream ].
 	code = 16rC6 ifTrue: [ ^ self readBytes: (self readUnsigned: 4 from: stream) from: stream ].
+	code = 16rC7 ifTrue: [ ^ self readExtension: (self readUnsigned: 1 from: stream) from: stream ].
+	code = 16rC8 ifTrue: [ ^ self readExtension: (self readUnsigned: 2 from: stream) from: stream ].
+	code = 16rC9 ifTrue: [ ^ self readExtension: (self readUnsigned: 4 from: stream) from: stream ].
+	code = 16rD6 ifTrue: [ ^ self readExtension: 4 from: stream ].
 	code = 16rCB ifTrue: [ ^ Float fromIEEE64BitWord: (self readUnsigned: 8 from: stream) ].
 	code = 16rCC ifTrue: [ ^ self readUnsigned: 1 from: stream ].
 	code = 16rCD ifTrue: [ ^ self readUnsigned: 2 from: stream ].
@@ -171,4 +177,27 @@ PRCCodec >> readMap: count from: stream depth: depth [
 		key isString ifFalse: [ self error: 'RPC map keys must be strings' ].
 		result at: key put: (self readFrom: stream depth: depth + 1) ].
 	^ result
+]
+
+{ #category : #'private' }
+PRCCodec >> writeExtension: type bytes: bytes on: stream [
+bytes size <= 16rFF ifTrue: [
+    stream nextPut: 16rC7. self writeUnsigned: bytes size bytes: 1 on: stream ] ifFalse: [
+    bytes size <= 16rFFFF ifTrue: [
+        stream nextPut: 16rC8. self writeUnsigned: bytes size bytes: 2 on: stream ] ifFalse: [
+        stream nextPut: 16rC9. self writeUnsigned: bytes size bytes: 4 on: stream ] ].
+stream nextPut: type; nextPutAll: bytes
+]
+
+{ #category : #'private' }
+PRCCodec >> readExtension: size from: stream [
+| type codePoint |
+type := self readByte: stream.
+type = 1 ifTrue: [ ^ (self readBytes: size from: stream) utf8Decoded asSymbol ].
+(type = 2 and: [ size = 4 ]) ifTrue: [
+    codePoint := self readUnsigned: 4 from: stream.
+    (codePoint <= 16r10FFFF and: [ (codePoint between: 16rD800 and: 16rDFFF) not ])
+        ifFalse: [ self error: 'Invalid Character code point' ].
+    ^ Character value: codePoint ].
+self error: 'Unsupported RPC extension'
 ]

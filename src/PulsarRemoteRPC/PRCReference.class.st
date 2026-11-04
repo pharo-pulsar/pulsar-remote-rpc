@@ -2,7 +2,7 @@
 Class {
 	#name : #PRCReference,
 	#superclass : #Object,
-	#instVars : [ 'sessionId', 'ownerId', 'identifier', 'metadata' ],
+	#instVars : [ 'sessionId', 'ownerId', 'identifier', 'metadata', 'generation' ],
 	#category : #'PulsarRemoteRPC-References',
 	#package : #PulsarRemoteRPC
 }
@@ -19,6 +19,7 @@ PRCReference >> initializeSession: aSessionId owner: anOwnerId id: anInteger met
 	ownerId := anOwnerId.
 	identifier := anInteger.
 	metadata := aDictionary copy.
+	generation := 0.
 	^ self
 ]
 
@@ -34,11 +35,9 @@ PRCReference >> identifier [ ^ identifier ]
 { #category : #accessing }
 PRCReference >> metadata [ ^ metadata copy ]
 
-{ #category : #encoding }
+{ #category : #'private' }
 PRCReference >> asWireValue [
-	^ Dictionary newFrom: {
-		'$prc' -> 'ref'. 'session' -> sessionId. 'owner' -> ownerId.
-		'id' -> identifier. 'meta' -> metadata }
+^ self asWireValueWithGeneration: generation
 ]
 
 { #category : #comparing }
@@ -51,4 +50,21 @@ PRCReference >> = another [
 { #category : #comparing }
 PRCReference >> hash [
 	^ (sessionId hash bitXor: ownerId hash) bitXor: identifier hash
+]
+
+{ #category : #'private' }
+PRCReference >> generation [
+^ generation
+]
+
+{ #category : #'private' }
+PRCReference >> generation: anInteger [
+generation := anInteger
+]
+
+{ #category : #'private' }
+PRCReference >> asWireValueWithGeneration: anInteger [
+^ Dictionary newFrom: {
+    '$prc' -> 'ref'. 'session' -> sessionId. 'owner' -> ownerId.
+    'id' -> identifier. 'meta' -> metadata. 'generation' -> anInteger }
 ]

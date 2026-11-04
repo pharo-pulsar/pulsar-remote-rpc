@@ -21,8 +21,7 @@ PRCCollectionService class >> maxPageBytes [ ^ 262144 ]
 { #category : #paging }
 PRCCollectionService class >> page: parameters in: session [
 	| identifier collection start count size stop items index bytesUsed codec prepared |
-	identifier := PRCObjectService targetIdFrom: parameters in: session.
-	collection := session objectAtExportedId: identifier.
+	collection := parameters at: 'receiver'.
 	(collection isKindOf: SequenceableCollection)
 		ifFalse: [ self error: 'Remote object is not a sequenceable collection' ].
 	start := parameters at: 'start' ifAbsent: [ nil ].
@@ -59,18 +58,18 @@ PRCCollectionService class >> itemFor: value in: session codec: codec availableB
 		encodedSize <= self maxPageBytes ifTrue: [
 			encodedSize > available ifTrue: [ ^ nil ].
 			^ { value. encodedSize } ] ].
-	reference := (value isKindOf: PRCRemoteObject)
-		ifTrue: [ value reference ]
+	reference := (PRCRemoteObject isProxy: value)
+		ifTrue: [ session referenceFor: value ]
 		ifFalse: [ (value isKindOf: PRCReference) ifTrue: [ value ] ifFalse: [ nil ] ].
 	reference ifNil: [
 		placeholder := PRCReference
 			session: session sessionId owner: session localEndpointId
 			id: 16rFFFFFFFFFFFFFFFF
-			metadata: (Dictionary newFrom: { 'className' -> value class name asString }).
-		encodedSize := (codec encode: placeholder asWireValue) size.
+			metadata: (Dictionary newFrom: { 'className' -> (PRCRemoteObject localClassOf: value) name asString }).
+		encodedSize := (codec encode: (placeholder asWireValueWithGeneration: 16rFFFFFFFFFFFFFFFF)) size.
 		encodedSize > available ifTrue: [ ^ nil ].
 		reference := session export: value ].
-	encodedSize := (codec encode: reference asWireValue) size.
+	encodedSize := (codec encode: (reference asWireValueWithGeneration: 16rFFFFFFFFFFFFFFFF)) size.
 	encodedSize > available ifTrue: [ self error: 'Collection page item exceeds byte limit' ].
 	^ { reference. encodedSize }
 ]

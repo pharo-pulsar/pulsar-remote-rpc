@@ -34,3 +34,26 @@ PRCCodecTest >> testRejectsMalformedAndUnsupportedValues [
 	self should: [ codec encode: Object new ] raise: Error.
 	self should: [ codec encode: 18446744073709551616 ] raise: Error
 ]
+
+{ #category : #'tests' }
+PRCCodecTest >> testSymbolsAndCharactersRetainTypes [
+| codec symbol character |
+codec := PRCCodec new.
+symbol := #élève:.
+character := Character value: 16r1F680.
+self assert: (codec decode: (codec encode: symbol)) identicalTo: symbol.
+self assert: (codec decode: (codec encode: character)) identicalTo: character.
+self assert: (codec encode: #a) equals: #[199 1 1 97].
+self assert: (codec encode: $A) equals: #[214 2 0 0 0 65].
+self deny: (codec decode: (codec encode: 'a')) isSymbol
+]
+
+{ #category : #'tests' }
+PRCCodecTest >> testMalformedTypedValuesAreRejected [
+| codec |
+codec := PRCCodec new.
+self should: [ codec decode: #[199 4 1 97] ] raise: Error.
+self should: [ codec decode: #[199 1 127 0] ] raise: Error.
+self should: [ codec decode: #[214 2 0 17 0 0] ] raise: Error.
+self should: [ codec decode: #[214 2 0 0 216 0] ] raise: Error
+]

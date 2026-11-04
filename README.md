@@ -1,6 +1,6 @@
-# Pulsar Remote RPC (M6.1 frame inspection)
+# Pulsar Remote — object proxies and automatic reference cleanup (v24)
 
-Persistent, bidirectional RPC between two Pharo 14 images. Session-scoped references support explicit remote sends, leases, bounded page reads, opt-in class and method catalogs, guarded method editing, creation and removal, and change notifications.
+Persistent, bidirectional communication between two Pharo 14 images. Ordinary Smalltalk messages reach remote objects through canonical proxies. Application objects and blocks travel by reference, supported small values travel by copy, and collected references are released in batches. Existing catalog, editing, testing, and live failure-inspection services remain available during migration.
 
 ## Load
 
@@ -13,60 +13,89 @@ Metacello new
     load: 'tests'.
 ```
 
-## Use
+## Ordinary objects
 
-In the headless image:
+In the target image:
 
 ```smalltalk
 server := PRCServer new.
+server startOnPort: 9000.
+```
+
+In Pulsar's image:
+
+```smalltalk
+remote := PRCConnection
+    connectTo: '127.0.0.1' port: 9000
+    dispatcher: PRCDispatcher new.
+globals := remote environment.
+collectionClass := globals at: #OrderedCollection.
+collection := collectionClass new.
+collection add: 42.
+collection size. "1"
+collection class == collectionClass. "true"
+collectionClass == (globals at: #OrderedCollection). "true"
+(collectionClass >> #add:) sourceCode.
+```
+
+No catalog service is needed for this workflow. The target globals are the bootstrap root; `Object.invoke` remains the generic message primitive. Both ends can initiate requests and handle callbacks. Handlers execute outside the reader process, so a callback can send another message to the target.
+
+Each reachable remote reference has one canonical proxy per receiving connection. The cache is weak: the connection does not keep every proxy alive. `==`, `~~`, `identityHash`, `basicIdentityHash`, nil-control messages, and VM error handling remain local. `class`, `yourself`, `=`, `hash`, printing, and ordinary reflection address the target. All inherited selectors have an explicit policy checked by the tests.
+
+Proxy management is on the connection, so target messages such as `connection`, `reference`, `metadata`, `release`, and `send:withArguments:timeoutMilliseconds:` retain their normal meaning:
+
+```smalltalk
+descriptor := remote referenceFor: collection.
+descriptor metadata at: 'className'.
+remote invoke: collection selector: #size arguments: #() timeoutMilliseconds: 3000.
+"Explicit revocation only, if required:"
+remote release: collection timeoutMilliseconds: 3000.
+```
+
+The proxy's `prc`-prefixed methods are reserved implementation selectors. Use `invoke:selector:arguments:timeoutMilliseconds:` to address a target selector that collides with one of them. `PRCRemoteObject isProxy: value` tests the local representation without making a remote call.
+
+## Transfer policy and blocks
+
+The same policy applies to every ordinary message argument and result:
+
+| Value | Transfer |
+| --- | --- |
+| `nil`, booleans, supported floats, integers in MessagePack's signed/unsigned 64-bit range | Copy |
+| Symbols and Unicode Characters | Copy, preserving their Pharo type |
+| Strings and exact `ByteArray` instances up to 256 KiB | Copy |
+| Collections, dictionaries, classes, compiled methods, blocks, larger values, other objects | One reference |
+| A reference returning to its owner | The original object, preserving local identity |
+
+A copied mutable value is a separate value in the receiver. A user array is an application object; the invocation's argument array is a structural envelope. Receiving a large collection does not eagerly export every element. Compiled methods travel by reference even though Pharo implements them as subclasses of `ByteArray`.
+
+A block passed by reference executes in its owning image:
+
+```smalltalk
+seen := OrderedCollection new.
+collection do: [ :each | seen add: each ].
+```
+
+The target iterates; each callback executes in the client and can send messages back to target objects. A block returned by the target similarly answers `value:` through its proxy. These callbacks run in RPC handler processes: UI changes must be marshalled to the UI process. Remote code migration, distributed non-local returns (`^`), and cross-image exception unwinding are outside this version.
+
+A local class and a target class are distinct objects. Resolve a target class through `globals` before passing it to target reflection. Proxy forwarding also cannot substitute a local VM-layout object for a primitive that requires a physical local array, method, or class. Pulsar presenter integration remains a subsequent milestone.
+
+## Optional RPC services and explicit references
+
+The existing APIs remain available:
+
+```smalltalk
 PRCClassCatalogService installOn: server dispatcher.
 PRCMethodCatalogService installOn: server dispatcher.
 PRCMethodChangeService installOn: server dispatcher.
+PRCTestService installOn: server dispatcher.
+PRCDebugService installOn: server dispatcher.
 server dispatcher register: 'ping' do: [ :ignored | 'pong' ].
-server startOnPort: 9000.
-"Later: server stop"
+remote call: 'ping' with: nil timeoutMilliseconds: 3000.
 ```
 
-In the controlling image:
+Raw registered handlers keep their structural arrays/maps and explicit object-transfer contract. `session export: object` returns a `PRCReference`, and `remote proxyFor: descriptor` obtains its canonical proxy. Foreign references in raw RPC results remain descriptors; ordinary object arguments and results become proxies automatically. Explicit `export:` creates a hold even before transmission; code that exports a reference and never sends it must release it or close the session.
 
-```smalltalk
-dispatcher := PRCDispatcher new.
-remote := PRCConnection connectTo: '127.0.0.1' port: 9000 dispatcher: dispatcher.
-remote call: 'ping' with: nil timeoutMilliseconds: 3000. "'pong'"
-pending := remote request: 'ping' with: nil.
-pending waitForMilliseconds: 3000.
-remote close.
-```
-
-Both ends may register handlers and initiate requests. Handlers run outside the socket reader process, so a handler can call back into its caller without deadlocking the reader. A method receives one parameter value and returns one value. Register application methods explicitly; the `Object.invoke`, `Object.release`, `Object.renew`, and `Collection.page` handlers are installed on each connection.
-
-## References
-
-Handlers can receive the calling connection when they need to export an object:
-
-```smalltalk
-model := OrderedCollection with: 'remote'.
-server dispatcher
-    register: 'model' withSessionDo: [ :ignored :session | session export: model ];
-    register: 'isModel' do: [ :value | value == model ].
-
-reference := remote call: 'model' with: nil timeoutMilliseconds: 3000.
-reference metadata at: 'className'. "'OrderedCollection'"
-remote call: 'isModel' with: reference timeoutMilliseconds: 3000. "true"
-
-proxy := remote proxyFor: reference.
-proxy send: #add: withArguments: { 'another' } timeoutMilliseconds: 3000.
-proxy send: #size withArguments: #() timeoutMilliseconds: 3000. "2"
-proxy release. "true"
-```
-
-`export:` returns a `PRCReference`. The owner receives its **original object** if this reference comes back in a parameter or result. Exporting the same object twice on one connection returns the same reference identity. References may appear inside arrays and dictionaries; ordinary objects are not exported automatically. Existing `register:do:` handlers still receive just their one parameter value.
-
-References are scoped to one live connection. Their wire representation is a reserved dictionary containing `$prc`, `session`, `owner`, `id`, and `meta`; ordinary application dictionaries cannot use `$prc` as a key. Each peer validates the session and owner before accepting a reference. `proxyFor:` accepts only references owned by the other peer.
-
-`PRCRemoteObject>>send:withArguments:timeoutMilliseconds:` performs one explicit remote send. It returns nil, booleans, integers, floats, strings, symbols (as strings), and ByteArrays by copy. Any other object result, including an array or dictionary, is exported as one reference and wrapped in a `PRCRemoteObject`; it is not traversed or copied. Passing a proxy or reference as an argument sends its reference, and the owner resolves it to the original object. Regular registered RPC handlers retain their explicit result policy.
-
-`release` removes the owner's strong reference and returns whether it existed. **Release invalidates every alias of that reference ID in this session**; another proxy for the same ID will fail on its next send. Re-exporting the object later creates a new ID. Closing the connection clears all remaining exports.
+References contain `$prc`, session, owner, ID, metadata, and publication generation. This is wire version **4**: update both images together; version 3 peers are rejected. Session and owner checks protect reference correctness. The listener remains on loopback; security hardening is outside this version's scope.
 
 ## Collections
 
@@ -86,13 +115,13 @@ collection do: [ :item | item printString ]. "Pages through the collection"
 collection release.
 ```
 
-`Collection.page` uses **1-based indexes**, caps each page at 128 items and 256 KiB of encoded item data, and reports the actual `next` index, `size`, and `done`. A request may return fewer items than requested to respect the byte limit. `at:` fetches one item; `do:` fetches bounded pages without retaining a page cache. Scalar items travel by copy, except an individual value too large for a page becomes a leased reference. Other objects become references only when their page is read. An element proxy that escapes a page has its own lease and remains usable after the collection handle is released.
+`Collection.page` uses **1-based indexes**, caps each page at 128 items and 256 KiB of encoded item data, and reports the actual `next` index, `size`, and `done`. A request may return fewer items than requested to respect the byte limit. `at:` fetches one item; `do:` fetches bounded pages without retaining a page cache. Scalar items travel by copy, except an individual value too large for a page becomes a session-scoped reference. Other objects become references only when their page is read. An element proxy that escapes a page has its own reference lifetime and remains usable after the collection handle is released.
 
 Pages read the **current** `SequenceableCollection`. Iteration fixes the initial size but does not freeze membership; concurrent mutation can change results or invalidate an index. An explicit snapshot operation can be added when a caller needs stable iteration. Reading every object still takes O(n) total work, while receiving the collection or reading a few indexes does not create O(n) element handles.
 
 ## Class catalog
 
-Install `PRCClassCatalogService` explicitly on the headless server's dispatcher, as in the example above. Opening a catalog captures sorted class names as one array and exports it as one leased reference:
+Install `PRCClassCatalogService` explicitly on the headless server's dispatcher, as in the example above. Opening a catalog captures sorted class names as one array and exports it as one session-scoped reference:
 
 ```smalltalk
 names := remote collectionFor:
@@ -114,8 +143,8 @@ packageClasses release.
 
 classReference := remote call: 'Classes.resolve' with: 'Object' timeoutMilliseconds: 3000.
 classProxy := remote proxyFor: classReference.
-classProxy send: #name withArguments: #() timeoutMilliseconds: 3000. "'Object'"
-classProxy release.
+classProxy name. "#Object"
+remote release: classProxy timeoutMilliseconds: 3000.
 ```
 
 `Classes.details` takes a resolved class reference and copies its current metadata in one map, with no additional remote handles:
@@ -154,7 +183,7 @@ remote release: classReference timeoutMilliseconds: 3000.
 
 `Classes.subclasses` returns sorted names of immediate subclasses among the current ordinary classes, without creating a reference per class. It freezes the list for that opening; a subsequent opening sees later hierarchy changes. A class with no direct subclasses yields an empty snapshot. An invalid or expired class reference produces a call error.
 
-`Packages.open` derives sorted, distinct package names from the current ordinary classes; packages with no classes are omitted. `Classes.open` accepts an optional dictionary containing a `package` string; an unknown name gives an empty snapshot, and an empty or non-string name gives a call error. Calling with nil retains the full catalog. Both operations take O(n) work in the owner image to enumerate ordinary classes, but each exports only one snapshot handle regardless of catalog size. Each page sends only requested names. The array freezes membership and order for that opening, even if the image's class set changes afterward. `Classes.resolve` looks up the current class set by exact name and exports that class as its own leased handle; a removed class or an invalid name yields a call error. A catalog and resolved class have independent lifetimes. The catalog is an explicit service because exposing the image's class list and class objects grants powerful remote invocation capabilities.
+`Packages.open` derives sorted, distinct package names from the current ordinary classes; packages with no classes are omitted. `Classes.open` accepts an optional dictionary containing a `package` string; an unknown name gives an empty snapshot, and an empty or non-string name gives a call error. Calling with nil retains the full catalog. Both operations take O(n) work in the owner image to enumerate ordinary classes, but each exports only one snapshot handle regardless of catalog size. Each page sends only requested names. The array freezes membership and order for that opening, even if the image's class set changes afterward. `Classes.resolve` looks up the current class set by exact name and exports that class as its own session-scoped handle; a removed class or an invalid name yields a call error. A catalog and resolved class have independent lifetimes. The catalog is an optional batching and snapshot service; ordinary class access uses the object model.
 
 ## Method catalog
 
@@ -186,7 +215,7 @@ filteredMethods pageFrom: 1 count: 128. "Direct selectors in accessing"
 filteredMethods release.
 ```
 
-The two sides list methods defined **directly** on the class or its metaclass, without inherited methods. `Methods.protocols` lists direct protocol names on the chosen side. `Methods.open` accepts an optional `protocol` string to list only direct selectors in that protocol; omitting it keeps the full flat list. An unknown protocol yields an empty snapshot; an empty or non-string protocol produces a call error. Each opening snapshots and sorts names into one leased array; paging copies strings and creates no method handles. Changes to methods or their protocols after opening do not affect that snapshot. The class handle and each snapshot have independent leases. Passing a non-class value, missing class, or unknown side produces a call error.
+The two sides list methods defined **directly** on the class or its metaclass, without inherited methods. `Methods.protocols` lists direct protocol names on the chosen side. `Methods.open` accepts an optional `protocol` string to list only direct selectors in that protocol; omitting it keeps the full flat list. An unknown protocol yields an empty snapshot; an empty or non-string protocol produces a call error. Each opening snapshots and sorts names into one session-scoped array; paging copies strings and creates no method handles. Changes to methods or their protocols after opening do not affect that snapshot. The class handle and each snapshot have independent reference lifetimes. Passing a non-class value, missing class, or unknown side produces a call error.
 
 Read the current source of one selected method using the same class reference:
 
@@ -306,7 +335,7 @@ frameIndex := ((stack at: 'items') first) at: 'index'.
 frame := remote call: 'Debug.frame' with: (Dictionary newFrom: {
     'stopId' -> stopId. 'index' -> frameIndex })
     timeoutMilliseconds: 3000.
-frame at: 'receiver'. "Copied scalar or leased PRCReference"
+frame at: 'receiver'. "Copied scalar or session-scoped PRCReference"
 frame at: 'arguments'.
 frame at: 'temporaries'.
 remote call: 'Debug.release' with: stopId timeoutMilliseconds: 3000.
@@ -316,29 +345,28 @@ remote call: 'Debug.release' with: stopId timeoutMilliseconds: 3000.
 
 Each stack frame is a copied dictionary with its 1-based `index`, `class`, `side` (`instance` or `class`), `selector`, `block` (whether this is a block context), `pc`, `sourceStart`, `sourceEnd`, and `line`. The source span uses 1-based inclusive character offsets into that compiled method's source; `line` is 1-based. For a captured exception, the span points to the executed send that led to the stop, while `pc` reports the context's current program counter. Source fields are nil when a source location cannot be resolved.
 
-`Debug.frame` takes a live `stopId` and a 1-based frame `index` from `Debug.stack` (at most 512). Its copied response has `stopId`, `index`, `receiver`, `arguments`, `temporaries`, and `variablesTruncated`. Each argument has `index`, `name`, and `value`; each temporary has `name`, `scope`, `available`, and `value`. The scope is `local` for this frame, `enclosing` for an outer lexical binding visible in a block, or `visible` when the block's scope cannot be distinguished. If names cannot be resolved, temporaries fall back to numbered `slot` entries; `available: false` means a named or numbered value could not be read. At most 128 temporaries are returned. Small values travel by copy, while objects and values larger than 4 KiB become session-scoped leased `PRCReference`s; large sequenceable values can use the existing `Collection.page` service. The caller can release those references explicitly, and disconnect clears them. Releasing the debug stop makes `Debug.frame` invalid, but it does not automatically revoke references already returned for inspected values; their normal lease and release rules apply. The `Context` itself is never exported.
+`Debug.frame` takes a live `stopId` and a 1-based frame `index` from `Debug.stack` (at most 512). Its copied response has `stopId`, `index`, `receiver`, `arguments`, `temporaries`, and `variablesTruncated`. Each argument has `index`, `name`, and `value`; each temporary has `name`, `scope`, `available`, and `value`. The scope is `local` for this frame, `enclosing` for an outer lexical binding visible in a block, or `visible` when the block's scope cannot be distinguished. If names cannot be resolved, temporaries fall back to numbered `slot` entries; `available: false` means a named or numbered value could not be read. At most 128 temporaries are returned. Small values travel by copy, while objects and values larger than 4 KiB become session-scoped `PRCReference`s; large sequenceable values can use the existing `Collection.page` service. The caller can release those references explicitly, and disconnect clears them. Releasing the debug stop makes `Debug.frame` invalid, but it does not automatically revoke references already returned for inspected values; their normal GC and release rules apply. The `Context` itself is never exported.
 
 `Debug.release` lets SUnit finish handling the exception, so it records a failure or error and then sends `Debug.completed` with `runId`, `class`, `selector`, `passed`, `failures`, and `errors`. A passing test sends only `Debug.completed`. Stops are released automatically after 60 seconds or on disconnect. A paused test holds SUnit's suite execution until released; another test run in the image may wait for it. `Debug.release` does not continue normal execution past the exception. Use `Tests.run` for ordinary test runs.
 
 ## Lifetime
 
-- Each exported ID has a 60-second lease. Using it or exporting the same object again renews its deadline. Lookup rejects an expired ID even before the periodic sweep removes it.
-- The receiving image weakly tracks every incoming `PRCReference`, including a bare reference that was never wrapped in a proxy. Every 15 seconds it deduplicates live IDs and renews them in batches of at most 1000. The owner sweeps expired IDs on the same interval.
-- After GC clears the last weakly tracked reference, the client stops renewing. The owner drops its strong reference after the lease expires; collection is not immediate. Explicit release and disconnect clean up earlier. A missing renewal marks the ID stale locally and cannot revive it on the owner.
-- An expired reference returned in an RPC response fails that call without closing the connection.
+- The owner retains each exported object strongly while the peer holds a reachable proxy or bare reference. Canonical proxies and received descriptors are observed weakly.
+- After the peer GC clears its last reference, background maintenance sends `Object.drop` batches of at most **1,000** `(ID, publication generation)` pairs. No network work runs inside GC. The default polling interval is at most 500 ms; actual memory reclamation also depends on each image's GC.
+- Each publication advances a generation. A drop for an older generation cannot revoke a more recently published reference. Unacknowledged stale drops can be retried until a newer publication is observed or its failed encoding is rolled back.
+- Requests and notifications resolve owner references on the reader before later drops can overtake them. The decoded parameters retain objects for their running handler. Late responses are decoded even after timeout so their unused exports can be released.
+- Automatic exports from a message that fails encoding are rolled back. A socket write failure closes the session and drops its holds.
+- Default retention has **no per-object expiry**, so a long image pause does not invalidate a reachable proxy. Legacy `leaseMilliseconds:` opt-in remains available, including its expiry behavior and batched renewal.
+- Closing either connection or stopping the server clears that session's exports. Restarting creates a new session; old proxies cannot be reused. Removing an export only removes the communication layer's hold; objects still used by the target application remain alive.
+- `remote release: proxyOrReference timeoutMilliseconds: 3000` is explicit revocation of every alias, rather than routine disposal of one tool view. A view normally drops its own references and lets automatic cleanup apply. A paging view retains the same canonical proxy as other users.
 
-The defaults are intended for ordinary local use. `leaseMilliseconds:` and `maintenanceIntervalMilliseconds:` allow short, controlled test configurations. They must be configured consistently on both peers if changed. No proxy finalizer is required for correctness.
+`remote flushCollectedReferences` performs the background release step immediately and waits for acknowledgements. It is useful for diagnostics and tests; application code normally does not need it.
 
-## Protocol v3
+### Callback cycles and resources
 
-- TCP bound to IPv4 loopback only. Remote access needs authentication and a secure transport in a later milestone.
-- Persistent full-duplex connection. Both peers exchange `{"kind":"hello","version":3,"endpoint":"<UUID>"}` before reading requests; the handshake has a five-second per-read timeout. The two endpoint IDs form a unique session identity.
-- Each frame has a four-byte **little-endian** unsigned payload length followed by MessagePack. Maximum frame size is 1 MiB, checked before allocation.
-- Request: `{"t":0,"id":2,"m":"ping","p":null}`; response: `{"t":1,"id":2,"ok":true,"r":"pong"}` or `{"t":1,"id":2,"ok":false,"e":{"code":"HandlerError","message":"..."}}`; notification: `{"t":2,"m":"event","p":...}`.
-- Values: nil, booleans, signed 64-bit and unsigned 64-bit integers, Float64, UTF-8 strings, ByteArrays, arrays, maps with string keys, and explicit `PRCReference` or `PRCRemoteObject` instances. Nesting is limited to 64. Symbols become strings. Ordinary application handlers must still call `export:` for arbitrary object results.
-- Multiple requests may be outstanding. Timeouts remove pending IDs; late responses are discarded. Disconnect fails all pending calls. Notifications have no response. Handlers run in separate Pharo processes. An unsupported or oversized handler result yields a `ResultEncoding` error response without dropping the session.
+This is automatic reference reclamation, **not a tracing distributed collector**. A target object retaining a callback that captures its target proxy can form an unreachable cycle across both images. Such cycles require explicit cancellation of the retained callback or a future distributed cycle collector. No lifetime guarantee is claimed for arbitrary cross-image cycles.
 
-The MessagePack and frame classes remain value-only. Reference translation takes place at the session boundary. The handshake version remains 3; `Collection.page`, `Packages.open`, `Classes.open`, `Classes.resolve`, `Classes.details`, `Classes.comment`, `Classes.subclasses`, `Methods.protocols`, `Methods.open`, `Methods.source`, `Methods.read`, `Methods.compile`, `Methods.create`, `Methods.remove`, `Methods.subscribe`, `Methods.unsubscribe`, `Tests.run`, `Debug.startTest`, `Debug.stack`, `Debug.frame`, and `Debug.release` are additional RPC methods. `Tests.progress`, `Debug.stopped`, and `Debug.completed` are notifications. Both images need this release to use live test failure capture and frame inspection. The 1 MiB frame limit remains in place for control messages.
+Subscriptions and debugging resources have an explicit owner and disposal policy. Unsubscribe retained callbacks when their owner closes. The existing method subscription service removes registrations on unsubscribe/disconnect; captured debug stops settle on release, timeout, or disconnect. Releasing ordinary references alone does not decide whether a suspended process should resume or terminate.
 
 ## Verification
 
@@ -348,13 +376,13 @@ Run the SUnit suite on a clean image:
 ./scripts/run-tests.sh /absolute/path/to/pharo /absolute/path/to/Pharo.image
 ```
 
-The 46-test suite covers wire round trips, concurrent requests, callbacks, session ownership, remote sends and leases, bounded pages, scalar iteration, large values, element lifetime, package and class catalog snapshots and expiry, class metadata, comments, and subclass navigation, protocol discovery and filtering, source reads, guarded compilation, creation, removal, change notifications, remote test and debug service validation, and cleanup. To exercise two **independent** headless images:
+The 73-test SUnit suite covers wire round trips, concurrent requests, callbacks, session ownership, remote sends and leases, bounded pages, scalar iteration, large values, element lifetime, package and class catalog snapshots and expiry, class metadata, comments, and subclass navigation, protocol discovery and filtering, source reads, guarded compilation, creation, removal, change notifications, remote test and debug service validation, and cleanup. To exercise two **independent** headless images:
 
 ```bash
 ./scripts/two-image-smoke.sh /absolute/path/to/pharo /absolute/path/to/Pharo.image
 ```
 
-The script copies the image into a temporary directory, loads the package in each copy, runs a server and client on separate VMs, verifies renewal, lazy access to 5,000 objects, package and class catalogs, subclass navigation, class details and comments, protocol discovery and filtering, source reads, edit and create cycles, guarded method removal, test results and per-test progress including failure and error classification, and notifications for local and remote changes, then removes the copies afterward. It also verifies a live debug stop, paginated stack and source location, block and method frame values, a paged 300 KB temporary, reference cleanup, session ownership and invalidation, explicit release, completion, and automatic release on disconnect or timeout. The full M6 workflow browses package, class, protocol, and method; reads the source and revision; creates a dependent test; edits the method with a revision check; observes the test change from pass to failure; restores the original source; observes a pass; and removes the temporary test.
+The script stages the image with its `.sources` file and runs independent server/client VMs. It checks abrupt client VM exit, ordinary object sends, canonical identity, typed values, reentrant block callbacks, source navigation, and automatic reference cleanup. It then exercises the existing RPC workflow: renewal, lazy access to 5,000 objects, package and class catalogs, subclass navigation, class details and comments, protocol discovery and filtering, source reads, edit and create cycles, guarded method removal, test results and per-test progress including failure and error classification, and notifications for local and remote changes, then removes the copies afterward. It also verifies a live debug stop, paginated stack and source location, block and method frame values, a paged 300 KB temporary, reference cleanup, session ownership and invalidation, explicit release, completion, and automatic release on disconnect or timeout. The full M6 workflow browses package, class, protocol, and method; reads the source and revision; creates a dependent test; edits the method with a revision check; observes the test change from pass to failure; restores the original source; observes a pass; and removes the temporary test.
 
 ## Milestones 6 and 6.1
 
@@ -363,7 +391,7 @@ The script copies the image into a temporary directory, loads the package in eac
 **M6.1 — Remote debugging: in progress between M6 and M7 (reliability and performance).** The implementation proceeds in reviewable slices:
 
 1. Capture an opted-in test failure or unhandled exception *before its context unwinds*, and provide an explicit pause or breakpoint path for normal execution. Create a session-owned debug handle and define when the process is suspended. The first slice now captures a selected test failure or error with a bounded, session-owned stop and release. General unhandled exceptions and explicit pause/breakpoint entry remain to do. Ordinary `Tests.run` reports failures after SUnit has handled them, so its result alone cannot provide a live stack.
-2. Expose bounded stack summaries, frame source locations, and inspection of receiver, arguments, and temporaries. `Debug.stack` supplies paginated summaries and source spans; `Debug.frame` now inspects receiver, arguments, local temporaries, and visible outer bindings for live test stops. Large or non-value objects use the existing leased-reference and paging model. This part of the milestone is implemented for captured test exceptions.
+2. Expose bounded stack summaries, frame source locations, and inspection of receiver, arguments, and temporaries. `Debug.stack` supplies paginated summaries and source spans; `Debug.frame` now inspects receiver, arguments, local temporaries, and visible outer bindings for live test stops. Large or non-value objects use the existing reference and paging model. This part of the milestone is implemented for captured test exceptions.
 3. Add explicit control of the suspended process: **step into**, **step over**, **step through** (Pharo's distinct debugger action), **step out**, resume/continue, restart a frame where supported, and terminate. Each step must report the next stop with an updated stack and source position. Commands must reject stale frames and enforce one controlling session; disconnect and expiry must release handles and settle paused processes safely.
 4. Verify failure → inspect → control and pause → step into/over/through/out → resume across two independent images, including nested calls and cleanup. Connect these operations to Pulsar's debugger in the later Pulsar integration milestone.
 
@@ -371,10 +399,9 @@ M6.1 is complete when a failing test can be paused and inspected, a normally pau
 
 ## Current limits
 
-- The listener only accepts local connections and there is no authentication yet.
-- A request starts a separate Pharo process. Add bounded execution/backpressure before exposing untrusted callers or very high concurrent request volume.
-- MessagePack support is deliberately limited to the documented value types, and the wire version is fixed at 3.
-- A lost renewal can let a still-reachable proxy expire. The client reports that ID as stale; it does not silently re-export the old object.
-- `PRCRemoteObject` is an explicit send facade, not a transparent Smalltalk proxy. `doesNotUnderstand:` forwarding and local `==` identity are not implemented.
-- Generic paging has no projection or stable snapshot; the class catalog provides one specific stable name snapshot.
-- Invocation can call any selector on an explicitly exported object. Keep the listener on loopback; network access needs authentication and a deliberate permission model.
+- Full distributed cycle collection is not implemented; retained reverse references require an explicit lifetime.
+- Blocks execute in their owning image, with ordinary results; mobile code, distributed non-local returns, and distributed stack unwinding are not implemented.
+- Per-request execution remains a separate Pharo process. Bounded scheduling under sustained high concurrency is a later performance task.
+- Generic paging is a live view without projection or a stable snapshot. Optional catalog services provide specific snapshots.
+- Live test failure capture and frame inspection remain available. Actual `DebugSession` stepping, including `stepThrough`, and Pulsar tool migration are subsequent work.
+- Both peers must use wire version 4. Raw RPC maps still require string keys (Symbol keys normalize to strings); ordinary application dictionaries travel by reference.

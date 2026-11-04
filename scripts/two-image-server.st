@@ -1,4 +1,4 @@
-| server directory remoteObject largeObjects debugService |
+| server directory remoteObject largeObjects debugService crashedSession |
 directory := FileLocator workingDirectory.
 remoteObject := OrderedCollection with: 'remote'.
 largeObjects := (1 to: 5000) collect: [ :ignored | Object new ].
@@ -28,6 +28,13 @@ server dispatcher
 		true ];
 	register: 'exportedCount' withSessionDo: [ :ignored :session |
 		session exportedCount ];
+	register: 'recordCrashSession' withSessionDo: [ :ignored :session |
+		crashedSession := session. true ];
+	register: 'crashExportedCount' do: [ :ignored | crashedSession exportedCount ];
+	register: 'collectReferences' withSessionDo: [ :ignored :session |
+		Smalltalk garbageCollect.
+		session flushCollectedReferences.
+		session exportedCount ];
 	register: 'debugActiveCount' do: [ :ignored | debugService activeCount ];
 	register: 'shortDebugPause' do: [ :ignored |
 		debugService pauseMilliseconds: 100.
@@ -39,8 +46,8 @@ server dispatcher
 		PRCEditFixture compile: 'value ^ 1' classified: #examples.
 		true ];
 	register: 'isOriginal' do: [ :value | value == remoteObject ];
-	register: 'nested' do: [ :value |
-		server sessions first call: 'double' with: value timeoutMilliseconds: 3000 ];
+	register: 'nested' withSessionDo: [ :value :session |
+		session call: 'double' with: value timeoutMilliseconds: 3000 ];
 	register: 'fail' do: [ :ignored | Error signal: 'intentional failure' ].
 server startOnPort: 0.
 (directory / 'ready.txt') writeStreamDo: [ :stream | stream nextPutAll: server port asString ].
