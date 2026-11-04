@@ -174,6 +174,81 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 	((testEvents detect: [ :each | (each at: 'selector') = 'testError' ]) at: 'status') = 'error'
 		ifFalse: [ Error signal: 'Error progress invalid' ].
 	testEvents removeAll.
+	[ | packageNames classNamesForPackage fixture testClass fixtureProtocols fixtureMethods
+	    methodParams initialRead compileResult createRequest created testRequest runResult
+	    restoredRead removeRequest progress expectedStatus packageSeen |
+		packageNames := client collectionFor:
+			(client call: 'Packages.open' with: nil timeoutMilliseconds: 3000).
+		packageSeen := false.
+		packageNames do: [ :name |
+			name = 'PulsarRemoteRPC-Tests' ifTrue: [ packageSeen := true ] ].
+		packageSeen ifFalse: [ Error signal: 'Workflow package browse failed' ].
+		packageNames release.
+		classNamesForPackage := client collectionFor: (client call: 'Classes.open' with:
+			(Dictionary newFrom: { 'package' -> 'PulsarRemoteRPC-Tests' }) timeoutMilliseconds: 3000).
+		(((classNamesForPackage pageFrom: 1 count: 128) at: 'items') includes: 'PRCEditFixture')
+			ifFalse: [ Error signal: 'Workflow class browse failed' ].
+		classNamesForPackage release.
+		fixture := client call: 'Classes.resolve' with: 'PRCEditFixture' timeoutMilliseconds: 3000.
+		fixtureProtocols := client collectionFor: (client call: 'Methods.protocols' with:
+			(Dictionary newFrom: { 'class' -> fixture. 'side' -> 'instance' }) timeoutMilliseconds: 3000).
+		(((fixtureProtocols pageFrom: 1 count: 128) at: 'items') includes: 'examples')
+			ifFalse: [ Error signal: 'Workflow protocol browse failed' ].
+		fixtureProtocols release.
+		fixtureMethods := client collectionFor: (client call: 'Methods.open' with:
+			(Dictionary newFrom: { 'class' -> fixture. 'side' -> 'instance'.
+				'protocol' -> 'examples' }) timeoutMilliseconds: 3000).
+		(((fixtureMethods pageFrom: 1 count: 128) at: 'items') includes: 'value')
+			ifFalse: [ Error signal: 'Workflow method browse failed' ].
+		fixtureMethods release.
+		methodParams := Dictionary newFrom: {
+			'class' -> fixture. 'side' -> 'instance'. 'selector' -> 'value' }.
+		initialRead := client call: 'Methods.read' with: methodParams timeoutMilliseconds: 3000.
+		testClass := client call: 'Classes.resolve' with: 'PRCTestRunFixture' timeoutMilliseconds: 3000.
+		createRequest := Dictionary newFrom: {
+			'class' -> testClass. 'side' -> 'instance'. 'protocol' -> 'tests'.
+			'source' -> 'testRemoteValue self assert: PRCEditFixture new value equals: 1' }.
+		created := client call: 'Methods.create' with: createRequest timeoutMilliseconds: 3000.
+		(created at: 'ok') ifFalse: [ Error signal: 'Workflow test creation failed' ].
+		testRequest := Dictionary newFrom: {
+			'class' -> 'PRCTestRunFixture'. 'selector' -> 'testRemoteValue' }.
+		{ { 'before-edit'. 'passed'. 1 }. { 'after-edit'. 'failed'. 0 }.
+		  { 'restored'. 'passed'. 1 } } withIndexDo: [ :scenario :index |
+			index = 2 ifTrue: [
+				methodParams at: 'expectedRevision' put: (initialRead at: 'revision').
+				methodParams at: 'source' put: 'value ^ 7'.
+				compileResult := client call: 'Methods.compile' with: methodParams timeoutMilliseconds: 3000.
+				(compileResult at: 'ok') ifFalse: [ Error signal: 'Workflow edit failed' ] ].
+			index = 3 ifTrue: [
+				restoredRead := client call: 'Methods.read' with: methodParams timeoutMilliseconds: 3000.
+				methodParams at: 'expectedRevision' put: (restoredRead at: 'revision').
+				methodParams at: 'source' put: (initialRead at: 'source').
+				compileResult := client call: 'Methods.compile' with: methodParams timeoutMilliseconds: 3000.
+				(compileResult at: 'ok') ifFalse: [ Error signal: 'Workflow restore failed' ] ].
+			testRequest at: 'runId' put: (scenario first).
+			runResult := client call: 'Tests.run' with: testRequest timeoutMilliseconds: 3000.
+			expectedStatus := scenario second.
+			((runResult at: 'run') = 1 and: [
+				(runResult at: 'passed') = scenario third and: [
+				(runResult at: 'failures') = (index = 2
+					ifTrue: [ #('testRemoteValue') ] ifFalse: [ #() ]) ] ])
+				ifFalse: [ Error signal: 'Workflow test result failed' ].
+			(testSignal waitTimeoutMilliseconds: 3000)
+				ifTrue: [ Error signal: 'Workflow test progress missing' ].
+			progress := testEvents removeFirst.
+			((progress at: 'runId') = (scenario first) and: [
+				(progress at: 'status') = expectedStatus ])
+				ifFalse: [ Error signal: 'Workflow test progress invalid' ] ].
+		removeRequest := Dictionary newFrom: {
+			'class' -> testClass. 'side' -> 'instance'. 'selector' -> 'testRemoteValue'.
+			'expectedRevision' -> (created at: 'revision') }.
+		((client call: 'Methods.remove' with: removeRequest timeoutMilliseconds: 3000) at: 'ok')
+			ifFalse: [ Error signal: 'Workflow test cleanup failed' ].
+		(client release: fixture timeoutMilliseconds: 3000)
+			ifFalse: [ Error signal: 'Workflow class release failed' ].
+		(client release: testClass timeoutMilliseconds: 3000)
+			ifFalse: [ Error signal: 'Workflow test class release failed' ]
+	] value.
 	(client call: 'Methods.subscribe' with: nil timeoutMilliseconds: 3000)
 		ifFalse: [ Error signal: 'Method subscription failed' ].
 	client call: 'touchLocalMethod' with: nil timeoutMilliseconds: 3000.

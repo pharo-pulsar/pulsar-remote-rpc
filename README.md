@@ -316,7 +316,20 @@ The 45-test suite covers wire round trips, concurrent requests, callbacks, sessi
 ./scripts/two-image-smoke.sh /absolute/path/to/pharo /absolute/path/to/Pharo.image
 ```
 
-The script copies the image into a temporary directory, loads the package in each copy, runs a server and client on separate VMs, verifies renewal, lazy access to 5,000 objects, package and class catalogs, subclass navigation, class details and comments, protocol discovery and filtering, source reads, edit and create cycles, guarded method removal, test results and per-test progress including failure and error classification, and notifications for local and remote changes, then removes the copies afterward.
+The script copies the image into a temporary directory, loads the package in each copy, runs a server and client on separate VMs, verifies renewal, lazy access to 5,000 objects, package and class catalogs, subclass navigation, class details and comments, protocol discovery and filtering, source reads, edit and create cycles, guarded method removal, test results and per-test progress including failure and error classification, and notifications for local and remote changes, then removes the copies afterward. It also executes the full M6 workflow: browse package, class, protocol, and method; read the source and revision; create a dependent test; edit the method with a revision check; observe the test change from pass to failure; restore the original source; observe a pass; and remove the temporary test.
+
+## Milestones 6 and 6.1
+
+**M6 — Headless image services: complete for the agreed development workflow.** The controlling image can browse packages, classes, protocols, and methods; read and change method source with revision checks; receive method changes; and run SUnit tests with results and progress. The independent two-image workflow above verifies those operations together. Class comments are currently read-only; class structure edits and general evaluation remain outside this milestone.
+
+**M6.1 — Remote debugging: planned between M6 and M7 (reliability and performance).** The implementation will proceed in reviewable slices:
+
+1. Capture an opted-in test failure or unhandled exception *before its context unwinds*, create a session-owned debug handle, and define when the process is suspended. Today's `Tests.run` reports failures after SUnit has handled them, so its result alone cannot provide a live stack.
+2. Expose bounded stack summaries, frame source locations, and inspection of receiver, arguments, and temporaries. Large or non-value objects use the existing leased-reference and paging model.
+3. Add explicit control of the suspended process: step, resume, restart where supported, and terminate. Commands must reject stale frames and enforce one controlling session; disconnect and expiry must release handles and settle paused processes safely.
+4. Verify the full failure → inspect → control cycle across two independent images, then connect these operations to Pulsar's debugger in the later Pulsar integration milestone.
+
+M6.1 is complete when a failing test can be paused, its stack and selected values inspected, and its process resumed or terminated without leaving a paused process or retained references after disconnect. The exact wire operations and SUnit capture hook will be fixed during its first slice.
 
 ## Current limits
 
