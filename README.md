@@ -324,12 +324,12 @@ The script copies the image into a temporary directory, loads the package in eac
 
 **M6.1 — Remote debugging: planned between M6 and M7 (reliability and performance).** The implementation will proceed in reviewable slices:
 
-1. Capture an opted-in test failure or unhandled exception *before its context unwinds*, create a session-owned debug handle, and define when the process is suspended. Today's `Tests.run` reports failures after SUnit has handled them, so its result alone cannot provide a live stack.
+1. Capture an opted-in test failure or unhandled exception *before its context unwinds*, and provide an explicit pause or breakpoint path for normal execution. Create a session-owned debug handle and define when the process is suspended. Today's `Tests.run` reports failures after SUnit has handled them, so its result alone cannot provide a live stack.
 2. Expose bounded stack summaries, frame source locations, and inspection of receiver, arguments, and temporaries. Large or non-value objects use the existing leased-reference and paging model.
-3. Add explicit control of the suspended process: step, resume, restart where supported, and terminate. Commands must reject stale frames and enforce one controlling session; disconnect and expiry must release handles and settle paused processes safely.
-4. Verify the full failure → inspect → control cycle across two independent images, then connect these operations to Pulsar's debugger in the later Pulsar integration milestone.
+3. Add explicit control of the suspended process: **step into**, **step over**, **step through** (Pharo's distinct debugger action), **step out**, resume/continue, restart a frame where supported, and terminate. Each step must report the next stop with an updated stack and source position. Commands must reject stale frames and enforce one controlling session; disconnect and expiry must release handles and settle paused processes safely.
+4. Verify failure → inspect → control and pause → step into/over/through/out → resume across two independent images, including nested calls and cleanup. Connect these operations to Pulsar's debugger in the later Pulsar integration milestone.
 
-M6.1 is complete when a failing test can be paused, its stack and selected values inspected, and its process resumed or terminated without leaving a paused process or retained references after disconnect. The exact wire operations and SUnit capture hook will be fixed during its first slice.
+M6.1 is complete when a failing test can be paused and inspected, a normally paused process can step into, over, through, and out with correct source positions, and either process can be resumed or terminated without leaving a paused process or retained references after disconnect. The exact wire operations, Pharo stepping semantics, and SUnit capture hook will be fixed during its first slice.
 
 ## Current limits
 
