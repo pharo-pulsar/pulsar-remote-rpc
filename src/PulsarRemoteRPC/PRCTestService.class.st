@@ -1,4 +1,12 @@
-"Opt-in SUnit execution with copied, structured results."
+"Optional target-side SUnit runner. Tests execute in the target image and return copied, structured summaries. A session-aware run can notify the client of progress as cases finish.
+
+Target image:
+    PRCTestService installOn: server dispatcher.
+
+Client image:
+    remote dispatcher register: 'Tests.progress' do: [ :event | Transcript show: event printString ].
+
+Use Tests.run with validated class and selector parameters; consult the README for the request shape and result fields."
 Class {
 	#name : #PRCTestService,
 	#superclass : #Object,

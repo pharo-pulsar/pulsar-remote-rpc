@@ -1,4 +1,13 @@
-"Opt-in per-session method change notifications from the image's system announcer."
+"Optional per-session method change notifications. Subscribe from the client after installation on the server dispatcher. The target observes system method announcements and sends asynchronous Methods.changed notifications to subscribed sessions. Unsubscribe or disconnect removes that session's subscription.
+
+Target image:
+    PRCMethodChangeService installOn: server dispatcher.
+
+Client image:
+    remote dispatcher register: 'Methods.changed' do: [ :event | Transcript show: event printString ].
+    remote call: 'Methods.subscribe' with: nil timeoutMilliseconds: 3000.
+
+The handler does not wait for a round trip inside the system announcer."
 Class {
 	#name : #PRCMethodChangeService,
 	#superclass : #Object,

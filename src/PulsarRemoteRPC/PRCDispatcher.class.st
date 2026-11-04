@@ -1,4 +1,11 @@
-"An explicit method registry; never evaluate incoming code or selectors."
+"Registry of RPC operation names and their target-side handlers. A handler runs in a separate process with decoded parameters; a session-aware handler also receives its PRCConnection. Object invocation is registered automatically by PRCConnection. Register optional operations on the server dispatcher:
+
+    server dispatcher register: 'ping' do: [ :ignored | 'pong' ].
+
+From the other image:
+    remote call: 'ping' with: nil timeoutMilliseconds: 3000.
+
+Registration is synchronized; dispatch copies the handler under the lock and runs it outside the lock, so nested calls and registration do not hold the registry lock."
 Class {
 	#name : #PRCDispatcher,
 	#superclass : #Object,

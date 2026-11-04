@@ -1,4 +1,4 @@
-"A SUnit result that reports each finished test without changing suite execution."
+"SUnit TestResult subclass used by PRCTestService to report each completed case. runCase: preserves normal SUnit execution and calls the installed progress block after the case finishes, so clients can receive incremental Tests.progress notifications."
 Class {
 	#name : #PRCProgressTestResult,
 	#superclass : #TestResult,

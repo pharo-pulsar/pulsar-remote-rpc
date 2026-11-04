@@ -1,3 +1,4 @@
+"Owner-side identity, publication generation, rollback, explicit export, stale drop, and optional lease tests. No socket is needed to check registry retention rules."
 Class {
 	#name : #PRCObjectRegistryTest,
 	#superclass : #TestCase,

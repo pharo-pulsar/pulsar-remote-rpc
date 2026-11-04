@@ -1,3 +1,4 @@
+"Receiver-side weak alias, generation, explicit revocation, and acknowledged-drop tests. The weak dictionary must not itself keep descriptors alive."
 Class {
 	#name : #PRCReferenceTrackerTest,
 	#superclass : #TestCase,

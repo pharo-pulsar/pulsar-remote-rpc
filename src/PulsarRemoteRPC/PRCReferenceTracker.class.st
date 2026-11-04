@@ -1,4 +1,6 @@
-"Weakly observes received references and batches generation-checked releases; no network operations run in GC."
+"Track remote-owned reference descriptors without keeping them alive. Weak keys allow the local GC to discard descriptors when no proxy or bare descriptor still uses an ID. Live aliases share an ID and the latest observed publication generation. Collected IDs are sent to the owner in Object.drop batches; only acknowledged generations are removed locally, so failed calls can be retried and a stale drop cannot revoke a republished object.
+
+Explicit revocation marks an ID unusable even if other aliases survive. Normal application cleanup drops its last local proxy and lets background maintenance flush. Neither GC nor this tracker runs network traffic from a finalizer. Session close clears the tracker. Cycles that span images need explicit cancellation or a separate distributed cycle strategy."
 Class {
 	#name : #PRCReferenceTracker,
 	#superclass : #Object,
@@ -18,6 +20,7 @@ lock := Mutex new
 
 { #category : #'private' }
 PRCReferenceTracker >> track: aReference [
+	"Retain only the ID and greatest publication generation strongly. Weak descriptor keys preserve liveness across multiple aliases without rooting a proxy."
 lock critical: [
     (revokedIds includes: aReference identifier) ifFalse: [
         references at: aReference put: aReference identifier.
@@ -40,6 +43,7 @@ PRCReferenceTracker >> liveIds [
 
 { #category : #'private' }
 PRCReferenceTracker >> collectedReferences [
+	"An ID is collectible only when no weak descriptor key remains and it has not been explicitly revoked. Return the latest generation so the owner can reject an outdated drop."
 ^ lock critical: [
     | present collected |
     present := Set new.
@@ -53,6 +57,7 @@ PRCReferenceTracker >> collectedReferences [
 
 { #category : #'private' }
 PRCReferenceTracker >> acknowledgeDrops: entries [
+	"Only clear a locally recorded generation if it still matches the acknowledged drop. A newer publication may have arrived while the batch was in flight."
 lock critical: [
     entries do: [ :entry |
         (generationsById at: entry first ifAbsent: [ nil ]) = entry second

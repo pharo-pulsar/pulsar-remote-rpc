@@ -1,4 +1,16 @@
-"A local bounded paging view over the canonical remote object; it is not a second proxy identity."
+"Local paging view over the canonical proxy for a target SequenceableCollection. It retains that proxy; it is not a second identity. Use this for bounded iteration when a large result should not be transferred or exported element by element.
+
+Target image:
+    PRCServer new startOnPort: 9000.
+
+Client image:
+    remote := PRCConnection connectTo: '127.0.0.1' port: 9000 dispatcher: PRCDispatcher new.
+    remoteArray := (remote environment at: #Array) new: 1000.
+    pageView := remote collectionFor: (remote referenceFor: remoteArray).
+    pageView pageFrom: 1 count: 128.
+    pageView at: 250.
+
+Indexing is one-based, pages contain at most 128 items, and a page reflects the current collection rather than a frozen snapshot. Explicit release invalidates all aliases of the underlying proxy; normally let the view and proxy be collected instead."
 Class {
 	#name : #PRCRemoteCollection,
 	#superclass : #Object,
@@ -79,6 +91,7 @@ response at: 'items' put: ((response at: 'items') collect: [ :item | connection 
 
 { #category : #'private' }
 PRCRemoteCollection >> do: aBlock [
+	"Fix the initial size for this traversal and advance by the server-returned next index. A concurrent target mutation can still change membership or invalidate an index."
 | next last page |
 next := 1.
 last := self size.

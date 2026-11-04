@@ -1,4 +1,4 @@
-"An in-memory socket double that deliberately returns short reads."
+"In-memory socket double that can deliberately return short reads. PRCFrameTest uses it to check that the frame reader requests the remaining bytes until it has a whole payload."
 Class {
 	#name : #PRCTestSocket,
 	#superclass : #Object,

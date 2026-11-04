@@ -1,3 +1,4 @@
+"Wire-value codec round trips, rejection of unsupported values, and extension type fidelity for Symbols and Characters. These tests exercise bytes, not remote object identity."
 Class {
 	#name : #PRCCodecTest,
 	#superclass : #TestCase,

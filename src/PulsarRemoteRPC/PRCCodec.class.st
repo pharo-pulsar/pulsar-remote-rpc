@@ -1,4 +1,4 @@
-"A bounded MessagePack subset for RPC values. No arbitrary object serialization."
+"Encode the bounded wire-value subset of MessagePack, including explicit Symbol and Character extension types. This class knows scalars, arrays, maps and bytes, but no application object identity: PRCReferenceCodec converts references to tagged wire maps before this codec writes them. Unsupported or overlarge values fail encoding rather than silently serializing an object graph."
 Class {
 	#name : #PRCCodec,
 	#superclass : #Object,

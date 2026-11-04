@@ -1,3 +1,4 @@
+"Loopback integration tests for session handshake, bidirectional requests, error and timeout handling, optional browsing/editing/test/debug services, and connection cleanup. Each test owns and closes its server and client."
 Class {
 	#name : #PRCConnectionTest,
 	#superclass : #TestCase,

@@ -1,4 +1,4 @@
-"Four-byte unsigned little-endian length followed by one MessagePack payload."
+"Length-prefixed MessagePack transport: a four-byte unsigned little-endian payload length, then exactly one encoded message. A frame bounds the payload size and reads exactly the announced byte count; it does not interpret object references. PRCConnection uses it for both request and response traffic."
 Class {
 	#name : #PRCFrame,
 	#superclass : #Object,

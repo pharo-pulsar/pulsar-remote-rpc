@@ -1,4 +1,16 @@
-"A canonical proxy. Ordinary messages address the target; prc-prefixed selectors are local implementation details."
+"Canonical local representative of one object owned by the other image. Ordinary Smalltalk messages are forwarded through Object.invoke. Inherited selectors that would otherwise execute locally are explicitly forwarded; VM identity, nil-control and error-handling selectors stay local. The class inherits ProtoObject to minimize accidental local Object behavior.
+
+Target image:
+    PRCServer new startOnPort: 9000.
+
+Client image:
+    remote := PRCConnection connectTo: '127.0.0.1' port: 9000 dispatcher: PRCDispatcher new.
+    globals := remote environment.
+    array := (globals at: #OrderedCollection) new.
+    array add: 42.
+    array class == (globals at: #OrderedCollection).
+
+Use remote referenceFor: array for its descriptor, remote release: array timeoutMilliseconds: 3000 for explicit revocation, and remote invoke: array selector: #size arguments: #() timeoutMilliseconds: 3000 for selector collisions. Do not use explicit release when closing a view that shares this proxy with other callers. The connection weakly caches canonical proxies and keeps no proxy alive just for identity."
 Class {
 	#name : #PRCRemoteObject,
 	#superclass : #ProtoObject,
@@ -50,6 +62,7 @@ PRCRemoteObject >> prcConnection [
 
 { #category : #'private' }
 PRCRemoteObject >> doesNotUnderstand: aMessage [
+	"Forward ordinary selectors. Explicit inherited forwarding methods handle selectors that would otherwise be implemented by ProtoObject."
 ^ connection invoke: self selector: aMessage selector
     arguments: aMessage arguments timeoutMilliseconds: 3000
 ]

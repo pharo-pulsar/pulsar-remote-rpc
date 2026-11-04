@@ -1,3 +1,4 @@
+"Transport framing tests with short socket reads, length limits, and four-byte little-endian headers. Reference conversion belongs to PRCReferenceCodec, so these tests only cover the framing layer."
 Class {
 	#name : #PRCFrameTest,
 	#superclass : #TestCase,

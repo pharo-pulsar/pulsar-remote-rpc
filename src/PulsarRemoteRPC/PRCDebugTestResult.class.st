@@ -1,4 +1,4 @@
-"Capture a SUnit failure while its signaling context is still live."
+"Specialized SUnit TestResult that intercepts a case exception while its signaler context is still live. PRCDebugService registers a callback to publish and pause that context, then normal SUnit handling continues when the stop is released or times out."
 Class {
 	#name : #PRCDebugTestResult,
 	#superclass : #TestResult,

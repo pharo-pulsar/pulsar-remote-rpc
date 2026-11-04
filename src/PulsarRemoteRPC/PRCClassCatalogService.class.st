@@ -1,4 +1,13 @@
-"An opt-in catalog of ordinary classes. Each open call exports a fixed name snapshot."
+"Optional target-side class and package catalog. Each open call snapshots and sorts names in one exported array; pages copy name strings, avoiding a remote class handle per entry. Ordinary object sends through remote environment can also access classes.
+
+Target image:
+    PRCClassCatalogService installOn: server dispatcher.
+
+Client image:
+    names := remote collectionFor: (remote call: 'Classes.open' with: nil timeoutMilliseconds: 3000).
+    names pageFrom: 1 count: 128.
+
+Classes.resolve returns a descriptor for an actual target class. Details, comment and direct subclasses are read on demand. A snapshot freezes names at opening but later lookups see current class state."
 Class {
 	#name : #PRCClassCatalogService,
 	#superclass : #Object,

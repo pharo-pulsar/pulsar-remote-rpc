@@ -1,4 +1,17 @@
-"One persistent, bidirectional RPC session. The reader never runs handlers."
+"One persistent, bidirectional session between two Pharo images. Both sides can issue calls and serve incoming requests. Reader-side reference decoding pins incoming receivers before handlers run in separate processes, which permits a block callback to call back into the image that invoked it.
+
+Target image:
+    server := PRCServer new startOnPort: 9000.
+
+Client image:
+    remote := PRCConnection connectTo: '127.0.0.1' port: 9000 dispatcher: PRCDispatcher new.
+    globals := remote environment.
+    collection := (globals at: #OrderedCollection) new.
+    collection add: 42.
+    collection size.
+    remote close.
+
+Ordinary sends use Object.invoke. Raw call:with:timeoutMilliseconds: remains for opt-in services. Both peers must speak wire version 4. References and proxies are valid only during this session; close clears exports and wakes pending calls. Default export retention has no clock timeout. Collected proxies trigger bounded background Object.drop batches. Cross-image cycles and externally owned resources still need explicit application cleanup."
 Class {
 	#name : #PRCConnection,
 	#superclass : #Object,
@@ -47,6 +60,7 @@ PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
 
 { #category : #initialization }
 PRCConnection >> start [
+	"Both peers write hello before reading it. Sorted endpoint IDs form the same session ID at both ends; version mismatch closes the socket before any application request."
 	| hello |
 	"Both peers write first, then read; neither peer waits for an application request."
 	hello := Dictionary newFrom: {
@@ -151,6 +165,7 @@ PRCConnection >> renewExportedIds: identifiers [
 
 { #category : #'private' }
 PRCConnection >> proxyFor: aReference [
+	"Track each descriptor even when a canonical proxy already exists: every new publication may advance the generation. A one-slot WeakArray holds the cached proxy weakly while the registry operation remains synchronized."
 | descriptor |
 descriptor := self referenceFor: aReference.
 self validateRemoteReference: descriptor.
@@ -201,6 +216,7 @@ referenceTracker revokeId: descriptor identifier.
 
 { #category : #'private' }
 PRCConnection >> maintenanceLoop [
+	"Sweep weak cache slots and optional expired leases every bounded wait; flush collected references independently of lease renewal so a paused image does not lose normal live handles."
 | lastRenewal now |
 lastRenewal := Time millisecondClockValue.
 [ self isRunning ] whileTrue: [
@@ -284,6 +300,7 @@ self send: (Dictionary newFrom: { 't' -> 2. 'm' -> methodName. 'p' -> parameters
 
 { #category : #'private' }
 PRCConnection >> send: message [
+	"Serialize whole frames under sendLock. Record publications while encoding; undo them if bytes cannot be produced. Once writing starts, a socket error closes the session because delivery is uncertain."
 sendLock critical: [
     | publications bytes |
     self isRunning ifFalse: [ self error: 'RPC connection closed' ].
@@ -305,6 +322,7 @@ PRCConnection >> readLoop [
 
 { #category : #'private' }
 PRCConnection >> processMessage: message [
+	"Decode parameters on the reader before forking a handler, pinning owner objects ahead of subsequent drop messages. Decode even timed-out responses so unused foreign exports can be collected; never execute a handler on the reader."
 | kind identifier method parameters call error result decodingError |
 (message isKindOf: Dictionary) ifFalse: [ self error: 'Invalid RPC envelope' ].
 kind := message at: 't' ifAbsent: [ self error: 'Missing RPC message type' ].
@@ -372,6 +390,7 @@ PRCConnection >> close [
 
 { #category : #lifecycle }
 PRCConnection >> closeWithReason: reason [
+	"Change state and clear every session-owned root exactly once; destroy the socket to unblock reads and fail all pending callers outside stateLock. Run close callbacks only for a previously open session."
 	| outstanding wasOpen |
 	outstanding := stateLock critical: [
 		| values |
@@ -409,6 +428,7 @@ PRCConnection >> environment [
 
 { #category : #'private' }
 PRCConnection >> invoke: anObject selector: selector arguments: arguments timeoutMilliseconds: milliseconds [
+	"Wrap each application argument individually. The argument array and request map are structural; a collection passed as one argument is transferred as one object reference."
 | descriptor parameters |
 descriptor := self referenceFor: anObject.
 self validateRemoteReference: descriptor.
@@ -429,6 +449,7 @@ PRCConnection >> sweepProxyCache [
 
 { #category : #'private' }
 PRCConnection >> flushCollectedReferences [
+	"Serialize maintenance flushes to avoid duplicate concurrent batches. Acknowledge only IDs and generations accepted by the owner; failed or stale drops remain available for a later retry."
 ^ releaseLock critical: [
     | entries |
     entries := referenceTracker collectedReferences.

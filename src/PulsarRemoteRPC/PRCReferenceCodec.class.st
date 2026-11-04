@@ -1,4 +1,6 @@
-"Translate explicit references at the session boundary; the MessagePack codec stays value-only."
+"Translate between PRCReference objects, tagged wire maps, and ordinary application values at one session boundary. Outgoing PRCValueTransfer markers apply the copy-versus-reference policy; a proxy sent to its owner becomes the original object. Incoming foreign references remain descriptors until the connection turns an object result into its canonical proxy.
+
+The connection calls encode:publications: while building a frame and rolls back the publication journal if encoding fails. Decode happens in the reader process before dispatch: an owner reference becomes a strongly held local receiver before a later Object.drop can overtake it. Track all received descriptors weakly, including the unused tail of a malformed message, so their owner can eventually release them."
 Class {
 	#name : #PRCReferenceCodec,
 	#superclass : #Object,
@@ -42,6 +44,7 @@ PRCReferenceCodec >> encode: aValue publications: publications [
 
 { #category : #'private' }
 PRCReferenceCodec >> encode: aValue depth: depth publications: publications [
+	"Keep structural maps and arrays recursive, but treat PRCValueTransfer as one application value. A local descriptor publishes a fresh generation into the frame journal; a foreign descriptor keeps its owner generation."
 depth >= 64 ifTrue: [ self error: 'RPC nesting limit exceeded' ].
 (PRCRemoteObject isProxy: aValue) ifTrue: [
     ^ self encode: aValue prcReference depth: depth publications: publications ].
@@ -64,6 +67,7 @@ depth >= 64 ifTrue: [ self error: 'RPC nesting limit exceeded' ].
 
 { #category : #'private' }
 PRCReferenceCodec >> encodeObject: anObject depth: depth publications: publications [
+	"The exact copy policy matters: CompiledMethod inherits ByteArray but is not an exact ByteArray. Reuse an identity ID for an object, then publish it only when the frame is encoded."
 | identifier reference |
 ((PRCRemoteObject isProxy: anObject) or: [ PRCObjectService isInstance: anObject of: PRCReference ])
     ifTrue: [ ^ self encode: anObject depth: depth publications: publications ].
@@ -76,6 +80,7 @@ reference := PRCReference session: sessionId owner: localEndpointId id: identifi
 
 { #category : #'private' }
 PRCReferenceCodec >> decode: aValue [
+	"If decoding fails midway, walk the raw remainder and weakly observe any valid foreign descriptors. Otherwise a later exported object in a rejected message could remain pinned forever."
 ^ [ self decode: aValue depth: 0 ] on: Error do: [ :error |
     "Even an unused suffix after a bad owner reference contains exports to release."
     self observeAbandonedReferencesIn: aValue.
@@ -107,6 +112,7 @@ depth >= 64 ifTrue: [ self error: 'RPC nesting limit exceeded' ].
 
 { #category : #'private' }
 PRCReferenceCodec >> decodeReference: aDictionary [
+	"Owner references resolve to actual local objects before dispatch. Foreign references become tracked descriptors; the connection later creates canonical proxies at object-result boundaries."
 | owner identifier metadata reference generation |
 (aDictionary size = 6 and: [ (aDictionary at: '$prc') = 'ref'
     and: [ (aDictionary at: 'session' ifAbsent: [ nil ]) = sessionId ] ])

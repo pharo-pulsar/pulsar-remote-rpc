@@ -1,4 +1,13 @@
-"Explicit invocation on objects exported by one session. No implicit traversal of results."
+"The generic target-side object operations installed on every connection. Object.root exposes Smalltalk globals; Object.invoke performs one selector with application arguments; Object.drop and Object.renew maintain exported references, while Object.release explicitly revokes an ID. Results are marked for object-policy transfer without recursively copying their graphs.
+
+Target image:
+    server := PRCServer new startOnPort: 9000.
+
+Client image:
+    remote := PRCConnection connectTo: '127.0.0.1' port: 9000 dispatcher: PRCDispatcher new.
+    (remote environment at: #OrderedCollection) new size.
+
+Copy nil, booleans, supported numeric values, Symbols, Characters, small Strings and exact ByteArrays. Export collections, classes, compiled methods, blocks and other application objects by reference. In particular a CompiledMethod is a ByteArray subclass and must remain an object."
 Class {
 	#name : #PRCObjectService,
 	#superclass : #Object,
@@ -31,6 +40,7 @@ PRCObjectService class >> targetIdFrom: parameters in: session [
 
 { #category : #'private' }
 PRCObjectService class >> invoke: parameters in: session [
+	"Parameters were decoded on the reader, so the receiver is already the actual owner object. Convert foreign argument descriptors to proxies and perform with Object implementation to avoid a proxy selector collision."
 | target selector arguments |
 target := parameters at: 'receiver'.
 selector := parameters at: 'selector'.
@@ -49,6 +59,7 @@ PRCObjectService class >> resultFor: result in: session [
 
 { #category : #'private' }
 PRCObjectService class >> isCopyValue: result [
+	"Limit copies to small, supported values. Require exact ByteArray to keep CompiledMethod and other ByteArray subclasses as remote objects."
 result ifNil: [ ^ true ].
 (result == true or: [ result == false ]) ifTrue: [ ^ true ].
 (self isInstance: result of: Integer) ifTrue: [

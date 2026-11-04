@@ -1,4 +1,4 @@
-"A single outstanding request. A semaphore makes synchronous waiting optional."
+"The local completion cell for one request ID. A waiter blocks on a semaphore until a response, failure, timeout, or connection close. PRCConnection removes timed-out calls from pending; a late reply is still decoded to observe and eventually drop any foreign references in its result."
 Class {
 	#name : #PRCPendingCall,
 	#superclass : #Object,

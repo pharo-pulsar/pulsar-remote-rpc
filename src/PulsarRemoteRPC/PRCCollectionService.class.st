@@ -1,4 +1,14 @@
-"Bounded page reads of an exported SequenceableCollection. Indexes are one-based."
+"Opt-in bounded page reads, installed automatically per connection. The owner reads a SequenceableCollection by one-based index and returns at most 128 items or 256 KiB of item payload per page. An application object becomes a reference only when its page is requested; scalar values are copied. Oversize individual copy values become references instead of making a page unbounded.
+
+Target image:
+    PRCServer new startOnPort: 9000.
+
+Client image:
+    view := remote collectionFor: (remote referenceFor: remoteArray).
+    page := view pageFrom: 1 count: 128.
+    page at: 'next'.
+
+The initial size does not freeze collection membership. Use a separate snapshot when stable enumeration is needed."
 Class {
 	#name : #PRCCollectionService,
 	#superclass : #Object,
@@ -20,6 +30,7 @@ PRCCollectionService class >> maxPageBytes [ ^ 262144 ]
 
 { #category : #paging }
 PRCCollectionService class >> page: parameters in: session [
+	"Read at most the requested, per-page item count and byte budget. Return the actual next index because a byte-limited page can be shorter than requested."
 	| identifier collection start count size stop items index bytesUsed codec prepared |
 	collection := parameters at: 'receiver'.
 	(collection isKindOf: SequenceableCollection)
@@ -51,6 +62,7 @@ PRCCollectionService class >> page: parameters in: session [
 
 { #category : #paging }
 PRCCollectionService class >> itemFor: value in: session codec: codec availableBytes: available [
+	"Estimate the size of a would-be reference before exporting the object, avoiding a pinned handle for an item that cannot fit. Re-encode the actual descriptor to enforce the budget."
 	| encodedSize reference placeholder |
 	(PRCObjectService isCopyValue: value) ifTrue: [
 		encodedSize := [ (codec encode: value) size ]

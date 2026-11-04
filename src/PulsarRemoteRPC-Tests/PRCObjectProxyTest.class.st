@@ -1,3 +1,4 @@
+"Two-ended loopback tests of canonical proxies, ordinary method forwarding, copy policy, returning an object to its owner, reentrant block callbacks, paging, and GC-driven reference release."
 Class {
 	#name : #PRCObjectProxyTest,
 	#superclass : #TestCase,

@@ -1,4 +1,11 @@
-"Loopback-only listener for the first local Pharo-to-Pharo milestone."
+"Listen on loopback for headless Pharo clients. Each accepted socket gets its own PRCConnection, export table, and reference lifetime; stopping the server closes all sessions.
+
+Target image:
+    server := PRCServer new.
+    server startOnPort: 9000.
+    server stop.
+
+Optional catalog and debugger services are installed on server dispatcher before or after starting. Object.root, Object.invoke, Collection.page and reference maintenance are installed automatically for each connection."
 Class {
 	#name : #PRCServer,
 	#superclass : #Object,

@@ -1,4 +1,6 @@
-"Strong exported objects. Session lifetime is the default; publication generations protect batched drops."
+"Strong owner-side table from per-session integer ID to exported object, with identity reverse lookup. Normal automatic exports stay alive until the receiving side reports that its last reachable reference was collected, or the session closes. An explicit export is pinned even before it is sent; release it if transmission never happens. A separate opt-in lease mode exists for compatibility, but default lifetime has no pause-sensitive timeout.
+
+Each publication advances an ID generation. A queued Object.drop carries the generation observed by the client and only removes a matching current publication. Encoding failures roll back that publication without removing older explicit holds. Releasing the registry entry removes only this session's root; another application root may still retain the object."
 Class {
 	#name : #PRCObjectRegistry,
 	#superclass : #Object,
@@ -34,6 +36,7 @@ PRCObjectRegistry >> automaticIdFor: anObject [
 
 { #category : #'private' }
 PRCObjectRegistry >> idFor: anObject explicit: explicit [
+	"Use object identity, not equality. An explicit export remains pinned even if frame encoding later fails; automatic exports may be rolled back before publication."
 ^ lock critical: [
     | identifier now |
     now := clock value.
@@ -68,6 +71,7 @@ PRCObjectRegistry >> objectAt: anIdentifier [
 
 { #category : #'private' }
 PRCObjectRegistry >> publishId: identifier into: publications [
+	"Assign one generation per ID per outgoing frame and remember its previous generation for rollback. Re-publication makes any in-flight older drop harmless."
 ^ lock critical: [
     | entry previous |
     entry := publications at: identifier ifAbsent: [ nil ].
@@ -82,6 +86,7 @@ PRCObjectRegistry >> publishId: identifier into: publications [
 
 { #category : #'private' }
 PRCObjectRegistry >> rollbackPublications: publications [
+	"Only roll back if this frame still owns the current generation. Remove a never-published automatic export; preserve explicit exports and previous published generations."
 lock critical: [
     publications keysAndValuesDo: [ :identifier :entry |
         (generationsById at: identifier ifAbsent: [ nil ]) = entry second ifTrue: [
@@ -92,6 +97,7 @@ lock critical: [
 
 { #category : #'private' }
 PRCObjectRegistry >> dropReferences: references [
+	"Acknowledge missing IDs and matching generations. Ignore a stale generation without acknowledging it, so the client keeps the newer reference live."
 ^ lock critical: [
     | acknowledged |
     acknowledged := OrderedCollection new.

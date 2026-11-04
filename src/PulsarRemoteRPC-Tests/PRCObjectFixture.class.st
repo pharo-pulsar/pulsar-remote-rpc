@@ -1,3 +1,4 @@
+"Target object used to check ordinary proxy sends, initialization, identity, local argument return, and block callbacks without relying on platform class behavior."
 Class {
 	#name : #PRCObjectFixture,
 	#superclass : #Object,

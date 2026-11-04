@@ -1,4 +1,14 @@
-"Opt-in test failure capture, stack summaries, and frame values for session-owned live stops."
+"Optional target-side live failure inspection for one selected SUnit test. Debug.startTest runs in a worker. When the test signals a failure or error, Debug.stopped carries a stop ID and the test process waits while the client pages its stack and inspects frame values. The owner session alone may access the stop. Release, pause timeout, or disconnect frees it; release lets SUnit process the exception, not continue past the failing send.
+
+Target image:
+    PRCDebugService installOn: server dispatcher.
+
+Client image:
+    remote dispatcher register: 'Debug.stopped' do: [ :event | Transcript show: event printString ].
+    remote call: 'Debug.startTest' with: (Dictionary newFrom: {
+        'class' -> 'MyTest'. 'selector' -> 'testExample' }) timeoutMilliseconds: 3000.
+
+Debug.stack and Debug.frame accept stopId plus bounded page/index parameters; Debug.release accepts the stop ID. This milestone does not implement Pharo DebugSession stepping, stepThrough, or normal resume."
 Class {
 	#name : #PRCDebugService,
 	#superclass : #Object,
@@ -108,6 +118,7 @@ PRCDebugService >> run: testClass selector: selector runId: runId in: session [
 
 { #category : #execution }
 PRCDebugService >> pauseFor: exception test: test runId: runId in: session [
+	"Capture the signaler context before SUnit unwinds. Register the stop for the owning session, notify the client, then wait for release or timeout; either path resumes normal SUnit exception handling."
 	| stop identifier registered reason |
 	identifier := UUID new asString.
 	stop := PRCDebugStop identifier: identifier session: session
@@ -194,6 +205,7 @@ PRCDebugService >> contextAt: index for: stop [
 
 { #category : #inspection }
 PRCDebugService >> valuesFor: context index: index stop: stop in: session [
+	"Recover method or block argument names when available, distinguish block-local from enclosing temporaries, and cap variables. Export large/complex values as session references rather than copy a frame graph."
 	| argumentValues argumentNames names localNames temporaries limited blockNode |
 	argumentValues := context arguments.
 	blockNode := context isBlockContext
@@ -327,6 +339,7 @@ PRCDebugService >> stackFrom: start count: count for: stop [
 
 { #category : #paging }
 PRCDebugService >> frameFor: context index: index [
+	"Map the executed PC to a source range when source and mapping are available; leave positions nil when unavailable instead of guessing a line."
 	| method methodClass pc source interval first last line |
 	method := context method.
 	methodClass := method methodClass.
@@ -394,6 +407,7 @@ PRCDebugService >> watch: session [
 
 { #category : #lifecycle }
 PRCDebugService >> releaseStopsFor: session [
+	"Remove all owned stops under the service lock, then signal their waiting workers outside it. A disconnected client cannot leave test processes paused."
 	| owned |
 	owned := lock critical: [
 		sessions remove: session ifAbsent: [ ].

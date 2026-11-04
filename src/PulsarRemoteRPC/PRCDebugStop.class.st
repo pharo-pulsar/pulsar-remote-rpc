@@ -1,4 +1,4 @@
-"One bounded, session-owned pause at a live exception context."
+"One target-side pause holding a live failure context and the owning session. The SUnit worker waits on a semaphore for an explicit release or bounded timeout. Only PRCDebugService should expose stack inspection: it checks session ownership and removes the stop before release. Disconnect releases all stops belonging to its session."
 Class {
 	#name : #PRCDebugStop,
 	#superclass : #Object,

@@ -1,4 +1,14 @@
-"Opt-in method browsing and guarded edits for one class and side."
+"Optional target-side method catalog and guarded editing service. List direct selectors or protocols on either class side as one snapshot, read current source plus SHA-256 revision, then supply that revision to compile or remove. A conflict leaves the newer source intact. The compile mutex serializes edits through this service, not every possible compiler in the image.
+
+Target image:
+    PRCMethodCatalogService installOn: server dispatcher.
+
+Client image:
+    classRef := remote call: 'Classes.resolve' with: 'Object' timeoutMilliseconds: 3000.
+    request := Dictionary newFrom: { 'class' -> classRef. 'side' -> 'instance'. 'selector' -> 'yourself' }.
+    read := remote call: 'Methods.read' with: request timeoutMilliseconds: 3000.
+
+Methods.open and Methods.protocols return paged selector-name snapshots; Methods.source and Methods.read fetch the current body. Editing requires the selected class reference and side."
 Class {
 	#name : #PRCMethodCatalogService,
 	#superclass : #Object,
@@ -133,6 +143,7 @@ PRCMethodCatalogService >> compile: parameters in: session [
 
 { #category : #compilation }
 PRCMethodCatalogService >> compile: source expected: expected selector: selector in: target [
+	"Compare the read revision inside this service mutex, parse and check the selector, preserve the original protocol, then compile. Outside edits can still occur because the mutex belongs only to this service."
 	| current parsed protocol updated |
 	current := (target compiledMethodAt: selector) sourceCode.
 	(self revisionFor: current) = expected ifFalse: [
