@@ -11,7 +11,11 @@ debugService := PRCDebugService installOn: server dispatcher.
 PRCTestRunFixture compile: 'testPass self assert: true' classified: #tests.
 PRCTestRunFixture compile: 'testFailure self assert: false' classified: #tests.
 PRCTestRunFixture compile: 'testError
-	self error: ''fixture error''' classified: #tests.
+	| outerLocal |
+	outerLocal := OrderedCollection with: ''outer''.
+	[ :blockArgument | | blockLocal |
+		blockLocal := ByteArray new: 300000 withAll: 7.
+		self error: ''fixture error'' ] value: 41' classified: #tests.
 server dispatcher
 	register: 'echo' do: [ :value | value ];
 	register: 'exportObject' withSessionDo: [ :ignored :session |

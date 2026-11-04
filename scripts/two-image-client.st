@@ -184,7 +184,9 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 	((testEvents detect: [ :each | (each at: 'selector') = 'testError' ]) at: 'status') = 'error'
 		ifFalse: [ Error signal: 'Error progress invalid' ].
 	testEvents removeAll.
-	[ | started stopped completed otherDispatcher otherClient otherStops otherSignal stackRequest stackPage frames testFrame pages |
+	[ | started stopped completed otherDispatcher otherClient otherStops otherSignal
+		stackRequest stackPage frames testFrame pages frameRequest frameDetails blockArgument
+		blockLocal outerLocal methodFrame methodDetails methodLocal largeBytes baselineExports |
 		started := client call: 'Debug.startTest' with: (Dictionary newFrom: {
 			'class' -> 'PRCTestRunFixture'. 'selector' -> 'testError' }) timeoutMilliseconds: 3000.
 		(debugStopSignal waitTimeoutMilliseconds: 3000)
@@ -230,8 +232,70 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 			(testFrame at: 'side') = 'instance' and: [
 			(testFrame at: 'sourceStart') isInteger and: [
 			(testFrame at: 'sourceEnd') >= (testFrame at: 'sourceStart') and: [
-			(testFrame at: 'line') = 2 ] ] ] ])
+			(testFrame at: 'line') = 6 ] ] ] ])
 			ifFalse: [ Error signal: 'Debug stack lost the test source location' ].
+		(testFrame at: 'block')
+			ifFalse: [ Error signal: 'Debug stack lost the block frame' ].
+		baselineExports := client call: 'exportedCount' with: nil timeoutMilliseconds: 3000.
+		frameRequest := Dictionary newFrom: {
+			'stopId' -> (stopped at: 'stopId'). 'index' -> (testFrame at: 'index') }.
+		frameDetails := client call: 'Debug.frame' with: frameRequest timeoutMilliseconds: 3000.
+		((frameDetails at: 'stopId') = (stopped at: 'stopId') and: [
+			(frameDetails at: 'index') = (testFrame at: 'index') and: [
+			((frameDetails at: 'receiver') isKindOf: PRCReference) and: [
+			(frameDetails at: 'variablesTruncated') not ] ] ])
+			ifFalse: [ Error signal: 'Debug frame identity or receiver invalid' ].
+		(frameDetails at: 'arguments') size = 1
+			ifFalse: [ Error signal: 'Block argument missing' ].
+		blockArgument := (frameDetails at: 'arguments') first.
+		((blockArgument at: 'name') = 'blockArgument' and: [
+			(blockArgument at: 'value') = 41 ])
+			ifFalse: [ Error signal: 'Block argument name or value invalid' ].
+		blockLocal := (frameDetails at: 'temporaries')
+			detect: [ :each | (each at: 'name') = 'blockLocal' ]
+			ifNone: [ Error signal: 'Block local missing' ].
+		outerLocal := (frameDetails at: 'temporaries')
+			detect: [ :each | (each at: 'name') = 'outerLocal' ]
+			ifNone: [ Error signal: 'Enclosing local missing' ].
+		((blockLocal at: 'scope') = 'local' and: [
+			(blockLocal at: 'available') and: [
+			((blockLocal at: 'value') isKindOf: PRCReference) and: [
+			((blockLocal at: 'value') metadata at: 'className') = 'ByteArray' ] ] ])
+			ifFalse: [ Error signal: 'Block local was not leased' ].
+		((outerLocal at: 'scope') = 'enclosing' and: [
+			(outerLocal at: 'available') and: [
+			((outerLocal at: 'value') isKindOf: PRCReference) ] ])
+			ifFalse: [ Error signal: 'Enclosing local was not leased' ].
+		largeBytes := client collectionFor: (blockLocal at: 'value').
+		(((largeBytes pageFrom: 1 count: 3) at: 'items') = #(7 7 7))
+			ifFalse: [ Error signal: 'Large frame value could not be paged' ].
+		largeBytes release.
+		methodFrame := frames detect: [ :each |
+			(each at: 'class') = 'PRCTestRunFixture' and: [
+				(each at: 'selector') = 'testError' and: [
+					(each at: 'block') not ] ] ]
+			ifNone: [ Error signal: 'Debug method frame missing' ].
+		frameRequest at: 'index' put: (methodFrame at: 'index').
+		methodDetails := client call: 'Debug.frame' with: frameRequest timeoutMilliseconds: 3000.
+		(methodDetails at: 'arguments') isEmpty
+			ifFalse: [ Error signal: 'Method frame unexpectedly has arguments' ].
+		methodLocal := (methodDetails at: 'temporaries')
+			detect: [ :each | (each at: 'name') = 'outerLocal' ]
+			ifNone: [ Error signal: 'Method local missing' ].
+		((methodLocal at: 'scope') = 'local' and: [
+			((methodLocal at: 'value') identifier) = ((outerLocal at: 'value') identifier) ])
+			ifFalse: [ Error signal: 'Block and method frame disagree on enclosing value' ].
+		(client proxyFor: (frameDetails at: 'receiver')) release.
+		(client proxyFor: (outerLocal at: 'value')) release.
+		(client call: 'exportedCount' with: nil timeoutMilliseconds: 3000) = baselineExports
+			ifFalse: [ Error signal: 'Debug frame value references were not released' ].
+		frameRequest at: 'index' put: 512.
+		[ client call: 'Debug.frame' with: frameRequest timeoutMilliseconds: 3000.
+			Error signal: 'Missing debug frame was readable' ]
+			on: Error do: [ :error |
+				(error messageText = 'Missing debug frame was readable')
+					ifTrue: [ error pass ] ].
+		frameRequest at: 'index' put: (testFrame at: 'index').
 		otherDispatcher := PRCDispatcher new.
 		otherStops := OrderedCollection new.
 		otherSignal := Semaphore new.
@@ -240,6 +304,11 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 			otherSignal signal ].
 		otherClient := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: otherDispatcher.
 		[ 
+			[ otherClient call: 'Debug.frame' with: frameRequest timeoutMilliseconds: 3000.
+				Error signal: 'Other session read a debug frame' ]
+				on: Error do: [ :error |
+					(error messageText = 'Other session read a debug frame')
+						ifTrue: [ error pass ] ].
 			[ otherClient call: 'Debug.stack' with: stackRequest timeoutMilliseconds: 3000.
 				Error signal: 'Other session read a debug stack' ]
 				on: Error do: [ :error |
@@ -252,6 +321,11 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 						ifTrue: [ error pass ] ].
 			(client call: 'Debug.release' with: (stopped at: 'stopId') timeoutMilliseconds: 3000)
 				ifFalse: [ Error signal: 'Debug release failed' ].
+			[ client call: 'Debug.frame' with: frameRequest timeoutMilliseconds: 3000.
+				Error signal: 'Released debug frame remained readable' ]
+				on: Error do: [ :error |
+					(error messageText = 'Released debug frame remained readable')
+						ifTrue: [ error pass ] ].
 			[ client call: 'Debug.stack' with: stackRequest timeoutMilliseconds: 3000.
 				Error signal: 'Released debug stack remained readable' ]
 				on: Error do: [ :error |
@@ -292,6 +366,12 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 			(client call: 'debugActiveCount' with: nil timeoutMilliseconds: 3000) = 0
 				ifFalse: [ Error signal: 'Expired debug stop leaked' ].
 			stackRequest at: 'stopId' put: (stopped at: 'stopId').
+			frameRequest at: 'stopId' put: (stopped at: 'stopId').
+			[ client call: 'Debug.frame' with: frameRequest timeoutMilliseconds: 3000.
+				Error signal: 'Expired debug frame remained readable' ]
+				on: Error do: [ :error |
+					(error messageText = 'Expired debug frame remained readable')
+						ifTrue: [ error pass ] ].
 			[ client call: 'Debug.stack' with: stackRequest timeoutMilliseconds: 3000.
 				Error signal: 'Expired debug stack remained readable' ]
 				on: Error do: [ :error |

@@ -411,6 +411,16 @@ PRCConnectionTest >> testDebugStartAndReleaseValidation [
 	self should: [ client call: 'Debug.stack' with: (Dictionary newFrom: {
 		'stopId' -> 'missing'. 'start' -> 1. 'count' -> 1 })
 		timeoutMilliseconds: 3000 ] raise: Error.
+	self should: [ client call: 'Debug.frame' with: nil timeoutMilliseconds: 3000 ] raise: Error.
+	self should: [ client call: 'Debug.frame' with: (Dictionary newFrom: {
+		'stopId' -> 'missing'. 'index' -> 0 })
+		timeoutMilliseconds: 3000 ] raise: Error.
+	self should: [ client call: 'Debug.frame' with: (Dictionary newFrom: {
+		'stopId' -> 'missing'. 'index' -> 513 })
+		timeoutMilliseconds: 3000 ] raise: Error.
+	self should: [ client call: 'Debug.frame' with: (Dictionary newFrom: {
+		'stopId' -> 'missing'. 'index' -> 1 })
+		timeoutMilliseconds: 3000 ] raise: Error.
 	self assert: service activeCount equals: 0
 ]
 

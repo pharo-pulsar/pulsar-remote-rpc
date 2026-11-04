@@ -40,7 +40,7 @@ for _ in {1..100}; do
 done
 if [[ ! -f ready.txt ]]; then cat server.log >&2; exit 1; fi
 
-"$launcher" "$work_dir/client.image" st --quit "$project_dir/scripts/two-image-client.st" >client.log 2>&1 || { cat client.log >&2; exit 1; }
+"$launcher" "$work_dir/client.image" st --quit "$project_dir/scripts/two-image-client.st" >client.log 2>&1 || { cat client.log >&2; cat server.log >&2; exit 1; }
 wait "$server_pid"
 server_pid=''
 cat client.log

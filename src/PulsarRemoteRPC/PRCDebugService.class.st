@@ -1,4 +1,4 @@
-"Opt-in test failure capture and bounded stack summaries for session-owned live stops."
+"Opt-in test failure capture, stack summaries, and frame values for session-owned live stops."
 Class {
 	#name : #PRCDebugService,
 	#superclass : #Object,
@@ -28,6 +28,8 @@ PRCDebugService >> installOn: aDispatcher [
 			self startTest: parameters in: session ];
 		register: 'Debug.stack' withSessionDo: [ :parameters :session |
 			self stack: parameters in: session ];
+		register: 'Debug.frame' withSessionDo: [ :parameters :session |
+			self inspectFrame: parameters in: session ];
 		register: 'Debug.release' withSessionDo: [ :identifier :session |
 			self release: identifier in: session ].
 	^ self
@@ -38,6 +40,12 @@ PRCDebugService class >> maxStackPageItems [ ^ 32 ]
 
 { #category : #accessing }
 PRCDebugService class >> maxStackFrames [ ^ 512 ]
+
+{ #category : #accessing }
+PRCDebugService class >> maxFrameVariables [ ^ 128 ]
+
+{ #category : #accessing }
+PRCDebugService class >> maxInlineValueBytes [ ^ 4096 ]
 
 { #category : #accessing }
 PRCDebugService >> activeCount [
@@ -154,6 +162,146 @@ PRCDebugService >> stack: parameters in: session [
 			for: stop ]
 ]
 
+{ #category : #operations }
+PRCDebugService >> inspectFrame: parameters in: session [
+	| identifier index |
+	(parameters isKindOf: Dictionary)
+		ifFalse: [ self error: 'Expected debug frame parameters' ].
+	identifier := parameters at: 'stopId' ifAbsent: [ nil ].
+	index := parameters at: 'index' ifAbsent: [ nil ].
+	(identifier isString and: [ identifier isEmpty not ])
+		ifFalse: [ self error: 'Expected a debug stop ID string' ].
+	(index isInteger and: [ index between: 1 and: self class maxStackFrames ])
+		ifFalse: [ self error: 'Invalid debug frame index' ].
+	^ lock critical: [
+		| stop context |
+		stop := stops at: identifier ifAbsent: [ self error: 'Unknown debug stop' ].
+		stop session == session ifFalse: [ self error: 'Debug stop belongs to another session' ].
+		context := self contextAt: index for: stop.
+		self valuesFor: context index: index stop: stop in: session ]
+]
+
+{ #category : #inspection }
+PRCDebugService >> contextAt: index for: stop [
+	| context |
+	context := stop context.
+	1 to: index - 1 do: [ :ignored |
+		context ifNil: [ self error: 'Unknown debug frame' ].
+		context := context sender ].
+	context ifNil: [ self error: 'Unknown debug frame' ].
+	^ context
+]
+
+{ #category : #inspection }
+PRCDebugService >> valuesFor: context index: index stop: stop in: session [
+	| argumentValues argumentNames names localNames temporaries limited blockNode |
+	argumentValues := context arguments.
+	blockNode := context isBlockContext
+		ifTrue: [ self blockNodeFor: context ]
+		ifFalse: [ nil ].
+	argumentNames := self argumentNamesFor: context blockNode: blockNode.
+	names := [ context temporaryVariableNames ]
+		on: Error do: [ :ignored | nil ].
+	localNames := blockNode ifNil: [ nil ] ifNotNil: [
+		blockNode body temporaries collect: [ :each | each name asString ] ].
+	names ifNil: [
+		limited := context numTemps - context numArgs > self class maxFrameVariables.
+		temporaries := self unnamedTemporariesFor: context in: session ] ifNotNil: [
+		names := names reject: [ :each | argumentNames includes: each asString ].
+		limited := names size > self class maxFrameVariables.
+		temporaries := (names first: (names size min: self class maxFrameVariables))
+			collect: [ :each |
+				self namedTemporary: each in: context
+					localNames: localNames session: session ] ].
+	^ Dictionary newFrom: {
+		'stopId' -> stop identifier. 'index' -> index.
+		'receiver' -> (self valueFor: context receiver in: session).
+		'arguments' -> ((1 to: argumentValues size) collect: [ :position |
+			Dictionary newFrom: {
+				'index' -> position.
+				'name' -> (argumentNames at: position).
+				'value' -> (self valueFor: (argumentValues at: position) in: session) } ]) asArray.
+		'temporaries' -> temporaries asArray.
+		'variablesTruncated' -> limited }
+]
+
+{ #category : #inspection }
+PRCDebugService >> argumentNamesFor: context blockNode: blockNode [
+	| names |
+	names := context isBlockContext
+		ifTrue: [ blockNode ifNil: [ #() ] ifNotNil: [
+			blockNode arguments collect: [ :each | each name asString ] ] ]
+		ifFalse: [ [ context method argumentNames collect: [ :each | each asString ] ]
+			on: Error do: [ :ignored | #() ] ].
+	^ (1 to: context numArgs) collect: [ :position |
+		names at: position ifAbsent: [ nil ] ]
+]
+
+{ #category : #inspection }
+PRCDebugService >> blockNodeFor: context [
+	| node |
+	node := [ context sourceNode ]
+		on: Error do: [ :ignored | nil ].
+	(node isKindOf: OCBlockNode) ifTrue: [ ^ node ].
+	node := [ context method sourceNodeForPC: context pc ]
+		on: Error do: [ :ignored | nil ].
+	1 to: 64 do: [ :ignored |
+		node ifNil: [ ^ nil ].
+		(node isKindOf: OCBlockNode) ifTrue: [ ^ node ].
+		node := node parent ].
+	^ nil
+]
+
+{ #category : #inspection }
+PRCDebugService >> namedTemporary: name in: context localNames: localNames session: session [
+	| value scope label |
+	label := name asString.
+	scope := context isBlockContext
+		ifTrue: [ localNames ifNil: [ 'visible' ] ifNotNil: [
+			(localNames includes: label)
+				ifTrue: [ 'local' ] ifFalse: [ 'enclosing' ] ] ]
+		ifFalse: [ 'local' ].
+	value := [ context tempNamed: name ] on: Error do: [ :ignored |
+		^ Dictionary newFrom: {
+			'name' -> label. 'scope' -> scope. 'available' -> false. 'value' -> nil } ].
+	^ Dictionary newFrom: {
+		'name' -> label. 'scope' -> scope. 'available' -> true.
+		'value' -> (self valueFor: value in: session) }
+]
+
+{ #category : #inspection }
+PRCDebugService >> unnamedTemporariesFor: context in: session [
+	| first last |
+	first := context numArgs + 1.
+	last := context numTemps min: first + self class maxFrameVariables - 1.
+	^ (first to: last) collect: [ :slot |
+		self unnamedTemporaryAt: slot in: context session: session ]
+]
+
+{ #category : #inspection }
+PRCDebugService >> unnamedTemporaryAt: slot in: context session: session [
+	| value |
+	value := [ context tempAt: slot ] on: Error do: [ :ignored |
+		^ Dictionary newFrom: {
+			'name' -> nil. 'slot' -> slot. 'scope' -> 'slot'.
+			'available' -> false. 'value' -> nil } ].
+	^ Dictionary newFrom: {
+		'name' -> nil. 'slot' -> slot. 'scope' -> 'slot'.
+		'available' -> true.
+		'value' -> (self valueFor: value in: session) }
+]
+
+{ #category : #inspection }
+PRCDebugService >> valueFor: value in: session [
+	(PRCObjectService isCopyValue: value) ifTrue: [
+		(value isString or: [ value isKindOf: ByteArray ]) ifTrue: [
+			value size > self class maxInlineValueBytes
+				ifTrue: [ ^ session export: value ] ].
+		([ (PRCCodec new encode: value) size <= self class maxInlineValueBytes ]
+			on: Error do: [ :ignored | false ]) ifTrue: [ ^ value ] ].
+	^ session export: value
+]
+
 { #category : #paging }
 PRCDebugService >> stackFrom: start count: count for: stop [
 	| context index items truncated |
@@ -186,9 +334,13 @@ PRCDebugService >> frameFor: context index: index [
 	first := nil.
 	last := nil.
 	line := nil.
-	source := [ method sourceCodeOrNil ] on: Error do: [ :ignored | nil ].
+	source := [ (method isKindOf: CompiledBlock)
+		ifTrue: [ method sourceCode ]
+		ifFalse: [ method sourceCodeOrNil ] ]
+		on: Error do: [ :ignored | nil ].
 	source ifNotNil: [
-		interval := [ method rangeForPC: pc ] on: Error do: [ :ignored | nil ].
+		interval := [ method rangeForPC: (context executedPC max: method initialPC) ]
+			on: Error do: [ :ignored | nil ].
 		(interval notNil and: [ interval first isInteger and: [
 			interval last isInteger and: [
 				(interval first between: 1 and: source size) and: [
