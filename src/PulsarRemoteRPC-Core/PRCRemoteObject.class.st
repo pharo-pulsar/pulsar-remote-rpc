@@ -49,18 +49,6 @@ PRCRemoteObject class >> on: aConnection reference: aReference [
 ]
 
 { #category : 'inherited forwarding' }
-PRCRemoteObject >> allInspectorNodes [
-
-	^ super allInspectorNodes 
-	"^ connection invoke: self selector: #'allInspectorNodes' arguments: #() timeoutMilliseconds: 3000"
-]
-
-{ #category : 'inherited forwarding' }
-PRCRemoteObject >> allModelInspectorNodes [
-^ connection invoke: self selector: #'allModelInspectorNodes' arguments: #() timeoutMilliseconds: 3000
-]
-
-{ #category : 'inherited forwarding' }
 PRCRemoteObject >> allSelectorsToTestInMethodFinder [
 ^ connection invoke: self selector: #'allSelectorsToTestInMethodFinder' arguments: #() timeoutMilliseconds: 3000
 ]
@@ -121,23 +109,6 @@ PRCRemoteObject >> initialize [
 { #category : 'inherited forwarding' }
 PRCRemoteObject >> insIsEqual: arg1 [
 ^ connection invoke: self selector: #'insIsEqual:' arguments: { arg1 } timeoutMilliseconds: 3000
-]
-
-{ #category : 'inherited forwarding' }
-PRCRemoteObject >> inspectorIconName [
-^ connection invoke: self selector: #'inspectorIconName' arguments: #() timeoutMilliseconds: 3000
-]
-
-{ #category : 'inherited forwarding' }
-PRCRemoteObject >> inspectorNodes [
-
-	^ super  inspectorNodes
-	"^ connection invoke: self selector: #'inspectorNodes' arguments: #() timeoutMilliseconds: 3000"
-]
-
-{ #category : 'inherited forwarding' }
-PRCRemoteObject >> inspectorPerform: arg1 [
-^ connection invoke: self selector: #'inspectorPerform:' arguments: { arg1 } timeoutMilliseconds: 3000
 ]
 
 { #category : 'inherited forwarding' }
