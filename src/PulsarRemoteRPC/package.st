@@ -1,1 +1,1 @@
-Package { #name : #PulsarRemoteRPC }
+Package { #name : 'PulsarRemoteRPC' }

@@ -1,48 +1,78 @@
-"Translate between PRCReference objects, tagged wire maps, and ordinary application values at one session boundary. Outgoing PRCValueTransfer markers apply the copy-versus-reference policy; a proxy sent to its owner becomes the original object. Incoming foreign references remain descriptors until the connection turns an object result into its canonical proxy.
+"
+Translate between PRCReference objects, tagged wire maps, and ordinary application values at one session boundary. Outgoing PRCValueTransfer markers apply the copy-versus-reference policy; a proxy sent to its owner becomes the original object. Incoming foreign references remain descriptors until the connection turns an object result into its canonical proxy.
 
-The connection calls encode:publications: while building a frame and rolls back the publication journal if encoding fails. Decode happens in the reader process before dispatch: an owner reference becomes a strongly held local receiver before a later Object.drop can overtake it. Track all received descriptors weakly, including the unused tail of a malformed message, so their owner can eventually release them."
+The connection calls encode:publications: while building a frame and rolls back the publication journal if encoding fails. Decode happens in the reader process before dispatch: an owner reference becomes a strongly held local receiver before a later Object.drop can overtake it. Track all received descriptors weakly, including the unused tail of a malformed message, so their owner can eventually release them.
+"
 Class {
-	#name : #PRCReferenceCodec,
-	#superclass : #Object,
-	#instVars : [ 'sessionId', 'localEndpointId', 'remoteEndpointId', 'registry', 'tracker' ],
-	#category : #'PulsarRemoteRPC-References',
-	#package : #PulsarRemoteRPC
+	#name : 'PRCReferenceCodec',
+	#superclass : 'Object',
+	#instVars : [
+		'sessionId',
+		'localEndpointId',
+		'remoteEndpointId',
+		'registry',
+		'tracker'
+	],
+	#category : 'PulsarRemoteRPC',
+	#package : 'PulsarRemoteRPC'
 }
 
-{ #category : #'instance creation' }
+{ #category : 'instance creation' }
 PRCReferenceCodec class >> session: aSessionId local: aLocalId remote: aRemoteId registry: aRegistry [
 	^ self new
 		initializeSession: aSessionId local: aLocalId remote: aRemoteId registry: aRegistry
 ]
 
-{ #category : #'instance creation' }
+{ #category : 'instance creation' }
 PRCReferenceCodec class >> session: aSessionId local: aLocalId remote: aRemoteId registry: aRegistry tracker: aTracker [
 	^ (self session: aSessionId local: aLocalId remote: aRemoteId registry: aRegistry)
 		tracker: aTracker;
 		yourself
 ]
 
-{ #category : #initialization }
-PRCReferenceCodec >> initializeSession: aSessionId local: aLocalId remote: aRemoteId registry: aRegistry [
-	sessionId := aSessionId.
-	localEndpointId := aLocalId.
-	remoteEndpointId := aRemoteId.
-	registry := aRegistry.
-	^ self
+{ #category : 'private' }
+PRCReferenceCodec >> decode: aValue [
+	"If decoding fails midway, walk the raw remainder and weakly observe any valid foreign descriptors. Otherwise a later exported object in a rejected message could remain pinned forever."
+^ [ self decode: aValue depth: 0 ] on: Error do: [ :error |
+    "Even an unused suffix after a bad owner reference contains exports to release."
+    self observeAbandonedReferencesIn: aValue.
+    error pass ]
 ]
 
-{ #category : #initialization }
-PRCReferenceCodec >> tracker: aTracker [
-	tracker := aTracker
+{ #category : 'private' }
+PRCReferenceCodec >> decode: aValue depth: depth [
+depth >= 64 ifTrue: [ self error: 'RPC nesting limit exceeded' ].
+(aValue isKindOf: Dictionary) ifTrue: [
+    (aValue includesKey: '$prc') ifTrue: [ ^ self decodeReference: aValue ].
+    ^ aValue collect: [ :item | self decode: item depth: depth + 1 ] ].
+(aValue isKindOf: Array) ifTrue: [
+    ^ aValue collect: [ :item | self decode: item depth: depth + 1 ] ].
+^ aValue
 ]
 
-
-{ #category : #'private' }
-PRCReferenceCodec >> encode: aValue publications: publications [
-^ self encode: aValue depth: 0 publications: publications
+{ #category : 'private' }
+PRCReferenceCodec >> decodeReference: aDictionary [
+	"Owner references resolve to actual local objects before dispatch. Foreign references become tracked descriptors; the connection later creates canonical proxies at object-result boundaries."
+| owner identifier metadata reference generation |
+(aDictionary size = 6 and: [ (aDictionary at: '$prc') = 'ref'
+    and: [ (aDictionary at: 'session' ifAbsent: [ nil ]) = sessionId ] ])
+    ifFalse: [ self error: 'Invalid or foreign RPC reference' ].
+owner := aDictionary at: 'owner'.
+identifier := aDictionary at: 'id'.
+metadata := aDictionary at: 'meta'.
+generation := aDictionary at: 'generation'.
+(owner isString and: [ identifier isInteger and: [ identifier > 0
+    and: [ (metadata isKindOf: Dictionary) and: [ generation isInteger and: [ generation > 0 ] ] ] ] ])
+    ifFalse: [ self error: 'Invalid RPC reference fields' ].
+owner = localEndpointId ifTrue: [ ^ registry objectAt: identifier ].
+owner = remoteEndpointId ifFalse: [ self error: 'Unknown RPC reference owner' ].
+reference := PRCReference session: sessionId owner: owner id: identifier metadata: metadata.
+reference generation: generation.
+tracker ifNotNil: [ tracker track: reference ].
+^ reference
 ]
 
-{ #category : #'private' }
+{ #category : 'private' }
 PRCReferenceCodec >> encode: aValue depth: depth publications: publications [
 	"Keep structural maps and arrays recursive, but treat PRCValueTransfer as one application value. A local descriptor publishes a fresh generation into the frame journal; a foreign descriptor keeps its owner generation."
 depth >= 64 ifTrue: [ self error: 'RPC nesting limit exceeded' ].
@@ -65,7 +95,12 @@ depth >= 64 ifTrue: [ self error: 'RPC nesting limit exceeded' ].
 ^ aValue
 ]
 
-{ #category : #'private' }
+{ #category : 'private' }
+PRCReferenceCodec >> encode: aValue publications: publications [
+^ self encode: aValue depth: 0 publications: publications
+]
+
+{ #category : 'private' }
 PRCReferenceCodec >> encodeObject: anObject depth: depth publications: publications [
 	"The exact copy policy matters: CompiledMethod inherits ByteArray but is not an exact ByteArray. Reuse an identity ID for an object, then publish it only when the frame is encoded."
 | identifier reference |
@@ -78,16 +113,16 @@ reference := PRCReference session: sessionId owner: localEndpointId id: identifi
 ^ self encode: reference depth: depth publications: publications
 ]
 
-{ #category : #'private' }
-PRCReferenceCodec >> decode: aValue [
-	"If decoding fails midway, walk the raw remainder and weakly observe any valid foreign descriptors. Otherwise a later exported object in a rejected message could remain pinned forever."
-^ [ self decode: aValue depth: 0 ] on: Error do: [ :error |
-    "Even an unused suffix after a bad owner reference contains exports to release."
-    self observeAbandonedReferencesIn: aValue.
-    error pass ]
+{ #category : 'initialization' }
+PRCReferenceCodec >> initializeSession: aSessionId local: aLocalId remote: aRemoteId registry: aRegistry [
+	sessionId := aSessionId.
+	localEndpointId := aLocalId.
+	remoteEndpointId := aRemoteId.
+	registry := aRegistry.
+	^ self
 ]
 
-{ #category : #private }
+{ #category : 'private' }
 PRCReferenceCodec >> observeAbandonedReferencesIn: aValue [
 (aValue isKindOf: Dictionary) ifTrue: [
     (aValue includesKey: '$prc') ifTrue: [
@@ -99,40 +134,12 @@ PRCReferenceCodec >> observeAbandonedReferencesIn: aValue [
 aValue isArray ifTrue: [ aValue do: [ :each | self observeAbandonedReferencesIn: each ] ]
 ]
 
-{ #category : #'private' }
-PRCReferenceCodec >> decode: aValue depth: depth [
-depth >= 64 ifTrue: [ self error: 'RPC nesting limit exceeded' ].
-(aValue isKindOf: Dictionary) ifTrue: [
-    (aValue includesKey: '$prc') ifTrue: [ ^ self decodeReference: aValue ].
-    ^ aValue collect: [ :item | self decode: item depth: depth + 1 ] ].
-(aValue isKindOf: Array) ifTrue: [
-    ^ aValue collect: [ :item | self decode: item depth: depth + 1 ] ].
-^ aValue
+{ #category : 'initialization' }
+PRCReferenceCodec >> tracker: aTracker [
+	tracker := aTracker
 ]
 
-{ #category : #'private' }
-PRCReferenceCodec >> decodeReference: aDictionary [
-	"Owner references resolve to actual local objects before dispatch. Foreign references become tracked descriptors; the connection later creates canonical proxies at object-result boundaries."
-| owner identifier metadata reference generation |
-(aDictionary size = 6 and: [ (aDictionary at: '$prc') = 'ref'
-    and: [ (aDictionary at: 'session' ifAbsent: [ nil ]) = sessionId ] ])
-    ifFalse: [ self error: 'Invalid or foreign RPC reference' ].
-owner := aDictionary at: 'owner'.
-identifier := aDictionary at: 'id'.
-metadata := aDictionary at: 'meta'.
-generation := aDictionary at: 'generation'.
-(owner isString and: [ identifier isInteger and: [ identifier > 0
-    and: [ (metadata isKindOf: Dictionary) and: [ generation isInteger and: [ generation > 0 ] ] ] ] ])
-    ifFalse: [ self error: 'Invalid RPC reference fields' ].
-owner = localEndpointId ifTrue: [ ^ registry objectAt: identifier ].
-owner = remoteEndpointId ifFalse: [ self error: 'Unknown RPC reference owner' ].
-reference := PRCReference session: sessionId owner: owner id: identifier metadata: metadata.
-reference generation: generation.
-tracker ifNotNil: [ tracker track: reference ].
-^ reference
-]
-
-{ #category : #'private' }
+{ #category : 'private' }
 PRCReferenceCodec >> validate: aReference [
 aReference sessionId = sessionId ifFalse: [ self error: 'Reference belongs to another RPC session' ].
 aReference ownerId = localEndpointId ifTrue: [ registry objectAt: aReference identifier. ^ self ].

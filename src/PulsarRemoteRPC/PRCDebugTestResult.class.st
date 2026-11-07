@@ -1,18 +1,22 @@
-"Specialized SUnit TestResult that intercepts a case exception while its signaler context is still live. PRCDebugService registers a callback to publish and pause that context, then normal SUnit handling continues when the stop is released or times out."
+"
+Specialized SUnit TestResult that intercepts a case exception while its signaler context is still live. PRCDebugService registers a callback to publish and pause that context, then normal SUnit handling continues when the stop is released or times out.
+"
 Class {
-	#name : #PRCDebugTestResult,
-	#superclass : #TestResult,
-	#instVars : [ 'onCaseException' ],
-	#category : #'PulsarRemoteRPC-Debug',
-	#package : #PulsarRemoteRPC
+	#name : 'PRCDebugTestResult',
+	#superclass : 'TestResult',
+	#instVars : [
+		'onCaseException'
+	],
+	#category : 'PulsarRemoteRPC',
+	#package : 'PulsarRemoteRPC'
 }
 
-{ #category : #accessing }
+{ #category : 'accessing' }
 PRCDebugTestResult >> onCaseException: aBlock [
 	onCaseException := aBlock
 ]
 
-{ #category : #running }
+{ #category : 'running' }
 PRCDebugTestResult >> runCase: aTestCase [
 	[ [
 		aTestCase announce: TestCaseStarted withResult: self;

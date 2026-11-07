@@ -1,4 +1,5 @@
-"One persistent, bidirectional session between two Pharo images. Both sides can issue calls and serve incoming requests. Reader-side reference decoding pins incoming receivers before handlers run in separate processes, which permits a block callback to call back into the image that invoked it.
+"
+One persistent, bidirectional session between two Pharo images. Both sides can issue calls and serve incoming requests. Reader-side reference decoding pins incoming receivers before handlers run in separate processes, which permits a block callback to call back into the image that invoked it.
 
 Target image:
     server := PRCServer new startOnPort: 9000.
@@ -11,16 +12,40 @@ Client image:
     collection size.
     remote close.
 
-Ordinary sends use Object.invoke. Raw call:with:timeoutMilliseconds: remains for opt-in services. Both peers must speak wire version 5. References and proxies are valid only during this session; close clears exports and wakes pending calls. Default export retention has no clock timeout. Collected proxies trigger bounded background Object.drop batches. Handler execution is bounded and callback chains fail fast at their configured depth. Cross-image cycles and externally owned resources still need explicit application cleanup."
+Ordinary sends use Object.invoke. Raw call:with:timeoutMilliseconds: remains for opt-in services. Both peers must speak wire version 5. References and proxies are valid only during this session; close clears exports and wakes pending calls. Default export retention has no clock timeout. Collected proxies trigger bounded background Object.drop batches. Handler execution is bounded and callback chains fail fast at their configured depth. Cross-image cycles and externally owned resources still need explicit application cleanup.
+"
 Class {
-	#name : #PRCConnection,
-	#superclass : #Object,
-	#instVars : [ 'socket', 'frame', 'dispatcher', 'sendLock', 'stateLock', 'pending', 'nextId', 'running', 'readerProcess', 'onClose', 'localEndpointId', 'remoteEndpointId', 'sessionId', 'objectRegistry', 'referenceCodec', 'referenceTracker', 'maintenanceProcess', 'maintenanceWakeup', 'maintenanceIntervalMilliseconds', 'proxiesById', 'releaseLock', 'scheduler' ],
-	#category : #'PulsarRemoteRPC-Session',
-	#package : #PulsarRemoteRPC
+	#name : 'PRCConnection',
+	#superclass : 'Object',
+	#instVars : [
+		'socket',
+		'frame',
+		'dispatcher',
+		'sendLock',
+		'stateLock',
+		'pending',
+		'nextId',
+		'running',
+		'readerProcess',
+		'onClose',
+		'localEndpointId',
+		'remoteEndpointId',
+		'sessionId',
+		'objectRegistry',
+		'referenceCodec',
+		'referenceTracker',
+		'maintenanceProcess',
+		'maintenanceWakeup',
+		'maintenanceIntervalMilliseconds',
+		'proxiesById',
+		'releaseLock',
+		'scheduler'
+	],
+	#category : 'PulsarRemoteRPC',
+	#package : 'PulsarRemoteRPC'
 }
 
-{ #category : #'instance creation' }
+{ #category : 'instance creation' }
 PRCConnection class >> connectTo: host port: port dispatcher: aDispatcher [
 	"Create and start the client-side connection to a loopback listener. The
         supplied dispatcher handles requests and notifications that arrive in
@@ -38,13 +63,185 @@ PRCConnection class >> connectTo: host port: port dispatcher: aDispatcher [
 		^ connection ] on: Error do: [ :error | socket destroy. error pass ]
 ]
 
-{ #category : #'instance creation' }
+{ #category : 'instance creation' }
 PRCConnection class >> onSocket: aSocket dispatcher: aDispatcher [
 	"Construct one session around an already accepted socket. PRCServer starts it after arranging close cleanup; direct clients normally use connectTo:port:dispatcher:."
 	^ self new initializeOnSocket: aSocket dispatcher: aDispatcher
 ]
 
-{ #category : #initialization }
+{ #category : 'accessing' }
+PRCConnection >> addOnClose: aBlock [
+	"Append a close callback without losing earlier callbacks. If the session has already closed, run the block immediately; otherwise it runs once at close."
+	| alreadyClosed previous |
+	alreadyClosed := stateLock critical: [
+		running ifFalse: [ true ] ifTrue: [
+			previous := onClose.
+			onClose := previous ifNil: [ aBlock ] ifNotNil: [
+				[ previous value. aBlock value ] ].
+			false ] ].
+	alreadyClosed ifTrue: [ aBlock value ]
+]
+
+{ #category : 'private' }
+PRCConnection >> answerRequest: identifier method: method parameters: parameters [
+| result failure |
+[ result := dispatcher dispatch: method with: parameters in: self ]
+    on: Error do: [ :error | failure := error messageText ].
+(scheduler isCancelled: identifier) ifTrue: [ ^ self ].
+[ failure ifNotNil: [ self sendError: failure code: 'HandlerError' request: identifier ]
+    ifNil: [
+        [ self send: (Dictionary newFrom: { 't' -> 1. 'id' -> identifier. 'ok' -> true. 'r' -> result }) ]
+            on: Error do: [ :error |
+                self isRunning ifTrue: [
+                        self sendError: error messageText
+                        code: 'ResultEncoding' request: identifier ] ] ] ]
+    on: Error do: [ :ignored | ]
+]
+
+{ #category : 'sending' }
+PRCConnection >> call: methodName with: parameters timeoutMilliseconds: milliseconds [
+	"Send a named RPC operation to the peer and wait for its reply.
+        The peer must register that name on its dispatcher. A timeout cancels
+        queued work when possible; it does not interrupt a handler already running
+        in the other image. Explicit service results keep reference descriptors;
+        ordinary proxy sends use invoke:selector:arguments:timeoutMilliseconds:
+        to convert an application result to its local proxy.
+
+        remote call: 'ping' with: nil timeoutMilliseconds: 3000."
+	| call |
+	call := self request: methodName with: parameters.
+	^ [ call waitForMilliseconds: milliseconds ] on: Error do: [ :error |
+		(self removePending: call) ifTrue: [ self sendCancellationFor: call identifier ].
+		error pass ]
+]
+
+{ #category : 'sending' }
+PRCConnection >> call: methodName with: parameters timeoutMilliseconds: milliseconds lane: lane [
+	"Choose interactive or bulk explicitly for a named operation."
+	| call |
+	call := self request: methodName with: parameters lane: lane.
+	^ [ call waitForMilliseconds: milliseconds ] on: Error do: [ :error |
+		(self removePending: call) ifTrue: [ self sendCancellationFor: call identifier ].
+		error pass ]
+]
+
+{ #category : 'cancellation' }
+PRCConnection >> cancelRequest: aCall [
+	"Stop queued work on the peer when possible. Running work is allowed to
+	 finish, but its response is discarded."
+	(self removePending: aCall) ifFalse: [ ^ false ].
+	aCall failWith: 'Canceled: RPC request canceled'.
+	self sendCancellationFor: aCall identifier.
+	^ true
+]
+
+{ #category : 'lifecycle' }
+PRCConnection >> close [
+	"Close the session, revoke its exported roots, fail outstanding callers, and run close callbacks. Server stop and socket loss also lead to this cleanup."
+	self closeWithReason: 'RPC connection closed'
+]
+
+{ #category : 'lifecycle' }
+PRCConnection >> closeWithReason: reason [
+	"Change state and clear every session-owned root exactly once; destroy the socket to unblock reads and fail all pending callers outside stateLock. Run close callbacks only for a previously open session."
+	| outstanding wasOpen |
+	outstanding := stateLock critical: [
+		| values |
+		wasOpen := running.
+		running := false.
+		values := pending values asArray.
+		pending removeAll.
+		objectRegistry clear.
+		referenceTracker clear.
+		proxiesById removeAll.
+		values ].
+	socket destroy.
+	scheduler stop.
+	maintenanceWakeup signal.
+	outstanding do: [ :call | call failWith: reason ].
+	wasOpen ifTrue: [ onClose ifNotNil: [ onClose value ] ]
+]
+
+{ #category : 'private' }
+PRCConnection >> collectionFor: aReference [
+	"Build a local paging view from a foreign descriptor or proxy. The view holds the canonical proxy; pageFrom:count: fetches only the requested slice."
+^ PRCRemoteCollection on: self object: (self proxyFor: aReference)
+]
+
+{ #category : 'diagnostics' }
+PRCConnection >> diagnostics [
+	"Answer per-session scheduler and reference counters. RPC.diagnostics
+	 returns the same snapshot to the peer."
+	| snapshot |
+	snapshot := scheduler diagnostics.
+	snapshot at: 'pending' put: self pendingCount.
+	snapshot at: 'exported' put: self exportedCount.
+	^ snapshot
+]
+
+{ #category : 'accessing' }
+PRCConnection >> dispatcher [
+	"Answer the handlers installed in this image. Register notification and callback names here before asking the peer to send them."
+	^ dispatcher
+]
+
+{ #category : 'private' }
+PRCConnection >> dropExportedReferences: entries [
+^ stateLock critical: [
+    running ifFalse: [ self error: 'RPC connection closed' ].
+    objectRegistry dropReferences: entries ]
+]
+
+{ #category : 'private' }
+PRCConnection >> environment [
+	"Bootstrap the target Smalltalk globals as a proxy without a catalog.
+        For example, (remote environment at: #OrderedCollection) new constructs
+        an object in the target image. The root is scoped to this connection."
+^ self objectFor: (self call: 'Object.root' with: nil timeoutMilliseconds: 3000)
+]
+
+{ #category : 'private' }
+PRCConnection >> export: anObject [
+	"Explicitly give anObject a stable ID in this session and answer its
+        PRCReference descriptor. The registry roots this object immediately,
+        even if the descriptor is never sent. Release an unused explicit export
+        or close the session. Ordinary invocation results use automatic export
+        instead and do not need this method."
+| identifier |
+(PRCRemoteObject isProxy: anObject) ifTrue: [ ^ self referenceFor: anObject ].
+identifier := stateLock critical: [
+    running ifFalse: [ self error: 'RPC connection closed' ].
+    objectRegistry idFor: anObject ].
+^ PRCReference session: sessionId owner: localEndpointId id: identifier
+    metadata: (Dictionary newFrom: { 'className' -> (PRCRemoteObject localClassOf: anObject) name asString })
+]
+
+{ #category : 'accessing' }
+PRCConnection >> exportedCount [
+	"Answer the number of objects currently held by this session on behalf of the peer. Useful for diagnostics; a live application root is independent of this count." ^ objectRegistry size
+]
+
+{ #category : 'private' }
+PRCConnection >> flushCollectedReferences [
+	"Serialize maintenance flushes to avoid duplicate concurrent batches. Acknowledge only IDs and generations accepted by the owner; failed or stale drops remain available for a later retry."
+^ releaseLock critical: [
+    | entries |
+    entries := referenceTracker collectedReferences.
+    1 to: entries size by: 1000 do: [ :start |
+        | batch acknowledged |
+        batch := entries copyFrom: start to: (start + 999 min: entries size).
+        acknowledged := self call: 'Object.drop' with: batch timeoutMilliseconds: 3000.
+        referenceTracker acknowledgeDrops: acknowledged ].
+    entries size ]
+]
+
+{ #category : 'configuration' }
+PRCConnection >> handlersInteractive: interactive bulk: bulk queued: queued nested: nested [
+	"Configure bounded execution before start."
+	scheduler interactive: interactive bulk: bulk queued: queued nested: nested
+]
+
+{ #category : 'initialization' }
 PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
 	socket := aSocket.
 	dispatcher := aDispatcher.
@@ -69,96 +266,39 @@ PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
 	^ self
 ]
 
-{ #category : #initialization }
-PRCConnection >> start [
-	"Both peers write hello before reading it. Sorted endpoint IDs form the same session ID at both ends; version mismatch closes the socket before any application request."
-	| hello |
-	"Both peers write first, then read; neither peer waits for an application request."
-	hello := Dictionary newFrom: {
-		'kind' -> 'hello'. 'version' -> 5. 'endpoint' -> localEndpointId }.
-	[ frame write: hello to: socket.
-		hello := frame readFrom: socket timeoutSeconds: 5.
-		((hello isKindOf: Dictionary) and: [ (hello at: 'kind' ifAbsent: [ nil ]) = 'hello'
-			and: [ (hello at: 'version' ifAbsent: [ nil ]) = 5 ] ])
-			ifFalse: [ self error: 'Incompatible RPC protocol version' ].
-		remoteEndpointId := hello at: 'endpoint' ifAbsent: [ self error: 'Missing RPC endpoint identity' ].
-		(remoteEndpointId isString and: [ remoteEndpointId isEmpty not
-			and: [ remoteEndpointId ~= localEndpointId ] ])
-			ifFalse: [ self error: 'Invalid RPC endpoint identity' ].
-		sessionId := localEndpointId < remoteEndpointId
-			ifTrue: [ localEndpointId , ':' , remoteEndpointId ]
-			ifFalse: [ remoteEndpointId , ':' , localEndpointId ].
-		referenceCodec := PRCReferenceCodec
-			session: sessionId local: localEndpointId remote: remoteEndpointId
-			registry: objectRegistry tracker: referenceTracker.
-		running := true.
-		scheduler start.
-		readerProcess := [ self readLoop ] forkAt: Processor userBackgroundPriority.
-		maintenanceProcess := [ self maintenanceLoop ] forkAt: Processor userBackgroundPriority.
-		^ self ] on: Error do: [ :error |
-			scheduler stop.
-			socket destroy.
-			error pass ]
+{ #category : 'private' }
+PRCConnection >> invoke: anObject selector: selector arguments: arguments timeoutMilliseconds: milliseconds [
+	"Wrap each application argument individually. The argument array and request map are structural; a collection passed as one argument is transferred as one object reference."
+| descriptor parameters |
+descriptor := self referenceFor: anObject.
+self validateRemoteReference: descriptor.
+parameters := Dictionary newFrom: {
+    'receiver' -> descriptor. 'selector' -> selector asString.
+    'arguments' -> (arguments collect: [ :each | PRCValueTransfer on: each ]) }.
+^ self objectFor: (self call: 'Object.invoke' with: parameters timeoutMilliseconds: milliseconds)
 ]
 
-{ #category : #accessing }
-PRCConnection >> dispatcher [
-	"Answer the handlers installed in this image. Register notification and callback names here before asking the peer to send them."
-	^ dispatcher
-]
-
-{ #category : #configuration }
-PRCConnection >> handlersInteractive: interactive bulk: bulk queued: queued nested: nested [
-	"Configure bounded execution before start."
-	scheduler interactive: interactive bulk: bulk queued: queued nested: nested
-]
-
-{ #category : #diagnostics }
-PRCConnection >> diagnostics [
-	"Answer per-session scheduler and reference counters. RPC.diagnostics
-	 returns the same snapshot to the peer."
-	| snapshot |
-	snapshot := scheduler diagnostics.
-	snapshot at: 'pending' put: self pendingCount.
-	snapshot at: 'exported' put: self exportedCount.
-	^ snapshot
-]
-
-{ #category : #accessing }
+{ #category : 'accessing' }
 PRCConnection >> isRunning [
 	^ stateLock critical: [ running ]
 ]
 
-{ #category : #accessing }
-PRCConnection >> pendingCount [
-	^ stateLock critical: [ pending size ]
+{ #category : 'accessing' }
+PRCConnection >> leaseClock: aBlock [
+	objectRegistry clock: aBlock
 ]
 
-{ #category : #accessing }
-PRCConnection >> sessionId [ ^ sessionId ]
-
-{ #category : #accessing }
-PRCConnection >> localEndpointId [ ^ localEndpointId ]
-
-{ #category : #accessing }
-PRCConnection >> remoteEndpointId [ ^ remoteEndpointId ]
-
-{ #category : #accessing }
-PRCConnection >> exportedCount [
-	"Answer the number of objects currently held by this session on behalf of the peer. Useful for diagnostics; a live application root is independent of this count." ^ objectRegistry size ]
-
-{ #category : #accessing }
+{ #category : 'accessing' }
 PRCConnection >> leaseMilliseconds: anInteger [
 	"Opt into a finite owner-side lease for compatibility experiments. Normal sessions retain live references without a time limit, so long pauses do not invalidate them."
 	objectRegistry leaseMilliseconds: anInteger
 ]
 
-{ #category : #accessing }
-PRCConnection >> leaseClock: aBlock [
-	objectRegistry clock: aBlock
+{ #category : 'accessing' }
+PRCConnection >> localEndpointId [ ^ localEndpointId
 ]
 
-{ #category : #accessing }
+{ #category : 'accessing' }
 PRCConnection >> maintenanceIntervalMilliseconds: anInteger [
 	"Set the optional lease-renewal interval in milliseconds (10 through 60000) and wake maintenance. Collected references are checked at least once per bounded maintenance wait, regardless of the renewal interval."
 	(anInteger isInteger and: [ anInteger between: 10 and: 60000 ])
@@ -167,100 +307,7 @@ PRCConnection >> maintenanceIntervalMilliseconds: anInteger [
 	maintenanceWakeup signal
 ]
 
-{ #category : #'private' }
-PRCConnection >> export: anObject [
-	"Explicitly give anObject a stable ID in this session and answer its
-        PRCReference descriptor. The registry roots this object immediately,
-        even if the descriptor is never sent. Release an unused explicit export
-        or close the session. Ordinary invocation results use automatic export
-        instead and do not need this method."
-| identifier |
-(PRCRemoteObject isProxy: anObject) ifTrue: [ ^ self referenceFor: anObject ].
-identifier := stateLock critical: [
-    running ifFalse: [ self error: 'RPC connection closed' ].
-    objectRegistry idFor: anObject ].
-^ PRCReference session: sessionId owner: localEndpointId id: identifier
-    metadata: (Dictionary newFrom: { 'className' -> (PRCRemoteObject localClassOf: anObject) name asString })
-]
-
-{ #category : #references }
-PRCConnection >> objectAtExportedId: anIdentifier [
-	^ stateLock critical: [
-		running ifFalse: [ self error: 'RPC connection closed' ].
-		objectRegistry objectAt: anIdentifier ]
-]
-
-{ #category : #references }
-PRCConnection >> releaseExportedId: anIdentifier [
-	^ stateLock critical: [
-		running ifFalse: [ self error: 'RPC connection closed' ].
-		objectRegistry releaseId: anIdentifier ]
-]
-
-{ #category : #references }
-PRCConnection >> renewExportedIds: identifiers [
-	^ stateLock critical: [
-		running ifFalse: [ self error: 'RPC connection closed' ].
-		objectRegistry renewIds: identifiers ]
-]
-
-{ #category : #'private' }
-PRCConnection >> proxyFor: aReference [
-	"Track each descriptor even when a canonical proxy already exists: every new publication may advance the generation. A one-slot WeakArray holds the cached proxy weakly while the registry operation remains synchronized."
-| descriptor |
-descriptor := self referenceFor: aReference.
-self validateRemoteReference: descriptor.
-referenceTracker track: descriptor.
-^ stateLock critical: [
-    | slot proxy |
-    running ifFalse: [ self error: 'RPC connection closed' ].
-    slot := proxiesById at: descriptor identifier ifAbsentPut: [ WeakArray new: 1 ].
-    proxy := slot at: 1.
-    proxy ifNil: [
-        proxy := PRCRemoteObject on: self reference: descriptor.
-        slot at: 1 put: proxy ].
-    proxy ]
-]
-
-{ #category : #'private' }
-PRCConnection >> collectionFor: aReference [
-	"Build a local paging view from a foreign descriptor or proxy. The view holds the canonical proxy; pageFrom:count: fetches only the requested slice."
-^ PRCRemoteCollection on: self object: (self proxyFor: aReference)
-]
-
-{ #category : #references }
-PRCConnection >> validateRemoteReference: aReference [
-	self validateRemoteReferenceOwnership: aReference.
-	(referenceTracker isRevokedId: aReference identifier)
-		ifTrue: [ self error: 'Released or expired RPC reference' ]
-]
-
-{ #category : #references }
-PRCConnection >> validateRemoteReferenceOwnership: aReference [
-	(aReference isKindOf: PRCReference) ifFalse: [ self error: 'Expected an RPC reference' ].
-	self isRunning ifFalse: [ self error: 'RPC connection closed' ].
-	aReference sessionId = sessionId ifFalse: [ self error: 'Reference belongs to another RPC session' ].
-	aReference ownerId = remoteEndpointId ifFalse: [ self error: 'Reference is not owned by the peer' ]
-]
-
-{ #category : #'private' }
-PRCConnection >> release: aReference timeoutMilliseconds: milliseconds [
-	"Explicitly revoke the peer-owned ID and mark all local aliases unusable.
-        This is for owned resources whose lifetime must end now; closing a view
-        usually just drops its local references and lets GC send Object.drop.
-        A second release of an already revoked local ID answers false."
-| didRelease descriptor |
-descriptor := self referenceFor: aReference.
-self validateRemoteReferenceOwnership: descriptor.
-(referenceTracker isRevokedId: descriptor identifier) ifTrue: [ ^ false ].
-didRelease := self call: 'Object.release' with: (Dictionary newFrom: {
-    'session' -> descriptor sessionId. 'owner' -> descriptor ownerId.
-    'target' -> descriptor identifier }) timeoutMilliseconds: milliseconds.
-referenceTracker revokeId: descriptor identifier.
-^ didRelease
-]
-
-{ #category : #'private' }
+{ #category : 'private' }
 PRCConnection >> maintenanceLoop [
 	"Sweep weak cache slots and optional expired leases every bounded wait; flush collected references independently of lease renewal so a paused image does not lose normal live handles."
 | lastRenewal now |
@@ -277,146 +324,40 @@ lastRenewal := Time millisecondClockValue.
             lastRenewal := now ] ] ]
 ]
 
-{ #category : #maintenance }
-PRCConnection >> renewTrackedReferences [
-	| identifiers |
-	identifiers := referenceTracker liveIds.
-	1 to: identifiers size by: 1000 do: [ :start |
-		| batch response |
-		batch := identifiers copyFrom: start to: (start + 999 min: identifiers size).
-		response := self call: 'Object.renew' with: (Dictionary newFrom: {
-			'ids' -> batch }) timeoutMilliseconds: 3000.
-		(response at: 'missing') do: [ :identifier | referenceTracker revokeId: identifier ] ]
-]
-
-{ #category : #maintenance }
-PRCConnection >> sweepExpiredExports [
-	^ objectRegistry sweepExpired
-]
-
-{ #category : #accessing }
-PRCConnection >> onClose: aBlock [
-	"Replace the single close callback. The server uses it to remove this session from its list. Use addOnClose: to compose cleanup for services without replacing an existing callback."
-	onClose := aBlock
-]
-
-{ #category : #accessing }
-PRCConnection >> addOnClose: aBlock [
-	"Append a close callback without losing earlier callbacks. If the session has already closed, run the block immediately; otherwise it runs once at close."
-	| alreadyClosed previous |
-	alreadyClosed := stateLock critical: [
-		running ifFalse: [ true ] ifTrue: [
-			previous := onClose.
-			onClose := previous ifNil: [ aBlock ] ifNotNil: [
-				[ previous value. aBlock value ] ].
-			false ] ].
-	alreadyClosed ifTrue: [ aBlock value ]
-]
-
-{ #category : #'private' }
-PRCConnection >> request: methodName with: parameters [
-	"Allocate a request ID, register a pending completion, and send the raw RPC operation. Answer the pending call without waiting; call:with:timeoutMilliseconds: provides the synchronous API."
-	^ self request: methodName with: parameters lane: (
-		(#('Tests.run' 'Debug.startTest' 'Classes.open' 'Packages.open'
-			'Methods.open' 'Methods.protocols') includes: methodName)
-			ifTrue: [ 'bulk' ] ifFalse: [ 'interactive' ])
-]
-
-{ #category : #sending }
-PRCConnection >> request: methodName with: parameters lane: lane [
-	"Use bulk for slow operations; the ordinary object path is interactive."
-| call identifier message |
-(#('interactive' 'bulk') includes: lane) ifFalse: [ self error: 'Invalid RPC request lane' ].
-call := PRCPendingCall new.
-identifier := stateLock critical: [
-    running ifFalse: [ self error: 'RPC connection closed' ].
-    nextId := nextId + 1.
-    pending at: nextId put: call.
-    nextId ].
-call identifier: identifier.
-message := Dictionary newFrom: {
-    't' -> 0. 'id' -> identifier. 'm' -> methodName. 'p' -> parameters.
-    'lane' -> lane. 'depth' -> scheduler outgoingDepth }.
-[ self send: message ] on: Error do: [ :error |
-    self removePending: call.
-    call failWith: error messageText.
-    error pass ].
-^ call
-]
-
-{ #category : #sending }
-PRCConnection >> call: methodName with: parameters timeoutMilliseconds: milliseconds [
-	"Send a named RPC operation to the peer and wait for its reply.
-        The peer must register that name on its dispatcher. A timeout cancels
-        queued work when possible; it does not interrupt a handler already running
-        in the other image. Explicit service results keep reference descriptors;
-        ordinary proxy sends use invoke:selector:arguments:timeoutMilliseconds:
-        to convert an application result to its local proxy.
-
-        remote call: 'ping' with: nil timeoutMilliseconds: 3000."
-	| call |
-	call := self request: methodName with: parameters.
-	^ [ call waitForMilliseconds: milliseconds ] on: Error do: [ :error |
-		(self removePending: call) ifTrue: [ self sendCancellationFor: call identifier ].
-		error pass ]
-]
-
-{ #category : #sending }
-PRCConnection >> call: methodName with: parameters timeoutMilliseconds: milliseconds lane: lane [
-	"Choose interactive or bulk explicitly for a named operation."
-	| call |
-	call := self request: methodName with: parameters lane: lane.
-	^ [ call waitForMilliseconds: milliseconds ] on: Error do: [ :error |
-		(self removePending: call) ifTrue: [ self sendCancellationFor: call identifier ].
-		error pass ]
-]
-
-{ #category : #cancellation }
-PRCConnection >> cancelRequest: aCall [
-	"Stop queued work on the peer when possible. Running work is allowed to
-	 finish, but its response is discarded."
-	(self removePending: aCall) ifFalse: [ ^ false ].
-	aCall failWith: 'Canceled: RPC request canceled'.
-	self sendCancellationFor: aCall identifier.
-	^ true
-]
-
-{ #category : #'private' }
-PRCConnection >> sendCancellationFor: identifier [
-	[ self send: (Dictionary newFrom: { 't' -> 3. 'id' -> identifier }) ]
-		on: Error do: [ :ignored | ]
-]
-
-{ #category : #'private' }
+{ #category : 'private' }
 PRCConnection >> notify: methodName with: parameters [
 	"Send a one-way operation without allocating a pending call or waiting for a reply. The peer dispatches it in a handler process and does not return handler errors."
 self send: (Dictionary newFrom: { 't' -> 2. 'm' -> methodName.
 	'p' -> parameters. 'depth' -> scheduler outgoingDepth. 'lane' -> 'interactive' })
 ]
 
-{ #category : #'private' }
-PRCConnection >> send: message [
-	"Serialize whole frames under sendLock. Record publications while encoding; undo them if bytes cannot be produced. Once writing starts, a socket error closes the session because delivery is uncertain."
-sendLock critical: [
-    | publications bytes |
-    self isRunning ifFalse: [ self error: 'RPC connection closed' ].
-    publications := Dictionary new.
-    [ bytes := frame encodedBytesFor: (referenceCodec encode: message publications: publications) ]
-        on: Error do: [ :error |
-            objectRegistry rollbackPublications: publications.
-            error pass ].
-    [ frame writeBytes: bytes to: socket ] on: Error do: [ :error |
-        self closeWithReason: error messageText.
-        error pass ] ]
+{ #category : 'references' }
+PRCConnection >> objectAtExportedId: anIdentifier [
+	^ stateLock critical: [
+		running ifFalse: [ self error: 'RPC connection closed' ].
+		objectRegistry objectAt: anIdentifier ]
 ]
 
-{ #category : #receiving }
-PRCConnection >> readLoop [
-	[ [ self isRunning ] whileTrue: [ self processMessage: (frame readFrom: socket) ] ]
-		on: Error do: [ :error | self closeWithReason: error messageText ]
+{ #category : 'private' }
+PRCConnection >> objectFor: aValue [
+	"Turn a foreign PRCReference into this session’s canonical local proxy. Leave copied values and existing proxies alone; object-level results and paged items use this conversion."
+(PRCRemoteObject isProxy: aValue) ifTrue: [ ^ aValue ].
+^ (PRCObjectService isInstance: aValue of: PRCReference)
+    ifTrue: [ self proxyFor: aValue ] ifFalse: [ aValue ]
 ]
 
-{ #category : #'private' }
+{ #category : 'accessing' }
+PRCConnection >> onClose: aBlock [
+	"Replace the single close callback. The server uses it to remove this session from its list. Use addOnClose: to compose cleanup for services without replacing an existing callback."
+	onClose := aBlock
+]
+
+{ #category : 'accessing' }
+PRCConnection >> pendingCount [
+	^ stateLock critical: [ pending size ]
+]
+
+{ #category : 'private' }
 PRCConnection >> processMessage: message [
 	"Decode on the reader to pin receivers and observe late replies. Admit
 	 requests to bounded workers; never run application code on this process."
@@ -481,7 +422,7 @@ status = #depth ifTrue: [
 	self sendError: 'RPC callback depth exceeded' code: 'CallbackDepth' request: identifier ]
 ]
 
-{ #category : #'private' }
+{ #category : 'private' }
 PRCConnection >> processScheduled: job [
 	| identifier |
 	(job at: 'kind') = 2 ifTrue: [
@@ -493,23 +434,66 @@ PRCConnection >> processScheduled: job [
 	self answerRequest: identifier method: (job at: 'm') parameters: (job at: 'p')
 ]
 
-{ #category : #'private' }
-PRCConnection >> answerRequest: identifier method: method parameters: parameters [
-| result failure |
-[ result := dispatcher dispatch: method with: parameters in: self ]
-    on: Error do: [ :error | failure := error messageText ].
-(scheduler isCancelled: identifier) ifTrue: [ ^ self ].
-[ failure ifNotNil: [ self sendError: failure code: 'HandlerError' request: identifier ]
-    ifNil: [
-        [ self send: (Dictionary newFrom: { 't' -> 1. 'id' -> identifier. 'ok' -> true. 'r' -> result }) ]
-            on: Error do: [ :error |
-                self isRunning ifTrue: [
-                        self sendError: error messageText
-                        code: 'ResultEncoding' request: identifier ] ] ] ]
-    on: Error do: [ :ignored | ]
+{ #category : 'private' }
+PRCConnection >> proxyFor: aReference [
+	"Track each descriptor even when a canonical proxy already exists: every new publication may advance the generation. A one-slot WeakArray holds the cached proxy weakly while the registry operation remains synchronized."
+| descriptor |
+descriptor := self referenceFor: aReference.
+self validateRemoteReference: descriptor.
+referenceTracker track: descriptor.
+^ stateLock critical: [
+    | slot proxy |
+    running ifFalse: [ self error: 'RPC connection closed' ].
+    slot := proxiesById at: descriptor identifier ifAbsentPut: [ WeakArray new: 1 ].
+    proxy := slot at: 1.
+    proxy ifNil: [
+        proxy := PRCRemoteObject on: self reference: descriptor.
+        slot at: 1 put: proxy ].
+    proxy ]
 ]
 
-{ #category : #receiving }
+{ #category : 'receiving' }
+PRCConnection >> readLoop [
+	[ [ self isRunning ] whileTrue: [ self processMessage: (frame readFrom: socket) ] ]
+		on: Error do: [ :error | self closeWithReason: error messageText ]
+]
+
+{ #category : 'private' }
+PRCConnection >> referenceFor: anObject [
+	"Answer the underlying descriptor when anObject is a PRCRemoteObject; otherwise answer the argument unchanged. This does not export a local object or convert one into a proxy."
+^ (PRCRemoteObject isProxy: anObject)
+    ifTrue: [ anObject prcReference ] ifFalse: [ anObject ]
+]
+
+{ #category : 'private' }
+PRCConnection >> release: aReference timeoutMilliseconds: milliseconds [
+	"Explicitly revoke the peer-owned ID and mark all local aliases unusable.
+        This is for owned resources whose lifetime must end now; closing a view
+        usually just drops its local references and lets GC send Object.drop.
+        A second release of an already revoked local ID answers false."
+| didRelease descriptor |
+descriptor := self referenceFor: aReference.
+self validateRemoteReferenceOwnership: descriptor.
+(referenceTracker isRevokedId: descriptor identifier) ifTrue: [ ^ false ].
+didRelease := self call: 'Object.release' with: (Dictionary newFrom: {
+    'session' -> descriptor sessionId. 'owner' -> descriptor ownerId.
+    'target' -> descriptor identifier }) timeoutMilliseconds: milliseconds.
+referenceTracker revokeId: descriptor identifier.
+^ didRelease
+]
+
+{ #category : 'references' }
+PRCConnection >> releaseExportedId: anIdentifier [
+	^ stateLock critical: [
+		running ifFalse: [ self error: 'RPC connection closed' ].
+		objectRegistry releaseId: anIdentifier ]
+]
+
+{ #category : 'accessing' }
+PRCConnection >> remoteEndpointId [ ^ remoteEndpointId
+]
+
+{ #category : 'receiving' }
 PRCConnection >> removePending: aCall [
 	^ stateLock critical: [
 		(pending at: aCall identifier ifAbsent: [ nil ]) == aCall
@@ -517,69 +501,126 @@ PRCConnection >> removePending: aCall [
 			ifFalse: [ false ] ]
 ]
 
-{ #category : #lifecycle }
-PRCConnection >> close [
-	"Close the session, revoke its exported roots, fail outstanding callers, and run close callbacks. Server stop and socket loss also lead to this cleanup."
-	self closeWithReason: 'RPC connection closed'
+{ #category : 'references' }
+PRCConnection >> renewExportedIds: identifiers [
+	^ stateLock critical: [
+		running ifFalse: [ self error: 'RPC connection closed' ].
+		objectRegistry renewIds: identifiers ]
 ]
 
-{ #category : #lifecycle }
-PRCConnection >> closeWithReason: reason [
-	"Change state and clear every session-owned root exactly once; destroy the socket to unblock reads and fail all pending callers outside stateLock. Run close callbacks only for a previously open session."
-	| outstanding wasOpen |
-	outstanding := stateLock critical: [
-		| values |
-		wasOpen := running.
-		running := false.
-		values := pending values asArray.
-		pending removeAll.
-		objectRegistry clear.
-		referenceTracker clear.
-		proxiesById removeAll.
-		values ].
-	socket destroy.
-	scheduler stop.
-	maintenanceWakeup signal.
-	outstanding do: [ :call | call failWith: reason ].
-	wasOpen ifTrue: [ onClose ifNotNil: [ onClose value ] ]
+{ #category : 'maintenance' }
+PRCConnection >> renewTrackedReferences [
+	| identifiers |
+	identifiers := referenceTracker liveIds.
+	1 to: identifiers size by: 1000 do: [ :start |
+		| batch response |
+		batch := identifiers copyFrom: start to: (start + 999 min: identifiers size).
+		response := self call: 'Object.renew' with: (Dictionary newFrom: {
+			'ids' -> batch }) timeoutMilliseconds: 3000.
+		(response at: 'missing') do: [ :identifier | referenceTracker revokeId: identifier ] ]
 ]
 
-{ #category : #'private' }
-PRCConnection >> referenceFor: anObject [
-	"Answer the underlying descriptor when anObject is a PRCRemoteObject; otherwise answer the argument unchanged. This does not export a local object or convert one into a proxy."
-^ (PRCRemoteObject isProxy: anObject)
-    ifTrue: [ anObject prcReference ] ifFalse: [ anObject ]
+{ #category : 'private' }
+PRCConnection >> request: methodName with: parameters [
+	"Allocate a request ID, register a pending completion, and send the raw RPC operation. Answer the pending call without waiting; call:with:timeoutMilliseconds: provides the synchronous API."
+	^ self request: methodName with: parameters lane: (
+		(#('Tests.run' 'Debug.startTest' 'Classes.open' 'Packages.open'
+			'Methods.open' 'Methods.protocols') includes: methodName)
+			ifTrue: [ 'bulk' ] ifFalse: [ 'interactive' ])
 ]
 
-{ #category : #'private' }
-PRCConnection >> objectFor: aValue [
-	"Turn a foreign PRCReference into this session’s canonical local proxy. Leave copied values and existing proxies alone; object-level results and paged items use this conversion."
-(PRCRemoteObject isProxy: aValue) ifTrue: [ ^ aValue ].
-^ (PRCObjectService isInstance: aValue of: PRCReference)
-    ifTrue: [ self proxyFor: aValue ] ifFalse: [ aValue ]
+{ #category : 'sending' }
+PRCConnection >> request: methodName with: parameters lane: lane [
+	"Use bulk for slow operations; the ordinary object path is interactive."
+| call identifier message |
+(#('interactive' 'bulk') includes: lane) ifFalse: [ self error: 'Invalid RPC request lane' ].
+call := PRCPendingCall new.
+identifier := stateLock critical: [
+    running ifFalse: [ self error: 'RPC connection closed' ].
+    nextId := nextId + 1.
+    pending at: nextId put: call.
+    nextId ].
+call identifier: identifier.
+message := Dictionary newFrom: {
+    't' -> 0. 'id' -> identifier. 'm' -> methodName. 'p' -> parameters.
+    'lane' -> lane. 'depth' -> scheduler outgoingDepth }.
+[ self send: message ] on: Error do: [ :error |
+    self removePending: call.
+    call failWith: error messageText.
+    error pass ].
+^ call
 ]
 
-{ #category : #'private' }
-PRCConnection >> environment [
-	"Bootstrap the target Smalltalk globals as a proxy without a catalog.
-        For example, (remote environment at: #OrderedCollection) new constructs
-        an object in the target image. The root is scoped to this connection."
-^ self objectFor: (self call: 'Object.root' with: nil timeoutMilliseconds: 3000)
+{ #category : 'private' }
+PRCConnection >> send: message [
+	"Serialize whole frames under sendLock. Record publications while encoding; undo them if bytes cannot be produced. Once writing starts, a socket error closes the session because delivery is uncertain."
+sendLock critical: [
+    | publications bytes |
+    self isRunning ifFalse: [ self error: 'RPC connection closed' ].
+    publications := Dictionary new.
+    [ bytes := frame encodedBytesFor: (referenceCodec encode: message publications: publications) ]
+        on: Error do: [ :error |
+            objectRegistry rollbackPublications: publications.
+            error pass ].
+    [ frame writeBytes: bytes to: socket ] on: Error do: [ :error |
+        self closeWithReason: error messageText.
+        error pass ] ]
 ]
 
-{ #category : #'private' }
-PRCConnection >> invoke: anObject selector: selector arguments: arguments timeoutMilliseconds: milliseconds [
-	"Wrap each application argument individually. The argument array and request map are structural; a collection passed as one argument is transferred as one object reference."
-| descriptor parameters |
-descriptor := self referenceFor: anObject.
-self validateRemoteReference: descriptor.
-parameters := Dictionary newFrom: {
-    'receiver' -> descriptor. 'selector' -> selector asString.
-    'arguments' -> (arguments collect: [ :each | PRCValueTransfer on: each ]) }.
-^ self objectFor: (self call: 'Object.invoke' with: parameters timeoutMilliseconds: milliseconds)
+{ #category : 'private' }
+PRCConnection >> sendCancellationFor: identifier [
+	[ self send: (Dictionary newFrom: { 't' -> 3. 'id' -> identifier }) ]
+		on: Error do: [ :ignored | ]
 ]
 
-{ #category : #'private' }
+{ #category : 'private' }
+PRCConnection >> sendError: message code: code request: identifier [
+self send: (Dictionary newFrom: { 't' -> 1. 'id' -> identifier. 'ok' -> false.
+    'e' -> (Dictionary newFrom: { 'code' -> code. 'message' -> message }) })
+]
+
+{ #category : 'accessing' }
+PRCConnection >> sessionId [ ^ sessionId
+]
+
+{ #category : 'initialization' }
+PRCConnection >> start [
+	"Both peers write hello before reading it. Sorted endpoint IDs form the same session ID at both ends; version mismatch closes the socket before any application request."
+	| hello |
+	"Both peers write first, then read; neither peer waits for an application request."
+	hello := Dictionary newFrom: {
+		'kind' -> 'hello'. 'version' -> 5. 'endpoint' -> localEndpointId }.
+	[ frame write: hello to: socket.
+		hello := frame readFrom: socket timeoutSeconds: 5.
+		((hello isKindOf: Dictionary) and: [ (hello at: 'kind' ifAbsent: [ nil ]) = 'hello'
+			and: [ (hello at: 'version' ifAbsent: [ nil ]) = 5 ] ])
+			ifFalse: [ self error: 'Incompatible RPC protocol version' ].
+		remoteEndpointId := hello at: 'endpoint' ifAbsent: [ self error: 'Missing RPC endpoint identity' ].
+		(remoteEndpointId isString and: [ remoteEndpointId isEmpty not
+			and: [ remoteEndpointId ~= localEndpointId ] ])
+			ifFalse: [ self error: 'Invalid RPC endpoint identity' ].
+		sessionId := localEndpointId < remoteEndpointId
+			ifTrue: [ localEndpointId , ':' , remoteEndpointId ]
+			ifFalse: [ remoteEndpointId , ':' , localEndpointId ].
+		referenceCodec := PRCReferenceCodec
+			session: sessionId local: localEndpointId remote: remoteEndpointId
+			registry: objectRegistry tracker: referenceTracker.
+		running := true.
+		scheduler start.
+		readerProcess := [ self readLoop ] forkAt: Processor userBackgroundPriority.
+		maintenanceProcess := [ self maintenanceLoop ] forkAt: Processor userBackgroundPriority.
+		^ self ] on: Error do: [ :error |
+			scheduler stop.
+			socket destroy.
+			error pass ]
+]
+
+{ #category : 'maintenance' }
+PRCConnection >> sweepExpiredExports [
+	^ objectRegistry sweepExpired
+]
+
+{ #category : 'private' }
 PRCConnection >> sweepProxyCache [
 ^ stateLock critical: [
     | dead |
@@ -588,29 +629,17 @@ PRCConnection >> sweepProxyCache [
     dead size ]
 ]
 
-{ #category : #'private' }
-PRCConnection >> flushCollectedReferences [
-	"Serialize maintenance flushes to avoid duplicate concurrent batches. Acknowledge only IDs and generations accepted by the owner; failed or stale drops remain available for a later retry."
-^ releaseLock critical: [
-    | entries |
-    entries := referenceTracker collectedReferences.
-    1 to: entries size by: 1000 do: [ :start |
-        | batch acknowledged |
-        batch := entries copyFrom: start to: (start + 999 min: entries size).
-        acknowledged := self call: 'Object.drop' with: batch timeoutMilliseconds: 3000.
-        referenceTracker acknowledgeDrops: acknowledged ].
-    entries size ]
+{ #category : 'references' }
+PRCConnection >> validateRemoteReference: aReference [
+	self validateRemoteReferenceOwnership: aReference.
+	(referenceTracker isRevokedId: aReference identifier)
+		ifTrue: [ self error: 'Released or expired RPC reference' ]
 ]
 
-{ #category : #'private' }
-PRCConnection >> sendError: message code: code request: identifier [
-self send: (Dictionary newFrom: { 't' -> 1. 'id' -> identifier. 'ok' -> false.
-    'e' -> (Dictionary newFrom: { 'code' -> code. 'message' -> message }) })
-]
-
-{ #category : #'private' }
-PRCConnection >> dropExportedReferences: entries [
-^ stateLock critical: [
-    running ifFalse: [ self error: 'RPC connection closed' ].
-    objectRegistry dropReferences: entries ]
+{ #category : 'references' }
+PRCConnection >> validateRemoteReferenceOwnership: aReference [
+	(aReference isKindOf: PRCReference) ifFalse: [ self error: 'Expected an RPC reference' ].
+	self isRunning ifFalse: [ self error: 'RPC connection closed' ].
+	aReference sessionId = sessionId ifFalse: [ self error: 'Reference belongs to another RPC session' ].
+	aReference ownerId = remoteEndpointId ifFalse: [ self error: 'Reference is not owned by the peer' ]
 ]

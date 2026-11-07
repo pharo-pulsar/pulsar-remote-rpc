@@ -1,18 +1,35 @@
-"One target-side pause holding a live failure context and the owning session. The SUnit worker waits on a semaphore for an explicit release or bounded timeout. Only PRCDebugService should expose stack inspection: it checks session ownership and removes the stop before release. Disconnect releases all stops belonging to its session."
+"
+One target-side pause holding a live failure context and the owning session. The SUnit worker waits on a semaphore for an explicit release or bounded timeout. Only PRCDebugService should expose stack inspection: it checks session ownership and removes the stop before release. Disconnect releases all stops belonging to its session.
+"
 Class {
-	#name : #PRCDebugStop,
-	#superclass : #Object,
-	#instVars : [ 'identifier', 'session', 'context', 'wake', 'lock', 'active' ],
-	#category : #'PulsarRemoteRPC-Debug',
-	#package : #PulsarRemoteRPC
+	#name : 'PRCDebugStop',
+	#superclass : 'Object',
+	#instVars : [
+		'identifier',
+		'session',
+		'context',
+		'wake',
+		'lock',
+		'active'
+	],
+	#category : 'PulsarRemoteRPC',
+	#package : 'PulsarRemoteRPC'
 }
 
-{ #category : #'instance creation' }
+{ #category : 'instance creation' }
 PRCDebugStop class >> identifier: aString session: aSession context: aContext [
 	^ self new initializeIdentifier: aString session: aSession context: aContext
 ]
 
-{ #category : #initialization }
+{ #category : 'accessing' }
+PRCDebugStop >> context [ ^ context
+]
+
+{ #category : 'accessing' }
+PRCDebugStop >> identifier [ ^ identifier
+]
+
+{ #category : 'initialization' }
 PRCDebugStop >> initializeIdentifier: aString session: aSession context: aContext [
 	identifier := aString.
 	session := aSession.
@@ -23,16 +40,7 @@ PRCDebugStop >> initializeIdentifier: aString session: aSession context: aContex
 	^ self
 ]
 
-{ #category : #accessing }
-PRCDebugStop >> identifier [ ^ identifier ]
-
-{ #category : #accessing }
-PRCDebugStop >> session [ ^ session ]
-
-{ #category : #accessing }
-PRCDebugStop >> context [ ^ context ]
-
-{ #category : #lifecycle }
+{ #category : 'lifecycle' }
 PRCDebugStop >> release [
 	^ lock critical: [
 		active ifFalse: [ false ] ifTrue: [
@@ -41,7 +49,11 @@ PRCDebugStop >> release [
 			true ] ]
 ]
 
-{ #category : #lifecycle }
+{ #category : 'accessing' }
+PRCDebugStop >> session [ ^ session
+]
+
+{ #category : 'lifecycle' }
 PRCDebugStop >> waitForMilliseconds: milliseconds [
 	^ wake waitTimeoutMilliseconds: milliseconds
 ]

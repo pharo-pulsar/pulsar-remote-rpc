@@ -1,18 +1,22 @@
-"SUnit TestResult subclass used by PRCTestService to report each completed case. runCase: preserves normal SUnit execution and calls the installed progress block after the case finishes, so clients can receive incremental Tests.progress notifications."
+"
+SUnit TestResult subclass used by PRCTestService to report each completed case. runCase: preserves normal SUnit execution and calls the installed progress block after the case finishes, so clients can receive incremental Tests.progress notifications.
+"
 Class {
-	#name : #PRCProgressTestResult,
-	#superclass : #TestResult,
-	#instVars : [ 'onCaseFinished' ],
-	#category : #'PulsarRemoteRPC-Tests',
-	#package : #PulsarRemoteRPC
+	#name : 'PRCProgressTestResult',
+	#superclass : 'TestResult',
+	#instVars : [
+		'onCaseFinished'
+	],
+	#category : 'PulsarRemoteRPC',
+	#package : 'PulsarRemoteRPC'
 }
 
-{ #category : #accessing }
+{ #category : 'accessing' }
 PRCProgressTestResult >> onCaseFinished: aBlock [
 	onCaseFinished := aBlock
 ]
 
-{ #category : #running }
+{ #category : 'running' }
 PRCProgressTestResult >> runCase: aTestCase [
 	super runCase: aTestCase.
 	onCaseFinished ifNotNil: [ onCaseFinished value: aTestCase value: self ]

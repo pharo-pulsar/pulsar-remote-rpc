@@ -1,31 +1,23 @@
-"The local completion cell for one request ID. A waiter blocks on a semaphore until a response, failure, timeout, or connection close. PRCConnection removes timed-out calls from pending; a late reply is still decoded to observe and eventually drop any foreign references in its result."
+"
+The local completion cell for one request ID. A waiter blocks on a semaphore until a response, failure, timeout, or connection close. PRCConnection removes timed-out calls from pending; a late reply is still decoded to observe and eventually drop any foreign references in its result.
+"
 Class {
-	#name : #PRCPendingCall,
-	#superclass : #Object,
-	#instVars : [ 'semaphore', 'completed', 'value', 'failure', 'lock', 'identifier' ],
-	#category : #'PulsarRemoteRPC-Session',
-	#package : #PulsarRemoteRPC
+	#name : 'PRCPendingCall',
+	#superclass : 'Object',
+	#instVars : [
+		'semaphore',
+		'completed',
+		'value',
+		'failure',
+		'lock',
+		'identifier',
+		'description'
+	],
+	#category : 'PulsarRemoteRPC',
+	#package : 'PulsarRemoteRPC'
 }
 
-{ #category : #initialization }
-PRCPendingCall >> initialize [
-	super initialize.
-	semaphore := Semaphore new.
-	lock := Mutex new.
-	completed := false
-]
-
-{ #category : #accessing }
-PRCPendingCall >> identifier [
-	^ identifier
-]
-
-{ #category : #accessing }
-PRCPendingCall >> identifier: anInteger [
-	identifier := anInteger
-]
-
-{ #category : #completion }
+{ #category : 'completion' }
 PRCPendingCall >> completeWith: aValue [
 	lock critical: [
 		completed ifFalse: [
@@ -34,7 +26,7 @@ PRCPendingCall >> completeWith: aValue [
 			semaphore signal ] ]
 ]
 
-{ #category : #completion }
+{ #category : 'completion' }
 PRCPendingCall >> failWith: aMessage [
 	lock critical: [
 		completed ifFalse: [
@@ -43,7 +35,25 @@ PRCPendingCall >> failWith: aMessage [
 			semaphore signal ] ]
 ]
 
-{ #category : #waiting }
+{ #category : 'accessing' }
+PRCPendingCall >> identifier [
+	^ identifier
+]
+
+{ #category : 'accessing' }
+PRCPendingCall >> identifier: anInteger [
+	identifier := anInteger
+]
+
+{ #category : 'initialization' }
+PRCPendingCall >> initialize [
+	super initialize.
+	semaphore := Semaphore new.
+	lock := Mutex new.
+	completed := false
+]
+
+{ #category : 'waiting' }
 PRCPendingCall >> waitForMilliseconds: milliseconds [
 	"Wait for a response or failure up to the specified timeout. PRCConnection
 	 removes a timed-out pending call and cancels queued work at the peer;

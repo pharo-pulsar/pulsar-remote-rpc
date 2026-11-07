@@ -1,40 +1,70 @@
-"Strong owner-side table from per-session integer ID to exported object, with identity reverse lookup. Normal automatic exports stay alive until the receiving side reports that its last reachable reference was collected, or the session closes. An explicit export is pinned even before it is sent; release it if transmission never happens. A separate opt-in lease mode exists for compatibility, but default lifetime has no pause-sensitive timeout.
+"
+Strong owner-side table from per-session integer ID to exported object, with identity reverse lookup. Normal automatic exports stay alive until the receiving side reports that its last reachable reference was collected, or the session closes. An explicit export is pinned even before it is sent; release it if transmission never happens. A separate opt-in lease mode exists for compatibility, but default lifetime has no pause-sensitive timeout.
 
-Each publication advances an ID generation. A queued Object.drop carries the generation observed by the client and only removes a matching current publication. Encoding failures roll back that publication without removing older explicit holds. Releasing the registry entry removes only this session's root; another application root may still retain the object."
+Each publication advances an ID generation. A queued Object.drop carries the generation observed by the client and only removes a matching current publication. Encoding failures roll back that publication without removing older explicit holds. Releasing the registry entry removes only this session's root; another application root may still retain the object.
+"
 Class {
-	#name : #PRCObjectRegistry,
-	#superclass : #Object,
-	#instVars : [ 'objectsById', 'idsByObject', 'lastRenewedById', 'generationsById', 'explicitIds', 'nextId', 'nextGeneration', 'lock', 'clock', 'leaseMilliseconds' ],
-	#category : #'PulsarRemoteRPC-References',
-	#package : #PulsarRemoteRPC
+	#name : 'PRCObjectRegistry',
+	#superclass : 'Object',
+	#instVars : [
+		'objectsById',
+		'idsByObject',
+		'lastRenewedById',
+		'generationsById',
+		'explicitIds',
+		'nextId',
+		'nextGeneration',
+		'lock',
+		'clock',
+		'leaseMilliseconds'
+	],
+	#category : 'PulsarRemoteRPC',
+	#package : 'PulsarRemoteRPC'
 }
 
-{ #category : #'private' }
-PRCObjectRegistry >> initialize [
-super initialize.
-objectsById := Dictionary new.
-idsByObject := IdentityDictionary new.
-lastRenewedById := Dictionary new.
-generationsById := Dictionary new.
-explicitIds := Set new.
-nextId := 0.
-nextGeneration := 0.
-lock := Mutex new.
-clock := [ Time millisecondClockValue ].
-leaseMilliseconds := nil
-]
-
-{ #category : #'private' }
-PRCObjectRegistry >> idFor: anObject [
-^ self idFor: anObject explicit: true
-]
-
-{ #category : #'private' }
+{ #category : 'private' }
 PRCObjectRegistry >> automaticIdFor: anObject [
 ^ self idFor: anObject explicit: false
 ]
 
-{ #category : #'private' }
+{ #category : 'private' }
+PRCObjectRegistry >> clear [
+lock critical: [ objectsById removeAll. idsByObject removeAll.
+    lastRenewedById removeAll. generationsById removeAll. explicitIds removeAll ]
+]
+
+{ #category : 'private' }
+PRCObjectRegistry >> clock: aBlock [
+lock critical: [ clock := aBlock ]
+]
+
+{ #category : 'private' }
+PRCObjectRegistry >> dropReferences: references [
+	"Acknowledge missing IDs and matching generations. Ignore a stale generation without acknowledging it, so the client keeps the newer reference live."
+^ lock critical: [
+    | acknowledged |
+    acknowledged := OrderedCollection new.
+    references do: [ :entry |
+        | generation |
+        generation := generationsById at: entry first ifAbsent: [ nil ].
+        (generation isNil or: [ generation = entry second ]) ifTrue: [
+            generation ifNotNil: [ self removeIdUnlocked: entry first ].
+            acknowledged add: entry ] ].
+    acknowledged asArray ]
+]
+
+{ #category : 'private' }
+PRCObjectRegistry >> expiredId: anIdentifier at: now [
+leaseMilliseconds ifNil: [ ^ false ].
+^ (Time milliseconds: now since: (lastRenewedById at: anIdentifier)) >= leaseMilliseconds
+]
+
+{ #category : 'private' }
+PRCObjectRegistry >> idFor: anObject [
+^ self idFor: anObject explicit: true
+]
+
+{ #category : 'private' }
 PRCObjectRegistry >> idFor: anObject explicit: explicit [
 	"Use object identity, not equality. An explicit export remains pinned even if frame encoding later fails; automatic exports may be rolled back before publication."
 ^ lock critical: [
@@ -55,7 +85,29 @@ PRCObjectRegistry >> idFor: anObject explicit: explicit [
     identifier ]
 ]
 
-{ #category : #'private' }
+{ #category : 'private' }
+PRCObjectRegistry >> initialize [
+super initialize.
+objectsById := Dictionary new.
+idsByObject := IdentityDictionary new.
+lastRenewedById := Dictionary new.
+generationsById := Dictionary new.
+explicitIds := Set new.
+nextId := 0.
+nextGeneration := 0.
+lock := Mutex new.
+clock := [ Time millisecondClockValue ].
+leaseMilliseconds := nil
+]
+
+{ #category : 'private' }
+PRCObjectRegistry >> leaseMilliseconds: anInteger [
+(anInteger isInteger and: [ anInteger between: 1 and: 600000 ])
+    ifFalse: [ self error: 'Invalid RPC lease duration' ].
+lock critical: [ leaseMilliseconds := anInteger ]
+]
+
+{ #category : 'private' }
 PRCObjectRegistry >> objectAt: anIdentifier [
 ^ lock critical: [
     | now |
@@ -69,7 +121,7 @@ PRCObjectRegistry >> objectAt: anIdentifier [
     objectsById at: anIdentifier ]
 ]
 
-{ #category : #'private' }
+{ #category : 'private' }
 PRCObjectRegistry >> publishId: identifier into: publications [
 	"Assign one generation per ID per outgoing frame and remember its previous generation for rollback. Re-publication makes any in-flight older drop harmless."
 ^ lock critical: [
@@ -84,51 +136,15 @@ PRCObjectRegistry >> publishId: identifier into: publications [
     entry second ]
 ]
 
-{ #category : #'private' }
-PRCObjectRegistry >> rollbackPublications: publications [
-	"Only roll back if this frame still owns the current generation. Remove a never-published automatic export; preserve explicit exports and previous published generations."
-lock critical: [
-    publications keysAndValuesDo: [ :identifier :entry |
-        (generationsById at: identifier ifAbsent: [ nil ]) = entry second ifTrue: [
-            (entry first = 0 and: [ (explicitIds includes: identifier) not ])
-                ifTrue: [ self removeIdUnlocked: identifier ]
-                ifFalse: [ generationsById at: identifier put: entry first ] ] ] ]
-]
-
-{ #category : #'private' }
-PRCObjectRegistry >> dropReferences: references [
-	"Acknowledge missing IDs and matching generations. Ignore a stale generation without acknowledging it, so the client keeps the newer reference live."
+{ #category : 'private' }
+PRCObjectRegistry >> releaseId: identifier [
 ^ lock critical: [
-    | acknowledged |
-    acknowledged := OrderedCollection new.
-    references do: [ :entry |
-        | generation |
-        generation := generationsById at: entry first ifAbsent: [ nil ].
-        (generation isNil or: [ generation = entry second ]) ifTrue: [
-            generation ifNotNil: [ self removeIdUnlocked: entry first ].
-            acknowledged add: entry ] ].
-    acknowledged asArray ]
+    (objectsById includesKey: identifier)
+        ifTrue: [ self removeIdUnlocked: identifier. true ]
+        ifFalse: [ false ] ]
 ]
 
-{ #category : #'private' }
-PRCObjectRegistry >> leaseMilliseconds: anInteger [
-(anInteger isInteger and: [ anInteger between: 1 and: 600000 ])
-    ifFalse: [ self error: 'Invalid RPC lease duration' ].
-lock critical: [ leaseMilliseconds := anInteger ]
-]
-
-{ #category : #'private' }
-PRCObjectRegistry >> clock: aBlock [
-lock critical: [ clock := aBlock ]
-]
-
-{ #category : #'private' }
-PRCObjectRegistry >> expiredId: anIdentifier at: now [
-leaseMilliseconds ifNil: [ ^ false ].
-^ (Time milliseconds: now since: (lastRenewedById at: anIdentifier)) >= leaseMilliseconds
-]
-
-{ #category : #'private' }
+{ #category : 'private' }
 PRCObjectRegistry >> removeIdUnlocked: identifier [
 | object |
 object := objectsById removeKey: identifier.
@@ -138,7 +154,7 @@ generationsById removeKey: identifier.
 explicitIds remove: identifier ifAbsent: [ ]
 ]
 
-{ #category : #'private' }
+{ #category : 'private' }
 PRCObjectRegistry >> renewIds: identifiers [
 ^ lock critical: [
     | now missing renewed |
@@ -155,7 +171,23 @@ PRCObjectRegistry >> renewIds: identifiers [
     Dictionary newFrom: { 'renewed' -> renewed. 'missing' -> missing asArray } ]
 ]
 
-{ #category : #'private' }
+{ #category : 'private' }
+PRCObjectRegistry >> rollbackPublications: publications [
+	"Only roll back if this frame still owns the current generation. Remove a never-published automatic export; preserve explicit exports and previous published generations."
+lock critical: [
+    publications keysAndValuesDo: [ :identifier :entry |
+        (generationsById at: identifier ifAbsent: [ nil ]) = entry second ifTrue: [
+            (entry first = 0 and: [ (explicitIds includes: identifier) not ])
+                ifTrue: [ self removeIdUnlocked: identifier ]
+                ifFalse: [ generationsById at: identifier put: entry first ] ] ] ]
+]
+
+{ #category : 'private' }
+PRCObjectRegistry >> size [
+^ lock critical: [ objectsById size ]
+]
+
+{ #category : 'private' }
 PRCObjectRegistry >> sweepExpired [
 ^ lock critical: [
     | now expired |
@@ -163,23 +195,4 @@ PRCObjectRegistry >> sweepExpired [
     expired := objectsById keys select: [ :identifier | self expiredId: identifier at: now ].
     expired do: [ :identifier | self removeIdUnlocked: identifier ].
     expired size ]
-]
-
-{ #category : #'private' }
-PRCObjectRegistry >> releaseId: identifier [
-^ lock critical: [
-    (objectsById includesKey: identifier)
-        ifTrue: [ self removeIdUnlocked: identifier. true ]
-        ifFalse: [ false ] ]
-]
-
-{ #category : #'private' }
-PRCObjectRegistry >> size [
-^ lock critical: [ objectsById size ]
-]
-
-{ #category : #'private' }
-PRCObjectRegistry >> clear [
-lock critical: [ objectsById removeAll. idsByObject removeAll.
-    lastRenewedById removeAll. generationsById removeAll. explicitIds removeAll ]
 ]

@@ -1,4 +1,5 @@
-"Optional target-side SUnit runner. Tests execute in the target image and return copied, structured summaries. A session-aware run can notify the client of progress as cases finish.
+"
+Optional target-side SUnit runner. Tests execute in the target image and return copied, structured summaries. A session-aware run can notify the client of progress as cases finish.
 
 Target image:
     PRCTestService installOn: server dispatcher.
@@ -6,33 +7,34 @@ Target image:
 Client image:
     remote dispatcher register: 'Tests.progress' do: [ :event | Transcript show: event printString ].
 
-Use Tests.run with validated class and selector parameters; consult the README for the request shape and result fields."
+Use Tests.run with validated class and selector parameters; consult the README for the request shape and result fields.
+"
 Class {
-	#name : #PRCTestService,
-	#superclass : #Object,
-	#category : #'PulsarRemoteRPC-Tests',
-	#package : #PulsarRemoteRPC
+	#name : 'PRCTestService',
+	#superclass : 'Object',
+	#category : 'PulsarRemoteRPC',
+	#package : 'PulsarRemoteRPC'
 }
 
-{ #category : #registration }
+{ #category : 'registration' }
 PRCTestService class >> installOn: aDispatcher [
 	"Install the optional Tests.run request handler on the target dispatcher. The client may register Tests.progress on its own dispatcher before running a suite."
 	^ self new installOn: aDispatcher
 ]
 
-{ #category : #registration }
+{ #category : 'registration' }
 PRCTestService >> installOn: aDispatcher [
 	aDispatcher register: 'Tests.run' withSessionDo: [ :parameters :session |
 		self run: parameters in: session ].
 	^ self
 ]
 
-{ #category : #operations }
+{ #category : 'operations' }
 PRCTestService >> run: parameters [
 	^ self run: parameters in: nil
 ]
 
-{ #category : #operations }
+{ #category : 'operations' }
 PRCTestService >> run: parameters in: session [
 	"Run a test class or one selected selector in the target image.
         Parameters contain class, optional selector and optional runId strings.
@@ -86,7 +88,7 @@ PRCTestService >> run: parameters in: session [
 		'errors' -> (((result errors collect: [ :each | each selector asString ]) asSortedCollection) asArray) }
 ]
 
-{ #category : #results }
+{ #category : 'results' }
 PRCTestService >> statusOf: aTest in: result [
 	(result errors includes: aTest) ifTrue: [ ^ 'error' ].
 	(result failures includes: aTest) ifTrue: [ ^ 'failed' ].

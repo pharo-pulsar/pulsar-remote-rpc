@@ -1,4 +1,5 @@
-"The generic target-side object operations installed on every connection. Object.root exposes Smalltalk globals; Object.invoke performs one selector with application arguments; Object.drop and Object.renew maintain exported references, while Object.release explicitly revokes an ID. Results are marked for object-policy transfer without recursively copying their graphs.
+"
+The generic target-side object operations installed on every connection. Object.root exposes Smalltalk globals; Object.invoke performs one selector with application arguments; Object.drop and Object.renew maintain exported references, while Object.release explicitly revokes an ID. Results are marked for object-policy transfer without recursively copying their graphs.
 
 Target image:
     server := PRCServer new startOnPort: 9000.
@@ -7,15 +8,24 @@ Client image:
     remote := PRCConnection connectTo: '127.0.0.1' port: 9000 dispatcher: PRCDispatcher new.
     (remote environment at: #OrderedCollection) new size.
 
-Copy nil, booleans, supported numeric values, Symbols, Characters, small Strings and exact ByteArrays. Export collections, classes, compiled methods, blocks and other application objects by reference. In particular a CompiledMethod is a ByteArray subclass and must remain an object."
+Copy nil, booleans, supported numeric values, Symbols, Characters, small Strings and exact ByteArrays. Export collections, classes, compiled methods, blocks and other application objects by reference. In particular a CompiledMethod is a ByteArray subclass and must remain an object.
+"
 Class {
-	#name : #PRCObjectService,
-	#superclass : #Object,
-	#category : #'PulsarRemoteRPC-References',
-	#package : #PulsarRemoteRPC
+	#name : 'PRCObjectService',
+	#superclass : 'Object',
+	#category : 'PulsarRemoteRPC',
+	#package : 'PulsarRemoteRPC'
 }
 
-{ #category : #'private' }
+{ #category : 'private' }
+PRCObjectService class >> drop: entries in: session [
+(entries isArray and: [ entries size <= 1000 and: [ entries allSatisfy: [ :entry |
+    entry isArray and: [ entry size = 2 and: [ entry allSatisfy: [ :number | number isInteger and: [ number > 0 ] ] ] ] ] ] ])
+    ifFalse: [ self error: 'Invalid reference-drop batch' ].
+^ session dropExportedReferences: entries
+]
+
+{ #category : 'private' }
 PRCObjectService class >> installOn: aDispatcher [
 aDispatcher
     register: 'Object.root' withSessionDo: [ :ignored :session | self resultFor: Smalltalk globals in: session ];
@@ -25,20 +35,7 @@ aDispatcher
     register: 'Object.renew' withSessionDo: [ :parameters :session | self renew: parameters in: session ]
 ]
 
-{ #category : #validation }
-PRCObjectService class >> targetIdFrom: parameters in: session [
-	| identifier |
-	(parameters isKindOf: Dictionary) ifFalse: [ self error: 'Invalid object operation parameters' ].
-	((parameters at: 'session' ifAbsent: [ nil ]) = session sessionId
-		and: [ (parameters at: 'owner' ifAbsent: [ nil ]) = session localEndpointId ])
-		ifFalse: [ self error: 'Object reference belongs to another session or owner' ].
-	identifier := parameters at: 'target' ifAbsent: [ nil ].
-	(identifier isInteger and: [ identifier > 0 ])
-		ifFalse: [ self error: 'Invalid object reference id' ].
-	^ identifier
-]
-
-{ #category : #'private' }
+{ #category : 'private' }
 PRCObjectService class >> invoke: parameters in: session [
 	"Parameters were decoded on the reader, so the receiver is already the actual owner object. Convert foreign argument descriptors to proxies and perform with Object implementation to avoid a proxy selector collision."
 | target selector arguments |
@@ -52,12 +49,7 @@ arguments := arguments collect: [ :each | session objectFor: each ].
         valueWithReceiver: target arguments: { selector asSymbol. arguments }) in: session
 ]
 
-{ #category : #'private' }
-PRCObjectService class >> resultFor: result in: session [
-^ PRCValueTransfer on: result
-]
-
-{ #category : #'private' }
+{ #category : 'private' }
 PRCObjectService class >> isCopyValue: result [
 	"Limit copies to small, supported values. Require exact ByteArray to keep CompiledMethod and other ByteArray subclasses as remote objects."
 result ifNil: [ ^ true ].
@@ -69,12 +61,24 @@ result ifNil: [ ^ true ].
 ^ (PRCRemoteObject localClassOf: result) == ByteArray and: [ result size <= self maxCopyBytes ]
 ]
 
-{ #category : #lifecycle }
+{ #category : 'private' }
+PRCObjectService class >> isInstance: anObject of: aClass [
+| actualClass |
+actualClass := PRCRemoteObject localClassOf: anObject.
+^ actualClass == aClass or: [ actualClass inheritsFrom: aClass ]
+]
+
+{ #category : 'private' }
+PRCObjectService class >> maxCopyBytes [
+^ 262144
+]
+
+{ #category : 'lifecycle' }
 PRCObjectService class >> release: parameters in: session [
 	^ session releaseExportedId: (self targetIdFrom: parameters in: session)
 ]
 
-{ #category : #lifecycle }
+{ #category : 'lifecycle' }
 PRCObjectService class >> renew: parameters in: session [
 	| identifiers |
 	(parameters isKindOf: Dictionary) ifFalse: [ self error: 'Invalid renewal parameters' ].
@@ -85,22 +89,20 @@ PRCObjectService class >> renew: parameters in: session [
 	^ session renewExportedIds: identifiers
 ]
 
-{ #category : #'private' }
-PRCObjectService class >> isInstance: anObject of: aClass [
-| actualClass |
-actualClass := PRCRemoteObject localClassOf: anObject.
-^ actualClass == aClass or: [ actualClass inheritsFrom: aClass ]
+{ #category : 'private' }
+PRCObjectService class >> resultFor: result in: session [
+^ PRCValueTransfer on: result
 ]
 
-{ #category : #'private' }
-PRCObjectService class >> maxCopyBytes [
-^ 262144
-]
-
-{ #category : #'private' }
-PRCObjectService class >> drop: entries in: session [
-(entries isArray and: [ entries size <= 1000 and: [ entries allSatisfy: [ :entry |
-    entry isArray and: [ entry size = 2 and: [ entry allSatisfy: [ :number | number isInteger and: [ number > 0 ] ] ] ] ] ] ])
-    ifFalse: [ self error: 'Invalid reference-drop batch' ].
-^ session dropExportedReferences: entries
+{ #category : 'validation' }
+PRCObjectService class >> targetIdFrom: parameters in: session [
+	| identifier |
+	(parameters isKindOf: Dictionary) ifFalse: [ self error: 'Invalid object operation parameters' ].
+	((parameters at: 'session' ifAbsent: [ nil ]) = session sessionId
+		and: [ (parameters at: 'owner' ifAbsent: [ nil ]) = session localEndpointId ])
+		ifFalse: [ self error: 'Object reference belongs to another session or owner' ].
+	identifier := parameters at: 'target' ifAbsent: [ nil ].
+	(identifier isInteger and: [ identifier > 0 ])
+		ifFalse: [ self error: 'Invalid object reference id' ].
+	^ identifier
 ]
