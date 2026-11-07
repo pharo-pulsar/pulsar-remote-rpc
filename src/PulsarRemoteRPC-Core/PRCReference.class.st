@@ -1,0 +1,89 @@
+"
+A descriptor for an exported object: session ID, owner endpoint, integer object ID, metadata and publication generation. It is not itself a proxy. On the receiving side, PRCConnection proxyFor: produces the canonical proxy. When a descriptor returns to its owning image, decoding resolves it to the original object.
+
+Client image, using an explicit service result:
+    descriptor := remote call: 'Classes.resolve' with: 'Object' timeoutMilliseconds: 3000.
+    classProxy := remote proxyFor: descriptor.
+    classProxy name.
+
+Normal Object.invoke arguments and results are wrapped automatically, so callers usually do not see descriptors. Descriptors expire with their session. Metadata is copied and is only a hint, not live reflection.
+"
+Class {
+	#name : 'PRCReference',
+	#superclass : 'Object',
+	#instVars : [
+		'sessionId',
+		'ownerId',
+		'identifier',
+		'metadata',
+		'generation'
+	],
+	#category : 'PulsarRemoteRPC-Core',
+	#package : 'PulsarRemoteRPC-Core'
+}
+
+{ #category : 'instance creation' }
+PRCReference class >> session: aSessionId owner: anOwnerId id: anInteger metadata: aDictionary [
+	^ self new
+		initializeSession: aSessionId owner: anOwnerId id: anInteger metadata: aDictionary
+]
+
+{ #category : 'comparing' }
+PRCReference >> = another [
+	^ (another isKindOf: PRCReference)
+		and: [ sessionId = another sessionId
+			and: [ ownerId = another ownerId and: [ identifier = another identifier ] ] ]
+]
+
+{ #category : 'private' }
+PRCReference >> asWireValue [
+^ self asWireValueWithGeneration: generation
+]
+
+{ #category : 'private' }
+PRCReference >> asWireValueWithGeneration: anInteger [
+^ Dictionary newFrom: {
+    '$prc' -> 'ref'. 'session' -> sessionId. 'owner' -> ownerId.
+    'id' -> identifier. 'meta' -> metadata. 'generation' -> anInteger }
+]
+
+{ #category : 'private' }
+PRCReference >> generation [
+^ generation
+]
+
+{ #category : 'private' }
+PRCReference >> generation: anInteger [
+generation := anInteger
+]
+
+{ #category : 'comparing' }
+PRCReference >> hash [
+	^ (sessionId hash bitXor: ownerId hash) bitXor: identifier hash
+]
+
+{ #category : 'accessing' }
+PRCReference >> identifier [ ^ identifier
+]
+
+{ #category : 'initialization' }
+PRCReference >> initializeSession: aSessionId owner: anOwnerId id: anInteger metadata: aDictionary [
+	sessionId := aSessionId.
+	ownerId := anOwnerId.
+	identifier := anInteger.
+	metadata := aDictionary copy.
+	generation := 0.
+	^ self
+]
+
+{ #category : 'accessing' }
+PRCReference >> metadata [ ^ metadata copy
+]
+
+{ #category : 'accessing' }
+PRCReference >> ownerId [ ^ ownerId
+]
+
+{ #category : 'accessing' }
+PRCReference >> sessionId [ ^ sessionId
+]

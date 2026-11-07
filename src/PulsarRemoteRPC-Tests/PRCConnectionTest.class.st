@@ -173,7 +173,7 @@ PRCConnectionTest >> testClassDetailsCopiesMetadataWithoutNewReferences [
 	details := client call: 'Classes.details' with: reference timeoutMilliseconds: 3000.
 	self assert: (details at: 'name') equals: 'PRCConnection'.
 	self assert: (details at: 'superclass') equals: 'Object'.
-	self assert: (details at: 'package') equals: 'PulsarRemoteRPC'.
+	self assert: (details at: 'package') equals: 'PulsarRemoteRPC-Core'.
 	self assert: ((details at: 'instanceVariables') includes: 'socket').
 	self assert: (details at: 'classInstanceVariables') equals: #().
 	self assert: (details at: 'classVariables') equals: #().
