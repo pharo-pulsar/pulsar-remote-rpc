@@ -30,6 +30,14 @@ Metacello new
     load: 'tests'.
 ```
 
+Packages are split by role: `PulsarRemoteRPC-Core` (transport and the generic
+`Object`/`Collection`/`Classes` protocol, the only thing a minimal target image
+needs), `PulsarRemoteRPC-Server` (test-running and code-edit services: needs
+SUnit, AST and SHA256) and `PulsarRemoteRPC-Client` (remote inspection
+presenters: needs NewTools and Spec). Groups `core`, `server`, `client` and
+`full` (default) let each side load only what it uses — e.g. a headless target
+loads `#('server')` while a Pulsar workstation loads `full`.
+
 ## Compatibility
 
 Both peers must speak same version **currently 5**; other version peers 

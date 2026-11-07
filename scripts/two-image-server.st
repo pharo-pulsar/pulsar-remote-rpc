@@ -48,7 +48,9 @@ server dispatcher
 	register: 'isOriginal' do: [ :value | value == remoteObject ];
 	register: 'nested' withSessionDo: [ :value :session |
 		session call: 'double' with: value timeoutMilliseconds: 3000 ];
-	register: 'fail' do: [ :ignored | Error signal: 'intentional failure' ].
+	register: 'fail' do: [ :ignored | Error signal: 'intentional failure' ];
+	register: 'boom' do: [ :ignored | nil foo ];
+	register: 'nilFail' do: [ :ignored | Error signal: nil ].
 server startOnPort: 0.
 (directory / 'ready.txt') writeStreamDo: [ :stream | stream nextPutAll: server port asString ].
 [ (directory / 'stop.txt') exists ] whileFalse: [ (Delay forMilliseconds: 50) wait ].

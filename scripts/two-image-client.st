@@ -1,4 +1,4 @@
-| directory port dispatcher client calls blob localObject localReference remoteReference proxy liveReference liveProxy collection item page classNames packages packageFound subclasses subclassFound classProxy classReference details methods protocols instancePage classPage source testResult testEvents testSignal testEvent debugStops debugStopSignal debugCompletions debugCompleteSignal editReference editParams editRead editResult editProxy createParams createResult removeParams createdRevision events eventSignal event |
+| directory port dispatcher client calls blob localObject localReference remoteReference proxy liveReference liveProxy collection item page classNames packages packageFound subclasses subclassFound classProxy classReference details methods protocols instancePage classPage source testResult testEvents testSignal testEvent debugStops debugStopSignal debugCompletions debugCompleteSignal editReference editParams editRead editResult editProxy createParams createResult removeParams createdRevision events eventSignal event handlerError boomError boomRemote |
 directory := FileLocator workingDirectory.
 port := (directory / 'ready.txt') readStreamDo: [ :stream | stream upToEnd asInteger ].
 dispatcher := PRCDispatcher new.
@@ -529,6 +529,37 @@ client := PRCConnection connectTo: '127.0.0.1' port: port dispatcher: dispatcher
 	client release: editProxy timeoutMilliseconds: 3000.
 	(client call: 'Methods.unsubscribe' with: nil timeoutMilliseconds: 3000)
 		ifFalse: [ Error signal: 'Method unsubscribe failed' ].
+handlerError := [ client call: 'fail' with: 1 timeoutMilliseconds: 3000 ]
+	on: PRCRemoteError
+	do: [ :error | error ].
+handlerError class = PRCRemoteError
+	ifFalse: [ Error signal: 'Handler failure was not reported as PRCRemoteError' ].
+handlerError code = 'HandlerError'
+	ifFalse: [ Error signal: 'Unexpected handler error code: ' , handlerError code printString ].
+(handlerError messageText includesSubstring: 'intentional failure')
+	ifFalse: [ Error signal: 'Handler failure message lost: ' , handlerError messageText ].
+boomError := [ client call: 'boom' with: 1 timeoutMilliseconds: 3000 ]
+	on: PRCRemoteError
+	do: [ :error | error ].
+boomError class = PRCRemoteError
+	ifFalse: [ Error signal: 'MNU handler failure was not reported as PRCRemoteError' ].
+boomRemote := boomError remoteError.
+boomRemote class = MessageNotUnderstood
+	ifFalse: [ Error signal: 'remoteError did not answer the real exception: ' , boomRemote class name ].
+(boomRemote messageText includesSubstring: 'MessageNotUnderstood')
+	ifFalse: [ Error signal: 'remoteError lost the exception message: ' , boomRemote messageText ].
+boomError remoteError == boomRemote
+	ifFalse: [ Error signal: 'remoteError is not memoized' ].
+handlerError := [ client call: 'nilFail' with: 1 timeoutMilliseconds: 3000 ]
+	on: PRCRemoteError
+	do: [ :error | error ].
+handlerError class = PRCRemoteError
+	ifFalse: [ Error signal: 'Nil-message handler failure did not fail the call' ].
+boomError := [ client call: 'boom' with: 1 timeoutMilliseconds: 3000 ]
+	on: PRCRemoteError
+	do: [ :error | error ].
+boomError remoteError class = MessageNotUnderstood
+	ifFalse: [ Error signal: 'Second handler failure lost the real exception' ].
 	Transcript show: 'Two-image RPC smoke passed'; cr.
 ] ensure: [
 	client close.
