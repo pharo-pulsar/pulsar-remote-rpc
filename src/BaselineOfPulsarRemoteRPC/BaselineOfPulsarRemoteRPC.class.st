@@ -10,20 +10,20 @@ Class {
 
 { #category : 'baseline' }
 BaselineOfPulsarRemoteRPC >> baseline: spec [
-
 	<baseline>
+	
 	spec for: #common do: [
-			spec package: 'PulsarRemoteRPC-Core'.
-			spec package: 'PulsarRemoteRPC-Server' with: [ spec requires: #( 'PulsarRemoteRPC-Core' ) ].
-			spec package: 'PulsarRemoteRPC-Client' with: [ spec requires: #( 'PulsarRemoteRPC-Core' ) ].
-			spec
-				package: 'PulsarRemoteRPC-Tests'
-				with: [ spec requires: #( 'PulsarRemoteRPC-Core' 'PulsarRemoteRPC-Server' 'PulsarRemoteRPC-Client' ) ].
-			spec
-				group: 'core' with: #( 'PulsarRemoteRPC-Core' );
-				group: 'server' with: #( 'PulsarRemoteRPC-Core' 'PulsarRemoteRPC-Server' );
-				group: 'client' with: #( 'PulsarRemoteRPC-Core' 'PulsarRemoteRPC-Client' );
-				group: 'full' with: #( 'PulsarRemoteRPC-Core' 'PulsarRemoteRPC-Server' 'PulsarRemoteRPC-Client' );
-				group: 'tests' with: #( 'PulsarRemoteRPC-Tests' );
-				group: 'default' with: #( 'full' ) ]
+
+		spec package: 'PulsarRemoteRPC-Core'.
+		spec package: 'PulsarRemoteRPC-Server' with: [ spec requires: #( 'PulsarRemoteRPC-Core' ) ].
+		spec package: 'PulsarRemoteRPC-Client' with: [ spec requires: #( 'PulsarRemoteRPC-Core' ) ].
+		spec
+			package: 'PulsarRemoteRPC-Tests'
+			with: [ spec requires: #( 'PulsarRemoteRPC-Core' 'PulsarRemoteRPC-Server' 'PulsarRemoteRPC-Client' ) ].
+		spec
+			group: 'server' 	with: #( 'PulsarRemoteRPC-Core' 'PulsarRemoteRPC-Server' );
+			group: 'client' 	with: #( 'PulsarRemoteRPC-Core' 'PulsarRemoteRPC-Client' );
+			group: 'tests' 		with: #( 'server' 'client' 'PulsarRemoteRPC-Tests' );
+			group: 'full' 		with: #( 'server' 'client'  'tests');
+			group: 'default' 	with: #( 'full' ) ]
 ]
