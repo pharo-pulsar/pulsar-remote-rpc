@@ -1,12 +1,14 @@
-"Transport framing tests with short socket reads, length limits, and four-byte little-endian headers. Reference conversion belongs to PRCReferenceCodec, so these tests only cover the framing layer."
+"
+Transport framing tests with short socket reads, length limits, and four-byte little-endian headers. Reference conversion belongs to PRCReferenceCodec, so these tests only cover the framing layer.
+"
 Class {
-	#name : #PRCFrameTest,
-	#superclass : #TestCase,
-	#category : #'PulsarRemoteRPC-Tests',
-	#package : #'PulsarRemoteRPC-Tests'
+	#name : 'PRCFrameTest',
+	#superclass : 'TestCase',
+	#category : 'PulsarRemoteRPC-Tests',
+	#package : 'PulsarRemoteRPC-Tests'
 }
 
-{ #category : #tests }
+{ #category : 'tests' }
 PRCFrameTest >> testLittleEndianHeaderAndShortReads [
 	| socket frame |
 	socket := PRCTestSocket new.
@@ -17,7 +19,7 @@ PRCFrameTest >> testLittleEndianHeaderAndShortReads [
 	self assert: (frame readFrom: socket) equals: 'abc'
 ]
 
-{ #category : #tests }
+{ #category : 'tests' }
 PRCFrameTest >> testRejectsOversizedAndTruncatedFrame [
 	| socket frame |
 	socket := PRCTestSocket new.

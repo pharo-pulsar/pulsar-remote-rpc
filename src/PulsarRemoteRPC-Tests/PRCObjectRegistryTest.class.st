@@ -1,12 +1,14 @@
-"Owner-side identity, publication generation, rollback, explicit export, stale drop, and optional lease tests. No socket is needed to check registry retention rules."
+"
+Owner-side identity, publication generation, rollback, explicit export, stale drop, and optional lease tests. No socket is needed to check registry retention rules.
+"
 Class {
-	#name : #PRCObjectRegistryTest,
-	#superclass : #TestCase,
-	#category : #'PulsarRemoteRPC-Tests',
-	#package : #'PulsarRemoteRPC-Tests'
+	#name : 'PRCObjectRegistryTest',
+	#superclass : 'TestCase',
+	#category : 'PulsarRemoteRPC-Tests',
+	#package : 'PulsarRemoteRPC-Tests'
 }
 
-{ #category : #tests }
+{ #category : 'tests' }
 PRCObjectRegistryTest >> testLookupRenewsAndExpiredIdCannotBeRevived [
 	| registry now object identifier reply |
 	now := 1000.
@@ -28,7 +30,22 @@ PRCObjectRegistryTest >> testLookupRenewsAndExpiredIdCannotBeRevived [
 	self assert: (registry idFor: object) equals: identifier + 1
 ]
 
-{ #category : #tests }
+{ #category : 'tests' }
+PRCObjectRegistryTest >> testRollbackAllowsRetryOfOlderDrop [
+| registry identifier first second generation |
+registry := PRCObjectRegistry new.
+identifier := registry automaticIdFor: Object new.
+first := Dictionary new.
+generation := registry publishId: identifier into: first.
+second := Dictionary new.
+registry publishId: identifier into: second.
+self assert: (registry dropReferences: { { identifier. generation } }) isEmpty.
+registry rollbackPublications: second.
+self assert: (registry dropReferences: { { identifier. generation } }) size equals: 1.
+self assert: registry size equals: 0
+]
+
+{ #category : 'tests' }
 PRCObjectRegistryTest >> testSweepAndReleaseRemoveStrongEntries [
 	| registry now first second firstId secondId reply |
 	now := 1000.
@@ -50,19 +67,4 @@ PRCObjectRegistryTest >> testSweepAndReleaseRemoveStrongEntries [
 	self assert: (registry releaseId: firstId).
 	self assert: registry size equals: 0.
 	self assert: ((registry renewIds: { firstId }) at: 'missing') equals: { firstId }
-]
-
-{ #category : #'tests' }
-PRCObjectRegistryTest >> testRollbackAllowsRetryOfOlderDrop [
-| registry identifier first second generation |
-registry := PRCObjectRegistry new.
-identifier := registry automaticIdFor: Object new.
-first := Dictionary new.
-generation := registry publishId: identifier into: first.
-second := Dictionary new.
-registry publishId: identifier into: second.
-self assert: (registry dropReferences: { { identifier. generation } }) isEmpty.
-registry rollbackPublications: second.
-self assert: (registry dropReferences: { { identifier. generation } }) size equals: 1.
-self assert: registry size equals: 0
 ]

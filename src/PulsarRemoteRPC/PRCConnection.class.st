@@ -39,7 +39,10 @@ Class {
 		'maintenanceIntervalMilliseconds',
 		'proxiesById',
 		'releaseLock',
-		'scheduler'
+		'scheduler',
+		'failureRegistry',
+		'failureOrder',
+		'failureCounter'
 	],
 	#category : 'PulsarRemoteRPC',
 	#package : 'PulsarRemoteRPC'
@@ -84,18 +87,27 @@ PRCConnection >> addOnClose: aBlock [
 
 { #category : 'private' }
 PRCConnection >> answerRequest: identifier method: method parameters: parameters [
-| result failure |
-[ result := dispatcher dispatch: method with: parameters in: self ]
-    on: Error do: [ :error | failure := error messageText ].
-(scheduler isCancelled: identifier) ifTrue: [ ^ self ].
-[ failure ifNotNil: [ self sendError: failure code: 'HandlerError' request: identifier ]
-    ifNil: [
-        [ self send: (Dictionary newFrom: { 't' -> 1. 'id' -> identifier. 'ok' -> true. 'r' -> result }) ]
-            on: Error do: [ :error |
-                self isRunning ifTrue: [
-                        self sendError: error messageText
-                        code: 'ResultEncoding' request: identifier ] ] ] ]
-    on: Error do: [ :ignored | ]
+	"Dispatch one request, then answer success or sendFailure. Capture the
+	exception object itself: messageText alone drops the error class and can
+	be nil, which used to turn failing handlers into silent nil results."
+
+	| result failure |
+	[ result := dispatcher dispatch: method with: parameters in: self ]
+		on: Error
+		do: [ :error | failure := error ].
+	(scheduler isCancelled: identifier) ifTrue: [ ^ self ].
+	[
+		failure ifNotNil: [ self sendFailure: failure request: identifier ] ifNil: [
+				[
+					self send: (Dictionary newFrom: {
+								 ('t' -> 1).
+								 ('id' -> identifier).
+								 ('ok' -> true).
+								 ('r' -> result) }) ]
+					on: Error
+					do: [ :error | self isRunning ifTrue: [ self sendError: error messageText code: 'ResultEncoding' request: identifier ] ] ] ]
+		on: Error
+		do: [ :ignored |  ]
 ]
 
 { #category : 'sending' }
@@ -221,6 +233,34 @@ PRCConnection >> exportedCount [
 	"Answer the number of objects currently held by this session on behalf of the peer. Useful for diagnostics; a live application root is independent of this count." ^ objectRegistry size
 ]
 
+{ #category : 'accessing' }
+PRCConnection >> failureAt: anId [
+	"Answer the locally kept handler failure for this connection's failure ID,
+	or nil when it was evicted. Object.error serves this to the peer."
+
+	^ stateLock critical: [ failureRegistry at: anId ifAbsent: [ nil ] ]
+]
+
+{ #category : 'accessing' }
+PRCConnection >> failureRegistrySize [
+	"Number of handler failures kept per connection for remoteError resolution."
+
+	^ 16
+]
+
+{ #category : 'private' }
+PRCConnection >> failureSummaryFor: anError [
+	"Answer a self-contained one-line description of a local failure. messageText
+	may be nil or empty (Error new signal), so fall back to the description and
+	always name the failing class."
+
+	| text |
+	text := anError messageText.
+	text ifNil: [ text := anError description ].
+	text isEmpty ifTrue: [ text := anError description ].
+	^ text , ' (' , anError class name , ')'
+]
+
 { #category : 'private' }
 PRCConnection >> flushCollectedReferences [
 	"Serialize maintenance flushes to avoid duplicate concurrent batches. Acknowledge only IDs and generations accepted by the owner; failed or stale drops remain available for a later retry."
@@ -243,6 +283,7 @@ PRCConnection >> handlersInteractive: interactive bulk: bulk queued: queued nest
 
 { #category : 'initialization' }
 PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
+
 	socket := aSocket.
 	dispatcher := aDispatcher.
 	frame := PRCFrame new.
@@ -258,10 +299,12 @@ PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
 	scheduler := PRCRequestScheduler on: self.
 	maintenanceWakeup := Semaphore new.
 	maintenanceIntervalMilliseconds := 15000.
+	failureRegistry := Dictionary new.
+	failureOrder := OrderedCollection new.
+	failureCounter := 0.
 	PRCObjectService installOn: dispatcher.
 	PRCCollectionService installOn: dispatcher.
-	dispatcher register: 'RPC.diagnostics' withSessionDo: [ :ignored :session |
-		session diagnostics ].
+	dispatcher register: 'RPC.diagnostics' withSessionDo: [ :ignored :session | session diagnostics ].
 	running := false.
 	^ self
 ]
@@ -360,66 +403,80 @@ PRCConnection >> pendingCount [
 { #category : 'private' }
 PRCConnection >> processMessage: message [
 	"Decode on the reader to pin receivers and observe late replies. Admit
-	 requests to bounded workers; never run application code on this process."
-| kind identifier method parameters call error result decodingError depth lane status job |
-(message isKindOf: Dictionary) ifFalse: [ self error: 'Invalid RPC envelope' ].
-kind := message at: 't' ifAbsent: [ self error: 'Missing RPC message type' ].
-kind = 3 ifTrue: [
-	identifier := message at: 'id' ifAbsent: [ nil ].
-	(identifier isInteger and: [ identifier > 0 ])
-		ifFalse: [ self error: 'Invalid RPC cancellation ID' ].
-	scheduler cancel: identifier.
-	^ self ].
-kind = 1 ifTrue: [
-    identifier := message at: 'id'.
-    call := stateLock critical: [ pending removeKey: identifier ifAbsent: [ nil ] ].
-    (message at: 'ok' ifAbsent: [ false ])
-        ifTrue: [
-            "Decode even a late response: its unused exports must become collectible."
-            [ result := referenceCodec decode: (message at: 'r' ifAbsent: [ nil ]).
-                call ifNotNil: [ call completeWith: result ] ]
-                on: Error do: [ :decodeError |
-                    call ifNotNil: [ call failWith: (PRCRemoteError
-						code: 'ResponseDecoding'
-						message: 'ResponseDecoding: ', decodeError messageText) ] ] ]
-        ifFalse: [
-            error := message at: 'e' ifAbsent: [ Dictionary new ].
-            call ifNotNil: [
-				| code explanation |
-				code := error at: 'code' ifAbsent: [ 'RemoteError' ].
-				explanation := error at: 'message' ifAbsent: [ 'Unknown error' ].
-				call failWith: (PRCRemoteError code: code message: code , ': ' , explanation) ] ].
-    ^ self ].
-((kind = 0) or: [ kind = 2 ]) ifFalse: [ self error: 'Invalid RPC message type' ].
-method := message at: 'm'.
-method isString ifFalse: [ self error: 'Invalid RPC method name' ].
-depth := message at: 'depth' ifAbsent: [ 0 ].
-lane := message at: 'lane' ifAbsent: [ 'interactive' ].
-((depth isInteger and: [ depth between: 0 and: 128 ])
-	and: [ #('interactive' 'bulk') includes: lane ])
-	ifFalse: [ self error: 'Invalid RPC scheduling fields' ].
-"Resolve owner references on the reader before a later drop can overtake this call."
-[ parameters := referenceCodec decode: (message at: 'p' ifAbsent: [ nil ]) ]
-    on: Error do: [ :decodeError | decodingError := decodeError messageText ].
-kind = 2 ifTrue: [
-    decodingError ifNil: [
-		scheduler submit: (Dictionary newFrom: {
-			'kind' -> kind. 'm' -> method. 'p' -> parameters.
-			'depth' -> depth. 'lane' -> lane }) ].
-    ^ self ].
-identifier := message at: 'id'.
-decodingError ifNotNil: [
-    [ [ self sendError: decodingError code: 'ParameterDecoding' request: identifier ]
-        on: Error do: [ :ignored | ] ] forkAt: Processor userBackgroundPriority.
-    ^ self ].
-job := Dictionary newFrom: {
-	'kind' -> kind. 'id' -> identifier. 'm' -> method. 'p' -> parameters.
-	'depth' -> depth. 'lane' -> lane }.
-status := scheduler submit: job.
-status = #overloaded ifTrue: [
-	self sendError: 'RPC handler capacity exhausted' code: 'Overloaded' request: identifier ].
-status = #depth ifTrue: [
-	self sendError: 'RPC callback depth exceeded' code: 'CallbackDepth' request: identifier ]
+	requests to bounded workers; never run application code on this process."
+
+	| kind identifier method parameters call error result decodingError depth lane status job |
+	(message isKindOf: Dictionary) ifFalse: [ self error: 'Invalid RPC envelope' ].
+	kind := message at: 't' ifAbsent: [ self error: 'Missing RPC message type' ].
+	kind = 3 ifTrue: [
+			identifier := message at: 'id' ifAbsent: [ nil ].
+			(identifier isInteger and: [ identifier > 0 ]) ifFalse: [ self error: 'Invalid RPC cancellation ID' ].
+			scheduler cancel: identifier.
+			^ self ].
+	kind = 1 ifTrue: [
+			identifier := message at: 'id'.
+			call := stateLock critical: [ pending removeKey: identifier ifAbsent: [ nil ] ].
+			(message at: 'ok' ifAbsent: [ false ])
+				ifTrue: [ "Decode even a late response: its unused exports must become collectible."
+						[
+							result := referenceCodec decode: (message at: 'r' ifAbsent: [ nil ]).
+							call ifNotNil: [ call completeWith: result ] ]
+							on: Error
+							do: [ :decodeError |
+								call ifNotNil: [
+									call failWith: (PRCRemoteError code: 'ResponseDecoding' message: 'ResponseDecoding: ' , decodeError messageText) ] ] ]
+				ifFalse: [
+						error := message at: 'e' ifAbsent: [ Dictionary new ].
+						call ifNotNil: [
+								| code explanation |
+								code := error at: 'code' ifAbsent: [ 'RemoteError' ].
+								explanation := error at: 'message' ifAbsent: [ 'Unknown error' ].
+								call failWith: (PRCRemoteError
+										 code: code
+										 message: ((explanation beginsWith: code , ': ')
+												  ifTrue: [ explanation ]
+												  ifFalse: [ code , ': ' , explanation ])
+										 failureId: (error at: 'failureId' ifAbsent: [ nil ])
+										 owner: (error at: 'failureOwner' ifAbsent: [ nil ])
+										 connection: self) ] ].
+			^ self ].
+	(kind = 0 or: [ kind = 2 ]) ifFalse: [ self error: 'Invalid RPC message type' ].
+	method := message at: 'm'.
+	method isString ifFalse: [ self error: 'Invalid RPC method name' ].
+	depth := message at: 'depth' ifAbsent: [ 0 ].
+	lane := message at: 'lane' ifAbsent: [ 'interactive' ].
+	((depth isInteger and: [ depth between: 0 and: 128 ]) and: [ #( 'interactive' 'bulk' ) includes: lane ]) ifFalse: [
+		self error: 'Invalid RPC scheduling fields' ].
+	"Resolve owner references on the reader before a later drop can overtake this call."
+	[ parameters := referenceCodec decode: (message at: 'p' ifAbsent: [ nil ]) ]
+		on: Error
+		do: [ :decodeError | decodingError := decodeError messageText ].
+	kind = 2 ifTrue: [
+			decodingError ifNil: [
+					scheduler submit: (Dictionary newFrom: {
+								 ('kind' -> kind).
+								 ('m' -> method).
+								 ('p' -> parameters).
+								 ('depth' -> depth).
+								 ('lane' -> lane) }) ].
+			^ self ].
+	identifier := message at: 'id'.
+	decodingError ifNotNil: [
+			[
+				[ self sendError: decodingError code: 'ParameterDecoding' request: identifier ]
+					on: Error
+					do: [ :ignored |  ] ] forkAt: Processor userBackgroundPriority.
+			^ self ].
+	job := Dictionary newFrom: {
+			       ('kind' -> kind).
+			       ('id' -> identifier).
+			       ('m' -> method).
+			       ('p' -> parameters).
+			       ('depth' -> depth).
+			       ('lane' -> lane) }.
+	status := scheduler submit: job.
+	status = #overloaded ifTrue: [ self sendError: 'RPC handler capacity exhausted' code: 'Overloaded' request: identifier ].
+	status = #depth ifTrue: [ self sendError: 'RPC callback depth exceeded' code: 'CallbackDepth' request: identifier ]
 ]
 
 { #category : 'private' }
@@ -463,6 +520,20 @@ PRCConnection >> referenceFor: anObject [
 	"Answer the underlying descriptor when anObject is a PRCRemoteObject; otherwise answer the argument unchanged. This does not export a local object or convert one into a proxy."
 ^ (PRCRemoteObject isProxy: anObject)
     ifTrue: [ anObject prcReference ] ifFalse: [ anObject ]
+]
+
+{ #category : 'private' }
+PRCConnection >> registerFailure: anError [
+	"Keep a bounded tail of recent handler failures so the peer can resolve
+	the real exception lazily. Nothing is exported unless the peer asks."
+
+	| id |
+	id := 'F' , (failureCounter := failureCounter + 1) printString.
+	stateLock critical: [
+			failureRegistry at: id put: anError.
+			failureOrder add: id.
+			failureOrder size > self failureRegistrySize ifTrue: [ failureRegistry removeKey: failureOrder removeFirst ifAbsent: [ nil ] ].
+			^ id ]
 ]
 
 { #category : 'private' }
@@ -577,6 +648,41 @@ PRCConnection >> sendCancellationFor: identifier [
 PRCConnection >> sendError: message code: code request: identifier [
 self send: (Dictionary newFrom: { 't' -> 1. 'id' -> identifier. 'ok' -> false.
     'e' -> (Dictionary newFrom: { 'code' -> code. 'message' -> message }) })
+]
+
+{ #category : 'private' }
+PRCConnection >> sendFailure: anError request: identifier [
+	"Report a handler failure. The wire carries the code, a self-contained
+	message, and a failure locator: the exception itself is never sent unless
+	the peer resolves remoteError. A failure that is itself a PRCRemoteError
+	(a nested call failed somewhere in the chain) propagates the original
+	locator and code instead of re-wrapping, so one original error survives
+	any number of hops."
+
+	| failureId failureOwner code summary |
+	(anError isKindOf: PRCRemoteError)
+		ifTrue: [
+				failureId := anError failureId.
+				failureOwner := anError failureOwner.
+				code := anError code.
+				summary := anError messageText ]
+		ifFalse: [
+				failureId := self registerFailure: anError.
+				failureOwner := localEndpointId.
+				code := 'HandlerError'.
+				summary := self failureSummaryFor: anError ].
+	[
+		self send: (Dictionary newFrom: {
+					 ('t' -> 1).
+					 ('id' -> identifier).
+					 ('ok' -> false).
+					 ('e' -> (Dictionary newFrom: {
+							   ('code' -> code).
+							   ('message' -> summary).
+							   ('failureId' -> failureId).
+							   ('failureOwner' -> failureOwner) })) }) ]
+		on: Error
+		do: [ :ignored |  ]
 ]
 
 { #category : 'accessing' }

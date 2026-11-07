@@ -1,12 +1,29 @@
-"Receiver-side weak alias, generation, explicit revocation, and acknowledged-drop tests. The weak dictionary must not itself keep descriptors alive."
+"
+Receiver-side weak alias, generation, explicit revocation, and acknowledged-drop tests. The weak dictionary must not itself keep descriptors alive.
+"
 Class {
-	#name : #PRCReferenceTrackerTest,
-	#superclass : #TestCase,
-	#category : #'PulsarRemoteRPC-Tests',
-	#package : #'PulsarRemoteRPC-Tests'
+	#name : 'PRCReferenceTrackerTest',
+	#superclass : 'TestCase',
+	#category : 'PulsarRemoteRPC-Tests',
+	#package : 'PulsarRemoteRPC-Tests'
 }
 
-{ #category : #tests }
+{ #category : 'tests' }
+PRCReferenceTrackerTest >> testRevocationStopsRenewalAndDropsTombstone [
+	| tracker reference |
+	tracker := PRCReferenceTracker new.
+	reference := PRCReference session: 'session' owner: 'peer' id: 7 metadata: Dictionary new.
+	tracker track: reference.
+	tracker revokeId: 7.
+	self assert: (tracker isRevokedId: 7).
+	self assert: tracker liveIds isEmpty.
+	reference := nil.
+	Smalltalk garbageCollect.
+	self assert: tracker liveIds isEmpty.
+	self deny: (tracker isRevokedId: 7)
+]
+
+{ #category : 'tests' }
 PRCReferenceTrackerTest >> testWeakAliasesRenewOnlyWhileOneRemains [
 	| tracker first second |
 	tracker := PRCReferenceTracker new.
@@ -21,19 +38,4 @@ PRCReferenceTrackerTest >> testWeakAliasesRenewOnlyWhileOneRemains [
 	second := nil.
 	Smalltalk garbageCollect.
 	self assert: tracker liveIds isEmpty
-]
-
-{ #category : #tests }
-PRCReferenceTrackerTest >> testRevocationStopsRenewalAndDropsTombstone [
-	| tracker reference |
-	tracker := PRCReferenceTracker new.
-	reference := PRCReference session: 'session' owner: 'peer' id: 7 metadata: Dictionary new.
-	tracker track: reference.
-	tracker revokeId: 7.
-	self assert: (tracker isRevokedId: 7).
-	self assert: tracker liveIds isEmpty.
-	reference := nil.
-	Smalltalk garbageCollect.
-	self assert: tracker liveIds isEmpty.
-	self deny: (tracker isRevokedId: 7)
 ]

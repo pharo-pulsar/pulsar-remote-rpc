@@ -1,97 +1,19 @@
-"Loopback integration tests for session handshake, bidirectional requests, error and timeout handling, optional browsing/editing/test/debug services, and connection cleanup. Each test owns and closes its server and client."
+"
+Loopback integration tests for session handshake, bidirectional requests, error and timeout handling, optional browsing/editing/test/debug services, and connection cleanup. Each test owns and closes its server and client.
+"
 Class {
-	#name : #PRCConnectionTest,
-	#superclass : #TestCase,
-	#instVars : [ 'server', 'client', 'clientDispatcher' ],
-	#category : #'PulsarRemoteRPC-Tests',
-	#package : #'PulsarRemoteRPC-Tests'
+	#name : 'PRCConnectionTest',
+	#superclass : 'TestCase',
+	#instVars : [
+		'server',
+		'client',
+		'clientDispatcher'
+	],
+	#category : 'PulsarRemoteRPC-Tests',
+	#package : 'PulsarRemoteRPC-Tests'
 }
 
-{ #category : #running }
-PRCConnectionTest >> setUp [
-	super setUp.
-	server := PRCServer new.
-	server dispatcher register: 'echo' do: [ :value | value ].
-	server startOnPort: 0.
-	clientDispatcher := PRCDispatcher new.
-	client := PRCConnection connectTo: '127.0.0.1' port: server port dispatcher: clientDispatcher
-]
-
-{ #category : #running }
-PRCConnectionTest >> tearDown [
-	client ifNotNil: [ client close ].
-	server ifNotNil: [ server stop ].
-	super tearDown
-]
-
-{ #category : #tests }
-PRCConnectionTest >> testEchoAndConcurrentRequests [
-	| calls blob |
-	blob := ByteArray new: 200000 withAll: 42.
-	self assert: (client call: 'echo' with: blob timeoutMilliseconds: 3000) equals: blob.
-	calls := (1 to: 32) collect: [ :index | client request: 'echo' with: { index. 'été' } ].
-	calls withIndexDo: [ :call :index |
-		self assert: (call waitForMilliseconds: 3000) equals: { index. 'été' } ].
-	self assert: client pendingCount equals: 0
-]
-
-{ #category : #tests }
-PRCConnectionTest >> testNestedBidirectionalCall [
-	clientDispatcher register: 'double' do: [ :number | number * 2 ].
-	server dispatcher register: 'callback' do: [ :number |
-		server sessions first call: 'double' with: number timeoutMilliseconds: 3000 ].
-	self assert: (client call: 'callback' with: 21 timeoutMilliseconds: 3000) equals: 42
-]
-
-{ #category : #tests }
-PRCConnectionTest >> testBulkHandlerDoesNotBlockInteractiveCall [
-	| entered gate bulk start elapsed |
-	entered := Semaphore new.
-	gate := Semaphore new.
-	server dispatcher register: 'slowBulk' do: [ :ignored |
-		entered signal.
-		gate wait.
-		true ].
-	bulk := client request: 'slowBulk' with: nil lane: 'bulk'.
-	[ self deny: (entered waitTimeoutMilliseconds: 3000).
-		start := Time millisecondClockValue.
-		self assert: (client call: 'echo' with: 42 timeoutMilliseconds: 1000) equals: 42.
-		elapsed := Time milliseconds: Time millisecondClockValue since: start.
-		self assert: elapsed < 1000.
-		self assert: ((server sessions first diagnostics) at: 'activeBulk') equals: 1 ]
-		ensure: [ gate signal ].
-	self assert: (bulk waitForMilliseconds: 3000)
-]
-
-{ #category : #tests }
-PRCConnectionTest >> testQueueOverloadAndCancellation [
-	| limited peer entered gate first second third rejected code session |
-	limited := PRCServer new.
-	limited handlersInteractive: 1 bulk: 1 queued: 2 nested: 2.
-	entered := Semaphore new.
-	gate := Semaphore new.
-	limited dispatcher register: 'blocked' do: [ :value |
-		entered signal.
-		gate wait.
-		value ].
-	limited startOnPort: 0.
-	peer := PRCConnection connectTo: '127.0.0.1'
-		port: limited port dispatcher: PRCDispatcher new.
-	[ session := limited sessions first.
-		first := peer request: 'blocked' with: 1.
-		self deny: (entered waitTimeoutMilliseconds: 3000).
-		second := peer request: 'blocked' with: 2.
-		third := peer request: 'blocked' with: 3.
-		1 to: 100 do: [ :ignored |
-			((session diagnostics at: 'queuedInteractive') = 2)
-				ifTrue: [ ^ self assertQueueOverloadFor: peer
-					session: session first: first second: second third: third gate: gate ].
-			(Delay forMilliseconds: 10) wait ].
-		self fail: 'RPC requests did not enter the bounded queue' ]
-		ensure: [ gate signal. peer close. limited stop ]
-]
-
-{ #category : #tests }
+{ #category : 'tests' }
 PRCConnectionTest >> assertQueueOverloadFor: peer session: session first: first second: second third: third gate: gate [
 	| rejected code |
 	rejected := peer request: 'blocked' with: 4.
@@ -112,7 +34,44 @@ PRCConnectionTest >> assertQueueOverloadFor: peer session: session first: first 
 	self fail: 'Queued cancellation did not reach the peer'
 ]
 
-{ #category : #tests }
+{ #category : 'running' }
+PRCConnectionTest >> setUp [
+	super setUp.
+	server := PRCServer new.
+	server dispatcher register: 'echo' do: [ :value | value ].
+	server startOnPort: 0.
+	clientDispatcher := PRCDispatcher new.
+	client := PRCConnection connectTo: '127.0.0.1' port: server port dispatcher: clientDispatcher
+]
+
+{ #category : 'running' }
+PRCConnectionTest >> tearDown [
+	client ifNotNil: [ client close ].
+	server ifNotNil: [ server stop ].
+	super tearDown
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testBulkHandlerDoesNotBlockInteractiveCall [
+	| entered gate bulk start elapsed |
+	entered := Semaphore new.
+	gate := Semaphore new.
+	server dispatcher register: 'slowBulk' do: [ :ignored |
+		entered signal.
+		gate wait.
+		true ].
+	bulk := client request: 'slowBulk' with: nil lane: 'bulk'.
+	[ self deny: (entered waitTimeoutMilliseconds: 3000).
+		start := Time millisecondClockValue.
+		self assert: (client call: 'echo' with: 42 timeoutMilliseconds: 1000) equals: 42.
+		elapsed := Time milliseconds: Time millisecondClockValue since: start.
+		self assert: elapsed < 1000.
+		self assert: ((server sessions first diagnostics) at: 'activeBulk') equals: 1 ]
+		ensure: [ gate signal ].
+	self assert: (bulk waitForMilliseconds: 3000)
+]
+
+{ #category : 'tests' }
 PRCConnectionTest >> testCallbackCanReenterWithOnlyOneInteractiveWorker [
 	| limited peer callbacks |
 	limited := PRCServer new.
@@ -133,112 +92,102 @@ PRCConnectionTest >> testCallbackCanReenterWithOnlyOneInteractiveWorker [
 		ensure: [ peer close. limited stop ]
 ]
 
-{ #category : #tests }
-PRCConnectionTest >> testSessionCapRejectsAndThenAdmitsNextClient [
-	| limited first second |
-	limited := PRCServer new.
-	limited maxSessions: 1.
-	limited startOnPort: 0.
-	first := PRCConnection connectTo: '127.0.0.1'
-		port: limited port dispatcher: PRCDispatcher new.
-	[ self should: [
-		PRCConnection connectTo: '127.0.0.1'
-			port: limited port dispatcher: PRCDispatcher new ] raise: Error.
-		first close.
-		1 to: 100 do: [ :ignored |
-			limited sessions isEmpty ifTrue: [
-				second := PRCConnection connectTo: '127.0.0.1'
-					port: limited port dispatcher: PRCDispatcher new.
-				[ self assert: second isRunning ] ensure: [ second close ].
-				^ self ].
-			(Delay forMilliseconds: 10) wait ].
-		self fail: 'First session was not removed' ]
-		ensure: [ first close. limited stop ]
-]
-
-{ #category : #tests }
-PRCConnectionTest >> testRunningCancellationDiscardsAutomaticResult [
-	| entered gate call owner |
-	entered := Semaphore new.
-	gate := Semaphore new.
-	server dispatcher register: 'cancelWhileRunning' do: [ :ignored |
-		entered signal.
-		gate wait.
-		PRCValueTransfer on: Object new ].
+{ #category : 'tests' }
+PRCConnectionTest >> testClassCatalogSnapshotAndExplicitResolution [
+	| classes catalog owner names page reference classProxy |
+	classes := { String. Object }.
+	catalog := PRCClassCatalogService new.
+	catalog classesBlock: [ classes ].
+	catalog installOn: server dispatcher.
 	owner := server sessions first.
-	call := client request: 'cancelWhileRunning' with: nil.
-	[ self deny: (entered waitTimeoutMilliseconds: 3000).
-		self assert: (client cancelRequest: call).
-		1 to: 100 do: [ :ignored |
-			(owner diagnostics at: 'canceled') >= 1 ifTrue: [
-				gate signal.
-				(Delay forMilliseconds: 50) wait.
-				self assert: owner exportedCount equals: 0.
-				self assert: client pendingCount equals: 0.
-				^ self ].
-			(Delay forMilliseconds: 10) wait ].
-		self fail: 'Cancellation did not reach the running handler' ]
-		ensure: [ gate signal ]
+	reference := client call: 'Classes.open' with: nil timeoutMilliseconds: 3000.
+	self assert: owner exportedCount equals: 1.
+	names := client collectionFor: reference.
+	classes := { Array. Object }.
+	page := names pageFrom: 1 count: 128.
+	self assert: (page at: 'items') equals: #('Object' 'String').
+	self assert: (page at: 'done').
+	self assert: owner exportedCount equals: 1.
+	self should: [ client call: 'Classes.resolve' with: 'String' timeoutMilliseconds: 3000 ] raise: Error.
+	self should: [ client call: 'Classes.resolve' with: 42 timeoutMilliseconds: 3000 ] raise: Error.
+	classProxy := client proxyFor: (client call: 'Classes.resolve' with: 'Object' timeoutMilliseconds: 3000).
+	self assert: owner exportedCount equals: 2.
+	self assert: (client invoke: classProxy selector: #name arguments: #() timeoutMilliseconds: 3000) equals: #Object.
+	self assert: names release.
+	self assert: owner exportedCount equals: 1.
+	self should: [ names pageFrom: 1 count: 1 ] raise: Error.
+	self assert: (client invoke: classProxy selector: #name arguments: #() timeoutMilliseconds: 3000) equals: #Object.
+	self assert: (client release: classProxy timeoutMilliseconds: 3000).
+	self assert: owner exportedCount equals: 0.
+	self assert: (client call: 'echo' with: 8 timeoutMilliseconds: 3000) equals: 8
 ]
 
-{ #category : #tests }
-PRCConnectionTest >> testNestedDepthFailsFastInsteadOfDeadlocking [
-	| limited peer callbacks |
-	limited := PRCServer new.
-	limited handlersInteractive: 1 bulk: 1 queued: 2 nested: 1.
-	limited dispatcher register: 'outer' withSessionDo: [ :ignored :session |
-		session call: 'callback' with: nil timeoutMilliseconds: 3000 ].
-	limited dispatcher register: 'inner' do: [ :ignored | 'unexpected' ].
-	limited startOnPort: 0.
-	callbacks := PRCDispatcher new.
-	peer := PRCConnection connectTo: '127.0.0.1' port: limited port
-		dispatcher: callbacks.
-	[ callbacks register: 'callback' do: [ :ignored |
-			[ peer call: 'inner' with: nil timeoutMilliseconds: 3000 ]
-				on: PRCRemoteError do: [ :error | error code ] ].
-		self assert: (peer call: 'outer' with: nil timeoutMilliseconds: 3000)
-			equals: 'CallbackDepth' ]
-		ensure: [ peer close. limited stop ]
+{ #category : 'tests' }
+PRCConnectionTest >> testClassCatalogSnapshotExpiresWithoutClosingSession [
+	| now owner names |
+	PRCClassCatalogService installOn: server dispatcher.
+	owner := server sessions first.
+	now := 1000.
+	owner leaseClock: [ now ].
+	owner leaseMilliseconds: 100.
+	names := client collectionFor:
+		(client call: 'Classes.open' with: nil timeoutMilliseconds: 3000).
+	self assert: owner exportedCount equals: 1.
+	now := 1100.
+	self assert: owner sweepExpiredExports equals: 1.
+	self should: [ names pageFrom: 1 count: 1 ] raise: Error.
+	self assert: client isRunning.
+	self assert: ((client call: 'Classes.resolve' with: 'Object' timeoutMilliseconds: 3000)
+		isKindOf: PRCReference)
 ]
 
-{ #category : #tests }
-PRCConnectionTest >> testNotificationsAndRemoteError [
-	| received notice |
-	received := Semaphore new.
-	clientDispatcher register: 'notice' do: [ :value | notice := value. received signal ].
-	server dispatcher register: 'sendNotice' do: [ :ignored |
-		server sessions first notify: 'notice' with: 'hello'.
-		true ].
-	client call: 'sendNotice' with: nil timeoutMilliseconds: 3000.
-	self deny: (received waitTimeoutMilliseconds: 3000).
-	self assert: notice equals: 'hello'.
-	server dispatcher register: 'fail' do: [ :ignored | self error: 'intentional' ].
-	self should: [ client call: 'fail' with: nil timeoutMilliseconds: 3000 ] raise: Error
+{ #category : 'tests' }
+PRCConnectionTest >> testClassCommentReadAndValidation [
+	| owner reference emptyReference previous |
+	PRCClassCatalogService installOn: server dispatcher.
+	owner := server sessions first.
+	previous := PRCEditFixture comment.
+	[ 
+		PRCEditFixture comment: 'A remote fixture comment'.
+		reference := client call: 'Classes.resolve' with: 'PRCEditFixture' timeoutMilliseconds: 3000.
+		self assert: (client call: 'Classes.comment' with: reference timeoutMilliseconds: 3000)
+			equals: 'A remote fixture comment'.
+		self assert: owner exportedCount equals: 1.
+		self should: [ client call: 'Classes.comment' with: 'PRCEditFixture' timeoutMilliseconds: 3000 ] raise: Error.
+		self assert: (client release: reference timeoutMilliseconds: 3000).
+		self assert: owner exportedCount equals: 0.
+		Object comment ifNil: [
+			emptyReference := client call: 'Classes.resolve' with: 'Object' timeoutMilliseconds: 3000.
+			self assert: (client call: 'Classes.comment' with: emptyReference timeoutMilliseconds: 3000) isNil.
+			self assert: (client release: emptyReference timeoutMilliseconds: 3000) ]
+	] ensure: [ PRCEditFixture comment: previous ]
 ]
 
-{ #category : #tests }
-PRCConnectionTest >> testTimeoutAndDisconnectFailPendingCalls [
-	| call |
-	server dispatcher register: 'slow' do: [ :ignored | (Delay forMilliseconds: 250) wait. true ].
-	self should: [ client call: 'slow' with: nil timeoutMilliseconds: 10 ] raise: Error.
-	self assert: client pendingCount equals: 0.
-	call := client request: 'slow' with: nil.
-	client close.
-	self should: [ call waitForMilliseconds: 1000 ] raise: Error.
-	self assert: client pendingCount equals: 0
+{ #category : 'tests' }
+PRCConnectionTest >> testClassDetailsCopiesMetadataWithoutNewReferences [
+	| owner reference details root |
+	PRCClassCatalogService installOn: server dispatcher.
+	owner := server sessions first.
+	reference := client call: 'Classes.resolve' with: 'PRCConnection' timeoutMilliseconds: 3000.
+	self assert: owner exportedCount equals: 1.
+	details := client call: 'Classes.details' with: reference timeoutMilliseconds: 3000.
+	self assert: (details at: 'name') equals: 'PRCConnection'.
+	self assert: (details at: 'superclass') equals: 'Object'.
+	self assert: (details at: 'package') equals: 'PulsarRemoteRPC'.
+	self assert: ((details at: 'instanceVariables') includes: 'socket').
+	self assert: (details at: 'classInstanceVariables') equals: #().
+	self assert: (details at: 'classVariables') equals: #().
+	self assert: owner exportedCount equals: 1.
+	self should: [ client call: 'Classes.details' with: 'PRCConnection' timeoutMilliseconds: 3000 ] raise: Error.
+	self should: [ client call: 'Classes.details' with: nil timeoutMilliseconds: 3000 ] raise: Error.
+	self assert: (client release: reference timeoutMilliseconds: 3000).
+	self assert: owner exportedCount equals: 0.
+	root := client call: 'Classes.resolve' with: 'ProtoObject' timeoutMilliseconds: 3000.
+	self assert: ((client call: 'Classes.details' with: root timeoutMilliseconds: 3000) at: 'superclass') isNil.
+	self assert: (client release: root timeoutMilliseconds: 3000)
 ]
 
-{ #category : #tests }
-PRCConnectionTest >> testEncodingErrorsDoNotBreakConnection [
-	server dispatcher register: 'unsupported' do: [ :ignored | Object new ].
-	server dispatcher register: 'oversized' do: [ :ignored | ByteArray new: 1048576 withAll: 42 ].
-	self should: [ client call: 'unsupported' with: nil timeoutMilliseconds: 3000 ] raise: Error.
-	self should: [ client call: 'oversized' with: nil timeoutMilliseconds: 3000 ] raise: Error.
-	self should: [ client request: 'echo' with: Object new ] raise: Error.
-	self assert: (client call: 'echo' with: 123 timeoutMilliseconds: 3000) equals: 123
-]
-
-{ #category : #tests }
+{ #category : 'tests' }
 PRCConnectionTest >> testClosedSessionIsRemovedFromServer [
 	self assert: (client call: 'echo' with: 1 timeoutMilliseconds: 3000) equals: 1.
 	self assert: server sessions size equals: 1.
@@ -249,299 +198,7 @@ PRCConnectionTest >> testClosedSessionIsRemovedFromServer [
 	self assert: server sessions isEmpty
 ]
 
-{ #category : #tests }
-PRCConnectionTest >> testSessionAwareHandlerAndReferenceRoundTrip [
-	| object reference result lookup |
-	object := OrderedCollection with: 'one'.
-	reference := client export: object.
-	self assert: (client export: object) equals: reference.
-	lookup := Dictionary new.
-	lookup at: reference put: 'same object'.
-	self assert: (lookup at: (client export: object)) equals: 'same object'.
-	self assert: client exportedCount equals: 1.
-	server dispatcher register: 'roundTrip' withSessionDo: [ :parameters :session |
-		self assert: session sessionId equals: client sessionId.
-		self assert: parameters isArray.
-		self assert: (parameters first at: 'item') ownerId equals: session remoteEndpointId.
-		parameters ].
-	result := client
-		call: 'roundTrip'
-		with: { Dictionary newFrom: { 'item' -> reference } }
-		timeoutMilliseconds: 3000.
-	self assert: (result first at: 'item') identicalTo: object
-]
-
-{ #category : #tests }
-PRCConnectionTest >> testServerExportAndReferenceBackToOwner [
-	| object reference |
-	object := OrderedCollection with: 'remote'.
-	server dispatcher register: 'exportObject' withSessionDo: [ :ignored :session |
-		session export: object ].
-	server dispatcher register: 'isOriginal' do: [ :value | value == object ].
-	reference := client call: 'exportObject' with: nil timeoutMilliseconds: 3000.
-	self assert: (reference isKindOf: PRCReference).
-	self assert: (reference metadata at: 'className') equals: 'OrderedCollection'.
-	self assert: reference ownerId equals: client remoteEndpointId.
-	self assert: (client call: 'isOriginal' with: reference timeoutMilliseconds: 3000)
-]
-
-{ #category : #tests }
-PRCConnectionTest >> testReferencesCannotCrossSessionsAndClearOnClose [
-	| other reference |
-	reference := client export: Object new.
-	other := PRCConnection
-		connectTo: '127.0.0.1' port: server port dispatcher: PRCDispatcher new.
-	[
-		self deny: (client sessionId = other sessionId).
-		self should: [ other request: 'echo' with: reference ] raise: Error.
-		self should: [ other request: 'echo' with: (Dictionary newFrom: {
-			'$prc' -> 'ref' }) ] raise: Error.
-		self assert: (other call: 'echo' with: 7 timeoutMilliseconds: 3000) equals: 7
-	] ensure: [ other close ].
-	self assert: client exportedCount equals: 1.
-	client close.
-	self assert: client exportedCount equals: 0.
-	self should: [ client export: Object new ] raise: Error
-]
-
-{ #category : #tests }
-PRCConnectionTest >> testExplicitRemoteSendsAndIdentity [
-	| object reference proxy again |
-	object := OrderedCollection with: 'one'.
-	server dispatcher register: 'model' withSessionDo: [ :ignored :session |
-		session export: object ].
-	reference := client call: 'model' with: nil timeoutMilliseconds: 3000.
-	proxy := client proxyFor: reference.
-	self assert: (client invoke: proxy selector: #size arguments: #() timeoutMilliseconds: 3000) equals: 1.
-	self assert: (client invoke: proxy selector: #add: arguments: { 'two' } timeoutMilliseconds: 3000) equals: 'two'.
-	self assert: (client invoke: proxy selector: #at: arguments: { 2 } timeoutMilliseconds: 3000) equals: 'two'.
-	again := client invoke: proxy selector: #yourself arguments: #() timeoutMilliseconds: 3000.
-	self assert: again equals: proxy.
-	self assert: (server sessions first exportedCount) equals: 1.
-	self assert: (client invoke: proxy selector: #size arguments: #() timeoutMilliseconds: 3000) equals: 2.
-	self assert: object size equals: 2
-]
-
-{ #category : #tests }
-PRCConnectionTest >> testObjectResultsBecomeReferencesWithoutTraversingArray [
-	| object array proxy element |
-	object := OrderedCollection with: 42.
-	array := Array with: object.
-	server dispatcher register: 'array' withSessionDo: [ :ignored :session |
-		session export: array ].
-	proxy := client proxyFor: (client call: 'array' with: nil timeoutMilliseconds: 3000).
-	self assert: (server sessions first exportedCount) equals: 1.
-	element := client invoke: proxy selector: #first arguments: #() timeoutMilliseconds: 3000.
-	self assert: (PRCRemoteObject isProxy: element).
-	self assert: ((client referenceFor: element) metadata at: 'className') equals: 'OrderedCollection'.
-	self assert: (client invoke: element selector: #first arguments: #() timeoutMilliseconds: 3000) equals: 42.
-	self assert: (server sessions first exportedCount) equals: 2
-]
-
-{ #category : #tests }
-PRCConnectionTest >> testExplicitReleaseRevokesAliasesWithoutClosingSession [
-	| object reference proxy alias |
-	object := OrderedCollection with: 1.
-	server dispatcher register: 'model' withSessionDo: [ :ignored :session |
-		session export: object ].
-	reference := client call: 'model' with: nil timeoutMilliseconds: 3000.
-	proxy := client proxyFor: reference.
-	alias := client proxyFor: reference.
-	self assert: (client release: proxy timeoutMilliseconds: 3000).
-	self deny: (client release: proxy timeoutMilliseconds: 3000).
-	self assert: (server sessions first exportedCount) equals: 0.
-	self should: [ client invoke: proxy selector: #size arguments: #() timeoutMilliseconds: 3000 ] raise: Error.
-	self should: [ client invoke: alias selector: #size arguments: #() timeoutMilliseconds: 3000 ] raise: Error.
-	self deny: (client release: reference timeoutMilliseconds: 3000).
-	client renewTrackedReferences.
-	self assert: (server sessions first exportedCount) equals: 0.
-	self assert: (client call: 'echo' with: 7 timeoutMilliseconds: 3000) equals: 7
-]
-
-{ #category : #tests }
-PRCConnectionTest >> testInvocationFailureAndBidirectionalCallback [
-	| localObject remoteObject reference proxy |
-	localObject := OrderedCollection with: 1 with: 2.
-	reference := client export: localObject.
-	server dispatcher register: 'callClientObject' withSessionDo: [ :value :session |
-		(session proxyFor: value) size ].
-	self assert: (client call: 'callClientObject' with: reference timeoutMilliseconds: 3000)
-		equals: 2.
-	remoteObject := OrderedCollection with: 'still here'.
-	server dispatcher register: 'model' withSessionDo: [ :ignored :session |
-		session export: remoteObject ].
-	proxy := client proxyFor: (client call: 'model' with: nil timeoutMilliseconds: 3000).
-	self should: [ client invoke: proxy selector: #notASelector arguments: #() timeoutMilliseconds: 3000 ] raise: Error.
-	self assert: (client invoke: proxy selector: #size arguments: #() timeoutMilliseconds: 3000) equals: 1
-]
-
-{ #category : #tests }
-PRCConnectionTest >> testProxyArgumentReturnsToOwningImage [
-	| collection object collectionProxy objectProxy returned |
-	collection := OrderedCollection new.
-	object := Object new.
-	server dispatcher register: 'collection' withSessionDo: [ :ignored :session |
-		session export: collection ].
-	server dispatcher register: 'object' withSessionDo: [ :ignored :session |
-		session export: object ].
-	collectionProxy := client proxyFor: (client call: 'collection' with: nil timeoutMilliseconds: 3000).
-	objectProxy := client proxyFor: (client call: 'object' with: nil timeoutMilliseconds: 3000).
-	returned := client invoke: collectionProxy selector: #add: arguments: { objectProxy } timeoutMilliseconds: 3000.
-	self assert: returned equals: objectProxy.
-	self assert: collection first identicalTo: object.
-	self assert: (server sessions first exportedCount) equals: 2
-]
-
-{ #category : #tests }
-PRCConnectionTest >> testReachableBareReferenceIsRenewedInBatch [
-	| now object reference owner |
-	now := 1000.
-	owner := server sessions first.
-	owner leaseClock: [ now ].
-	owner leaseMilliseconds: 100.
-	object := OrderedCollection with: 42.
-	server dispatcher register: 'model' withSessionDo: [ :ignored :session |
-		session export: object ].
-	reference := client call: 'model' with: nil timeoutMilliseconds: 3000.
-	self assert: (reference isKindOf: PRCReference).
-	now := 1090.
-	client renewTrackedReferences.
-	now := 1180.
-	self assert: owner sweepExpiredExports equals: 0.
-	self assert: owner exportedCount equals: 1.
-	self assert: (client proxyFor: reference) first equals: 42
-]
-
-{ #category : #tests }
-PRCConnectionTest >> testLastWeakReferenceExpiresButAnAliasKeepsLease [
-	| now object first second owner |
-	now := 1000.
-	owner := server sessions first.
-	owner leaseClock: [ now ].
-	owner leaseMilliseconds: 100.
-	object := Object new.
-	server dispatcher register: 'model' withSessionDo: [ :ignored :session |
-		session export: object ].
-	first := client call: 'model' with: nil timeoutMilliseconds: 3000.
-	second := client call: 'model' with: nil timeoutMilliseconds: 3000.
-	first := nil.
-	Smalltalk garbageCollect.
-	now := 1050.
-	client renewTrackedReferences.
-	now := 1100.
-	self assert: owner sweepExpiredExports equals: 0.
-	second := nil.
-	Smalltalk garbageCollect.
-	client renewTrackedReferences.
-	now := 1150.
-	self assert: owner sweepExpiredExports equals: 1.
-	self assert: owner exportedCount equals: 0
-]
-
-{ #category : #tests }
-PRCConnectionTest >> testExpiredReferenceCannotBeRenewedOrInvoked [
-	| now object proxy owner |
-	now := 1000.
-	owner := server sessions first.
-	owner leaseClock: [ now ].
-	owner leaseMilliseconds: 100.
-	object := Object new.
-	server dispatcher register: 'model' withSessionDo: [ :ignored :session |
-		session export: object ].
-	proxy := client proxyFor: (client call: 'model' with: nil timeoutMilliseconds: 3000).
-	now := 1100.
-	self assert: owner sweepExpiredExports equals: 1.
-	client renewTrackedReferences.
-	self should: [ client invoke: proxy selector: #yourself arguments: #() timeoutMilliseconds: 3000 ] raise: Error.
-	self assert: (client call: 'echo' with: 9 timeoutMilliseconds: 3000) equals: 9
-]
-
-{ #category : #tests }
-PRCConnectionTest >> testExpiredOwnReferenceInResponseFailsOnlyThatCall [
-	| now reference call |
-	now := 1000.
-	client leaseClock: [ now ].
-	client leaseMilliseconds: 100.
-	reference := client export: Object new.
-	server dispatcher register: 'delayedEcho' do: [ :value |
-		(Delay forMilliseconds: 100) wait.
-		value ].
-	call := client request: 'delayedEcho' with: reference.
-	now := 1100.
-	self should: [ call waitForMilliseconds: 3000 ] raise: Error.
-	self assert: client isRunning.
-	self assert: (client call: 'echo' with: 11 timeoutMilliseconds: 3000) equals: 11
-]
-
-{ #category : #tests }
-PRCConnectionTest >> testLargeCollectionPagesOnlyRequestedObjects [
-	| objects reference collection item page owner |
-	objects := (1 to: 5000) collect: [ :ignored | Object new ].
-	server dispatcher register: 'objects' withSessionDo: [ :ignored :session |
-		session export: objects ].
-	owner := server sessions first.
-	reference := client call: 'objects' with: nil timeoutMilliseconds: 3000.
-	self assert: owner exportedCount equals: 1.
-	collection := client collectionFor: reference.
-	self assert: collection size equals: 5000.
-	item := collection at: 2500.
-	self assert: (PRCRemoteObject isProxy: item).
-	self assert: owner exportedCount equals: 2.
-	page := collection pageFrom: 2501 count: 128.
-	self assert: (page at: 'items') size equals: 128.
-	self assert: (page at: 'next') equals: 2629.
-	self deny: (page at: 'done').
-	self assert: owner exportedCount equals: 130.
-	self assert: collection release.
-	self assert: (client invoke: item selector: #yourself arguments: #() timeoutMilliseconds: 3000) equals: item
-]
-
-{ #category : #tests }
-PRCConnectionTest >> testScalarPagesAndBoundedIteration [
-	| numbers reference collection page sum owner |
-	numbers := (1 to: 300) asArray.
-	server dispatcher register: 'numbers' withSessionDo: [ :ignored :session |
-		session export: numbers ].
-	owner := server sessions first.
-	reference := client call: 'numbers' with: nil timeoutMilliseconds: 3000.
-	collection := client collectionFor: reference.
-	page := collection pageFrom: 1 count: 1000.
-	self assert: (page at: 'items') size equals: 128.
-	self assert: (page at: 'next') equals: 129.
-	self deny: (page at: 'done').
-	self assert: (collection at: 300) equals: 300.
-	self assert: ((collection pageFrom: 301 count: 128) at: 'items') equals: #().
-	self should: [ collection at: 302 ] raise: Error.
-	collection pageSize: 64.
-	sum := 0.
-	collection do: [ :number | sum := sum + number ].
-	self assert: sum equals: 45150.
-	self assert: owner exportedCount equals: 1
-]
-
-{ #category : #tests }
-PRCConnectionTest >> testPageByteLimitAndLargeScalarAsReference [
-	| values reference collection page payload owner |
-	values := Array new: 10 withAll: (String new: 100000 withAll: $x).
-	server dispatcher register: 'values' withSessionDo: [ :ignored :session |
-		session export: values ].
-	owner := server sessions first.
-	reference := client call: 'values' with: nil timeoutMilliseconds: 3000.
-	collection := client collectionFor: reference.
-	page := collection pageFrom: 1 count: 10.
-	self assert: (page at: 'items') size equals: 2.
-	self assert: (page at: 'next') equals: 3.
-	self assert: owner exportedCount equals: 1.
-	payload := ByteArray new: 300000 withAll: 42.
-	server dispatcher register: 'blobArray' withSessionDo: [ :ignored :session |
-		session export: { payload } ].
-	collection := client collectionFor: (client call: 'blobArray' with: nil timeoutMilliseconds: 3000).
-	page := collection pageFrom: 1 count: 1.
-	self assert: (PRCRemoteObject isProxy: (page at: 'items') first).
-	self assert: ((page at: 'items') first size) equals: 300000
-]
-
-{ #category : #tests }
+{ #category : 'tests' }
 PRCConnectionTest >> testDebugStartAndReleaseValidation [
 	| service request |
 	service := PRCDebugService installOn: server dispatcher.
@@ -580,115 +237,7 @@ PRCConnectionTest >> testDebugStartAndReleaseValidation [
 	self assert: service activeCount equals: 0
 ]
 
-{ #category : #tests }
-PRCConnectionTest >> testRemoteTestExecutionRejectsInvalidTargets [
-	| owner request |
-	PRCTestService installOn: server dispatcher.
-	owner := server sessions first.
-	request := Dictionary newFrom: { 'class' -> 'PRCTestRunFixture'. 'selector' -> 'testMissing' }.
-	self should: [ client call: 'Tests.run' with: request timeoutMilliseconds: 3000 ] raise: Error.
-	request at: 'selector' put: 42.
-	self should: [ client call: 'Tests.run' with: request timeoutMilliseconds: 3000 ] raise: Error.
-	request at: 'selector' put: 'testMissing'.
-	request at: 'runId' put: 42.
-	self should: [ client call: 'Tests.run' with: request timeoutMilliseconds: 3000 ] raise: Error.
-	self should: [ client call: 'Tests.run' with: (Dictionary newFrom: { 'class' -> 'Object' }) timeoutMilliseconds: 3000 ] raise: Error.
-	self should: [ client call: 'Tests.run' with: (Dictionary newFrom: { 'class' -> 'NoSuchTest' }) timeoutMilliseconds: 3000 ] raise: Error.
-	self should: [ client call: 'Tests.run' with: nil timeoutMilliseconds: 3000 ] raise: Error.
-	self assert: owner exportedCount equals: 0
-]
-
-{ #category : #tests }
-PRCConnectionTest >> testClassCatalogSnapshotAndExplicitResolution [
-	| classes catalog owner names page reference classProxy |
-	classes := { String. Object }.
-	catalog := PRCClassCatalogService new.
-	catalog classesBlock: [ classes ].
-	catalog installOn: server dispatcher.
-	owner := server sessions first.
-	reference := client call: 'Classes.open' with: nil timeoutMilliseconds: 3000.
-	self assert: owner exportedCount equals: 1.
-	names := client collectionFor: reference.
-	classes := { Array. Object }.
-	page := names pageFrom: 1 count: 128.
-	self assert: (page at: 'items') equals: #('Object' 'String').
-	self assert: (page at: 'done').
-	self assert: owner exportedCount equals: 1.
-	self should: [ client call: 'Classes.resolve' with: 'String' timeoutMilliseconds: 3000 ] raise: Error.
-	self should: [ client call: 'Classes.resolve' with: 42 timeoutMilliseconds: 3000 ] raise: Error.
-	classProxy := client proxyFor: (client call: 'Classes.resolve' with: 'Object' timeoutMilliseconds: 3000).
-	self assert: owner exportedCount equals: 2.
-	self assert: (client invoke: classProxy selector: #name arguments: #() timeoutMilliseconds: 3000) equals: #Object.
-	self assert: names release.
-	self assert: owner exportedCount equals: 1.
-	self should: [ names pageFrom: 1 count: 1 ] raise: Error.
-	self assert: (client invoke: classProxy selector: #name arguments: #() timeoutMilliseconds: 3000) equals: #Object.
-	self assert: (client release: classProxy timeoutMilliseconds: 3000).
-	self assert: owner exportedCount equals: 0.
-	self assert: (client call: 'echo' with: 8 timeoutMilliseconds: 3000) equals: 8
-]
-
-{ #category : #tests }
-PRCConnectionTest >> testPackageCatalogAndFilteredClassSnapshots [
-	| classes catalog owner packages filtered empty all params |
-	classes := { String. Object. ProtoObject }.
-	catalog := PRCClassCatalogService new.
-	catalog classesBlock: [ classes ].
-	catalog installOn: server dispatcher.
-	owner := server sessions first.
-	packages := client collectionFor:
-		(client call: 'Packages.open' with: nil timeoutMilliseconds: 3000).
-	self assert: ((packages pageFrom: 1 count: 128) at: 'items')
-		equals: #('Collections-Strings' 'Kernel').
-	params := Dictionary newFrom: { 'package' -> 'Kernel' }.
-	filtered := client collectionFor:
-		(client call: 'Classes.open' with: params timeoutMilliseconds: 3000).
-	self assert: ((filtered pageFrom: 1 count: 128) at: 'items')
-		equals: #('Object' 'ProtoObject').
-	self assert: owner exportedCount equals: 2.
-	classes := { String }.
-	self assert: ((filtered pageFrom: 1 count: 128) at: 'items')
-		equals: #('Object' 'ProtoObject').
-	self assert: ((packages pageFrom: 1 count: 128) at: 'items')
-		equals: #('Collections-Strings' 'Kernel').
-	params at: 'package' put: 'Missing'.
-	empty := client collectionFor:
-		(client call: 'Classes.open' with: params timeoutMilliseconds: 3000).
-	self assert: ((empty pageFrom: 1 count: 1) at: 'items') equals: #().
-	params at: 'package' put: 42.
-	self should: [ client call: 'Classes.open' with: params timeoutMilliseconds: 3000 ] raise: Error.
-	self should: [ client call: 'Classes.open' with: 42 timeoutMilliseconds: 3000 ] raise: Error.
-	all := client collectionFor:
-		(client call: 'Classes.open' with: nil timeoutMilliseconds: 3000).
-	self assert: ((all pageFrom: 1 count: 128) at: 'items') equals: #('String').
-	self assert: owner exportedCount equals: 4.
-	packages release.
-	filtered release.
-	empty release.
-	all release.
-	self assert: owner exportedCount equals: 0
-]
-
-{ #category : #tests }
-PRCConnectionTest >> testClassCatalogSnapshotExpiresWithoutClosingSession [
-	| now owner names |
-	PRCClassCatalogService installOn: server dispatcher.
-	owner := server sessions first.
-	now := 1000.
-	owner leaseClock: [ now ].
-	owner leaseMilliseconds: 100.
-	names := client collectionFor:
-		(client call: 'Classes.open' with: nil timeoutMilliseconds: 3000).
-	self assert: owner exportedCount equals: 1.
-	now := 1100.
-	self assert: owner sweepExpiredExports equals: 1.
-	self should: [ names pageFrom: 1 count: 1 ] raise: Error.
-	self assert: client isRunning.
-	self assert: ((client call: 'Classes.resolve' with: 'Object' timeoutMilliseconds: 3000)
-		isKindOf: PRCReference)
-]
-
-{ #category : #tests }
+{ #category : 'tests' }
 PRCConnectionTest >> testDirectSubclassSnapshotAndValidation [
 	| classes catalog owner parent children empty |
 	classes := { PRCEditFixture. PRCConnection. String. Object. ProtoObject }.
@@ -717,53 +266,212 @@ PRCConnectionTest >> testDirectSubclassSnapshotAndValidation [
 	self assert: owner exportedCount equals: 0
 ]
 
-{ #category : #tests }
-PRCConnectionTest >> testClassDetailsCopiesMetadataWithoutNewReferences [
-	| owner reference details root |
-	PRCClassCatalogService installOn: server dispatcher.
-	owner := server sessions first.
-	reference := client call: 'Classes.resolve' with: 'PRCConnection' timeoutMilliseconds: 3000.
-	self assert: owner exportedCount equals: 1.
-	details := client call: 'Classes.details' with: reference timeoutMilliseconds: 3000.
-	self assert: (details at: 'name') equals: 'PRCConnection'.
-	self assert: (details at: 'superclass') equals: 'Object'.
-	self assert: (details at: 'package') equals: 'PulsarRemoteRPC'.
-	self assert: ((details at: 'instanceVariables') includes: 'socket').
-	self assert: (details at: 'classInstanceVariables') equals: #().
-	self assert: (details at: 'classVariables') equals: #().
-	self assert: owner exportedCount equals: 1.
-	self should: [ client call: 'Classes.details' with: 'PRCConnection' timeoutMilliseconds: 3000 ] raise: Error.
-	self should: [ client call: 'Classes.details' with: nil timeoutMilliseconds: 3000 ] raise: Error.
-	self assert: (client release: reference timeoutMilliseconds: 3000).
-	self assert: owner exportedCount equals: 0.
-	root := client call: 'Classes.resolve' with: 'ProtoObject' timeoutMilliseconds: 3000.
-	self assert: ((client call: 'Classes.details' with: root timeoutMilliseconds: 3000) at: 'superclass') isNil.
-	self assert: (client release: root timeoutMilliseconds: 3000)
+{ #category : 'tests' }
+PRCConnectionTest >> testEchoAndConcurrentRequests [
+	| calls blob |
+	blob := ByteArray new: 200000 withAll: 42.
+	self assert: (client call: 'echo' with: blob timeoutMilliseconds: 3000) equals: blob.
+	calls := (1 to: 32) collect: [ :index | client request: 'echo' with: { index. 'été' } ].
+	calls withIndexDo: [ :call :index |
+		self assert: (call waitForMilliseconds: 3000) equals: { index. 'été' } ].
+	self assert: client pendingCount equals: 0
 ]
 
-{ #category : #tests }
-PRCConnectionTest >> testClassCommentReadAndValidation [
-	| owner reference emptyReference previous |
-	PRCClassCatalogService installOn: server dispatcher.
-	owner := server sessions first.
-	previous := PRCEditFixture comment.
-	[ 
-		PRCEditFixture comment: 'A remote fixture comment'.
-		reference := client call: 'Classes.resolve' with: 'PRCEditFixture' timeoutMilliseconds: 3000.
-		self assert: (client call: 'Classes.comment' with: reference timeoutMilliseconds: 3000)
-			equals: 'A remote fixture comment'.
-		self assert: owner exportedCount equals: 1.
-		self should: [ client call: 'Classes.comment' with: 'PRCEditFixture' timeoutMilliseconds: 3000 ] raise: Error.
-		self assert: (client release: reference timeoutMilliseconds: 3000).
-		self assert: owner exportedCount equals: 0.
-		Object comment ifNil: [
-			emptyReference := client call: 'Classes.resolve' with: 'Object' timeoutMilliseconds: 3000.
-			self assert: (client call: 'Classes.comment' with: emptyReference timeoutMilliseconds: 3000) isNil.
-			self assert: (client release: emptyReference timeoutMilliseconds: 3000) ]
-	] ensure: [ PRCEditFixture comment: previous ]
+{ #category : 'tests' }
+PRCConnectionTest >> testEncodingErrorsDoNotBreakConnection [
+	server dispatcher register: 'unsupported' do: [ :ignored | Object new ].
+	server dispatcher register: 'oversized' do: [ :ignored | ByteArray new: 1048576 withAll: 42 ].
+	self should: [ client call: 'unsupported' with: nil timeoutMilliseconds: 3000 ] raise: Error.
+	self should: [ client call: 'oversized' with: nil timeoutMilliseconds: 3000 ] raise: Error.
+	self should: [ client request: 'echo' with: Object new ] raise: Error.
+	self assert: (client call: 'echo' with: 123 timeoutMilliseconds: 3000) equals: 123
 ]
 
-{ #category : #tests }
+{ #category : 'tests' }
+PRCConnectionTest >> testExpiredOwnReferenceInResponseFailsOnlyThatCall [
+	| now reference call |
+	now := 1000.
+	client leaseClock: [ now ].
+	client leaseMilliseconds: 100.
+	reference := client export: Object new.
+	server dispatcher register: 'delayedEcho' do: [ :value |
+		(Delay forMilliseconds: 100) wait.
+		value ].
+	call := client request: 'delayedEcho' with: reference.
+	now := 1100.
+	self should: [ call waitForMilliseconds: 3000 ] raise: Error.
+	self assert: client isRunning.
+	self assert: (client call: 'echo' with: 11 timeoutMilliseconds: 3000) equals: 11
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testExpiredReferenceCannotBeRenewedOrInvoked [
+	| now object proxy owner |
+	now := 1000.
+	owner := server sessions first.
+	owner leaseClock: [ now ].
+	owner leaseMilliseconds: 100.
+	object := Object new.
+	server dispatcher register: 'model' withSessionDo: [ :ignored :session |
+		session export: object ].
+	proxy := client proxyFor: (client call: 'model' with: nil timeoutMilliseconds: 3000).
+	now := 1100.
+	self assert: owner sweepExpiredExports equals: 1.
+	client renewTrackedReferences.
+	self should: [ client invoke: proxy selector: #yourself arguments: #() timeoutMilliseconds: 3000 ] raise: Error.
+	self assert: (client call: 'echo' with: 9 timeoutMilliseconds: 3000) equals: 9
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testExplicitReleaseRevokesAliasesWithoutClosingSession [
+	| object reference proxy alias |
+	object := OrderedCollection with: 1.
+	server dispatcher register: 'model' withSessionDo: [ :ignored :session |
+		session export: object ].
+	reference := client call: 'model' with: nil timeoutMilliseconds: 3000.
+	proxy := client proxyFor: reference.
+	alias := client proxyFor: reference.
+	self assert: (client release: proxy timeoutMilliseconds: 3000).
+	self deny: (client release: proxy timeoutMilliseconds: 3000).
+	self assert: (server sessions first exportedCount) equals: 0.
+	self should: [ client invoke: proxy selector: #size arguments: #() timeoutMilliseconds: 3000 ] raise: Error.
+	self should: [ client invoke: alias selector: #size arguments: #() timeoutMilliseconds: 3000 ] raise: Error.
+	self deny: (client release: reference timeoutMilliseconds: 3000).
+	client renewTrackedReferences.
+	self assert: (server sessions first exportedCount) equals: 0.
+	self assert: (client call: 'echo' with: 7 timeoutMilliseconds: 3000) equals: 7
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testExplicitRemoteSendsAndIdentity [
+	| object reference proxy again |
+	object := OrderedCollection with: 'one'.
+	server dispatcher register: 'model' withSessionDo: [ :ignored :session |
+		session export: object ].
+	reference := client call: 'model' with: nil timeoutMilliseconds: 3000.
+	proxy := client proxyFor: reference.
+	self assert: (client invoke: proxy selector: #size arguments: #() timeoutMilliseconds: 3000) equals: 1.
+	self assert: (client invoke: proxy selector: #add: arguments: { 'two' } timeoutMilliseconds: 3000) equals: 'two'.
+	self assert: (client invoke: proxy selector: #at: arguments: { 2 } timeoutMilliseconds: 3000) equals: 'two'.
+	again := client invoke: proxy selector: #yourself arguments: #() timeoutMilliseconds: 3000.
+	self assert: again equals: proxy.
+	self assert: (server sessions first exportedCount) equals: 1.
+	self assert: (client invoke: proxy selector: #size arguments: #() timeoutMilliseconds: 3000) equals: 2.
+	self assert: object size equals: 2
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testFailureRegistryKeepsOnlyRecentFailures [
+
+	| older newer |
+	server dispatcher register: 'boom' do: [ :ignored | self error: 'boom' ].
+	older := [ client call: 'boom' with: nil timeoutMilliseconds: 3000 ]
+		         on: PRCRemoteError
+		         do: [ :each | each ].
+	20 timesRepeat: [
+			[ client call: 'boom' with: nil timeoutMilliseconds: 3000 ]
+				on: PRCRemoteError
+				do: [ :each | nil ] ].
+	self assert: older remoteError isNil.
+	self assert: server sessions first exportedCount equals: 0.
+	newer := [ client call: 'boom' with: nil timeoutMilliseconds: 3000 ]
+		         on: PRCRemoteError
+		         do: [ :each | each ].
+	self assert: newer remoteError notNil.
+	self assert: (newer remoteError messageText includesSubstring: 'boom')
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testHandlerErrorCarriesTheRealException [
+
+	| error |
+	server dispatcher register: 'boom' do: [ :ignored | nil foo ].
+	error := [ client call: 'boom' with: nil timeoutMilliseconds: 3000 ]
+		         on: PRCRemoteError
+		         do: [ :each | each ].
+	self assert: error code equals: 'HandlerError'.
+	self assert: (error messageText includesSubstring: 'foo').
+	self assert: (error messageText includesSubstring: '(MessageNotUnderstood)').
+	self assert: error remoteError notNil.
+	self assert: (error remoteError messageText includesSubstring: 'foo').
+	self assert: error remoteError class name equals: 'MessageNotUnderstood'
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testHandlerErrorWithNilMessageTextStillFailsTheCall [
+	"An exception without messageText must fail the call, not answer nil."
+
+	server dispatcher register: 'silentBoom' do: [ :ignored | Error new signal ].
+	self should: [ client call: 'silentBoom' with: nil timeoutMilliseconds: 3000 ] raise: PRCRemoteError
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testInvocationFailureAndBidirectionalCallback [
+	| localObject remoteObject reference proxy |
+	localObject := OrderedCollection with: 1 with: 2.
+	reference := client export: localObject.
+	server dispatcher register: 'callClientObject' withSessionDo: [ :value :session |
+		(session proxyFor: value) size ].
+	self assert: (client call: 'callClientObject' with: reference timeoutMilliseconds: 3000)
+		equals: 2.
+	remoteObject := OrderedCollection with: 'still here'.
+	server dispatcher register: 'model' withSessionDo: [ :ignored :session |
+		session export: remoteObject ].
+	proxy := client proxyFor: (client call: 'model' with: nil timeoutMilliseconds: 3000).
+	self should: [ client invoke: proxy selector: #notASelector arguments: #() timeoutMilliseconds: 3000 ] raise: Error.
+	self assert: (client invoke: proxy selector: #size arguments: #() timeoutMilliseconds: 3000) equals: 1
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testLargeCollectionPagesOnlyRequestedObjects [
+	| objects reference collection item page owner |
+	objects := (1 to: 5000) collect: [ :ignored | Object new ].
+	server dispatcher register: 'objects' withSessionDo: [ :ignored :session |
+		session export: objects ].
+	owner := server sessions first.
+	reference := client call: 'objects' with: nil timeoutMilliseconds: 3000.
+	self assert: owner exportedCount equals: 1.
+	collection := client collectionFor: reference.
+	self assert: collection size equals: 5000.
+	item := collection at: 2500.
+	self assert: (PRCRemoteObject isProxy: item).
+	self assert: owner exportedCount equals: 2.
+	page := collection pageFrom: 2501 count: 128.
+	self assert: (page at: 'items') size equals: 128.
+	self assert: (page at: 'next') equals: 2629.
+	self deny: (page at: 'done').
+	self assert: owner exportedCount equals: 130.
+	self assert: collection release.
+	self assert: (client invoke: item selector: #yourself arguments: #() timeoutMilliseconds: 3000) equals: item
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testLastWeakReferenceExpiresButAnAliasKeepsLease [
+	| now object first second owner |
+	now := 1000.
+	owner := server sessions first.
+	owner leaseClock: [ now ].
+	owner leaseMilliseconds: 100.
+	object := Object new.
+	server dispatcher register: 'model' withSessionDo: [ :ignored :session |
+		session export: object ].
+	first := client call: 'model' with: nil timeoutMilliseconds: 3000.
+	second := client call: 'model' with: nil timeoutMilliseconds: 3000.
+	first := nil.
+	Smalltalk garbageCollect.
+	now := 1050.
+	client renewTrackedReferences.
+	now := 1100.
+	self assert: owner sweepExpiredExports equals: 0.
+	second := nil.
+	Smalltalk garbageCollect.
+	client renewTrackedReferences.
+	now := 1150.
+	self assert: owner sweepExpiredExports equals: 1.
+	self assert: owner exportedCount equals: 0
+]
+
+{ #category : 'tests' }
 PRCConnectionTest >> testMethodCatalogBothSidesAndValidation [
 	| classReference instanceNames classNames owner |
 	PRCClassCatalogService installOn: server dispatcher.
@@ -787,7 +495,7 @@ PRCConnectionTest >> testMethodCatalogBothSidesAndValidation [
 	self assert: owner exportedCount equals: 1
 ]
 
-{ #category : #tests }
+{ #category : 'tests' }
 PRCConnectionTest >> testMethodCatalogSnapshotStableAndExpires [
 	| now owner catalog classReference names page |
 	PRCClassCatalogService installOn: server dispatcher.
@@ -812,132 +520,7 @@ PRCConnectionTest >> testMethodCatalogSnapshotStableAndExpires [
 	self assert: client isRunning
 ]
 
-{ #category : #tests }
-PRCConnectionTest >> testMethodSourceBothSidesAndErrors [
-	| owner classReference instanceSource classSource parameters |
-	PRCClassCatalogService installOn: server dispatcher.
-	PRCMethodCatalogService installOn: server dispatcher.
-	owner := server sessions first.
-	classReference := client call: 'Classes.resolve' with: 'PRCMethodCatalogService' timeoutMilliseconds: 3000.
-	parameters := Dictionary newFrom: {
-		'class' -> classReference. 'side' -> 'instance'. 'selector' -> 'source:in:' }.
-	instanceSource := client call: 'Methods.source' with: parameters timeoutMilliseconds: 3000.
-	self assert: instanceSource equals: (PRCMethodCatalogService >> #source:in:) sourceCode.
-	parameters at: 'side' put: 'class'.
-	parameters at: 'selector' put: 'installOn:'.
-	classSource := client call: 'Methods.source' with: parameters timeoutMilliseconds: 3000.
-	self assert: classSource equals: (PRCMethodCatalogService class >> #installOn:) sourceCode.
-	self assert: owner exportedCount equals: 1.
-	parameters at: 'selector' put: 'yourself'.
-	self should: [ client call: 'Methods.source' with: parameters timeoutMilliseconds: 3000 ] raise: Error.
-	parameters at: 'selector' put: 'missingSelector'.
-	self should: [ client call: 'Methods.source' with: parameters timeoutMilliseconds: 3000 ] raise: Error.
-	parameters at: 'selector' put: 3.
-	self should: [ client call: 'Methods.source' with: parameters timeoutMilliseconds: 3000 ] raise: Error.
-	parameters at: 'selector' put: 'installOn:'.
-	parameters at: 'side' put: 'invalid'.
-	self should: [ client call: 'Methods.source' with: parameters timeoutMilliseconds: 3000 ] raise: Error.
-	self assert: (client release: classReference timeoutMilliseconds: 3000).
-	self should: [ client call: 'Methods.source' with: parameters timeoutMilliseconds: 3000 ] raise: Error.
-	self assert: client isRunning
-]
-
-{ #category : #tests }
-PRCConnectionTest >> testMethodCompileChecksRevisionAndPreservesProtocol [
-	| classReference params read result original instanceProtocol classProtocol classRead |
-	PRCClassCatalogService installOn: server dispatcher.
-	PRCMethodCatalogService installOn: server dispatcher.
-	classReference := client call: 'Classes.resolve' with: 'PRCEditFixture' timeoutMilliseconds: 3000.
-	params := Dictionary newFrom: {
-		'class' -> classReference. 'side' -> 'instance'. 'selector' -> 'value' }.
-	read := client call: 'Methods.read' with: params timeoutMilliseconds: 3000.
-	classRead := client call: 'Methods.read' with: (Dictionary newFrom: {
-		'class' -> classReference. 'side' -> 'class'. 'selector' -> 'answer' }) timeoutMilliseconds: 3000.
-	original := read at: 'source'.
-	instanceProtocol := (PRCEditFixture protocolOfSelector: #value) name.
-	classProtocol := (PRCEditFixture class protocolOfSelector: #answer) name.
-	[
-		params at: 'expectedRevision' put: (read at: 'revision').
-		params at: 'source' put: 'value ^ ('.
-		result := client call: 'Methods.compile' with: params timeoutMilliseconds: 3000.
-		self assert: (result at: 'code') equals: 'SyntaxError'.
-		params at: 'source' put: 'anotherSelector ^ 3'.
-		result := client call: 'Methods.compile' with: params timeoutMilliseconds: 3000.
-		self assert: (result at: 'code') equals: 'SelectorMismatch'.
-		self assert: PRCEditFixture new value equals: 1.
-		params at: 'source' put: 'value ^ 42'.
-		result := client call: 'Methods.compile' with: params timeoutMilliseconds: 3000.
-		self assert: (result at: 'ok').
-		self assert: PRCEditFixture new value equals: 42.
-		self assert: (PRCEditFixture protocolOfSelector: #value) name equals: instanceProtocol.
-		self assert: (result at: 'revision') equals:
-			((client call: 'Methods.read' with: params timeoutMilliseconds: 3000) at: 'revision').
-		params at: 'source' put: 'value ^ 99'.
-		result := client call: 'Methods.compile' with: params timeoutMilliseconds: 3000.
-		self assert: (result at: 'code') equals: 'Conflict'.
-		self assert: PRCEditFixture new value equals: 42.
-		params at: 'side' put: 'class'.
-		params at: 'selector' put: 'answer'.
-		params at: 'expectedRevision' put: (classRead at: 'revision').
-		params at: 'source' put: 'answer ^ 24'.
-		result := client call: 'Methods.compile' with: params timeoutMilliseconds: 3000.
-		self assert: (result at: 'ok').
-		self assert: PRCEditFixture answer equals: 24.
-		self assert: (PRCEditFixture class protocolOfSelector: #answer) name equals: classProtocol.
-	] ensure: [
-		PRCEditFixture compile: original classified: instanceProtocol.
-		PRCEditFixture class compile: (classRead at: 'source') classified: classProtocol ]
-]
-
-{ #category : #tests }
-PRCConnectionTest >> testMethodCreateBothSidesAndDuplicateProtection [
-	| classReference params result duplicate methods |
-	PRCClassCatalogService installOn: server dispatcher.
-	PRCMethodCatalogService installOn: server dispatcher.
-	classReference := client call: 'Classes.resolve' with: 'PRCEditFixture' timeoutMilliseconds: 3000.
-	params := Dictionary newFrom: {
-		'class' -> classReference. 'side' -> 'instance'.
-		'protocol' -> 'remote-examples'. 'source' -> 'remoteCreated ^ 17' }.
-	[ 
-		params at: 'source' put: 'brokenMethod ^ ('.
-		result := client call: 'Methods.create' with: params timeoutMilliseconds: 3000.
-		self assert: (result at: 'code') equals: 'SyntaxError'.
-		self deny: (PRCEditFixture selectors includes: #brokenMethod).
-		params at: 'source' put: 'remoteCreated ^ 17'.
-		result := client call: 'Methods.create' with: params timeoutMilliseconds: 3000.
-		self assert: (result at: 'ok').
-		self assert: (result at: 'selector') equals: 'remoteCreated'.
-		self assert: PRCEditFixture new remoteCreated equals: 17.
-		self assert: (PRCEditFixture protocolOfSelector: #remoteCreated) name equals: #'remote-examples'.
-		self assert: (result at: 'revision') equals:
-			((client call: 'Methods.read' with: (Dictionary newFrom: {
-				'class' -> classReference. 'side' -> 'instance'. 'selector' -> 'remoteCreated' })
-				timeoutMilliseconds: 3000) at: 'revision').
-		params at: 'source' put: 'remoteCreated ^ 99'.
-		duplicate := client call: 'Methods.create' with: params timeoutMilliseconds: 3000.
-		self assert: (duplicate at: 'code') equals: 'AlreadyExists'.
-		self assert: PRCEditFixture new remoteCreated equals: 17.
-		methods := client collectionFor: (client call: 'Methods.open' with: (Dictionary newFrom: {
-			'class' -> classReference. 'side' -> 'instance' }) timeoutMilliseconds: 3000).
-		self assert: (((methods pageFrom: 1 count: 128) at: 'items') includes: 'remoteCreated').
-		methods release.
-		params at: 'side' put: 'class'.
-		params at: 'source' put: 'remoteClassCreated ^ 23'.
-		result := client call: 'Methods.create' with: params timeoutMilliseconds: 3000.
-		self assert: (result at: 'ok').
-		self assert: PRCEditFixture remoteClassCreated equals: 23.
-		self assert: (PRCEditFixture class protocolOfSelector: #remoteClassCreated) name equals: #'remote-examples'.
-		params at: 'protocol' put: nil.
-		self should: [ client call: 'Methods.create' with: params timeoutMilliseconds: 3000 ] raise: Error.
-		self assert: client isRunning
-	] ensure: [
-		(PRCEditFixture selectors includes: #remoteCreated)
-			ifTrue: [ PRCEditFixture removeSelector: #remoteCreated ].
-		(PRCEditFixture class selectors includes: #remoteClassCreated)
-			ifTrue: [ PRCEditFixture class removeSelector: #remoteClassCreated ] ]
-]
-
-{ #category : #tests }
+{ #category : 'tests' }
 PRCConnectionTest >> testMethodChangeSubscriptionsIncludeLocalEditsAndCleanUp [
 	| changes signaled service original protocol event |
 	changes := OrderedCollection new.
@@ -985,7 +568,148 @@ PRCConnectionTest >> testMethodChangeSubscriptionsIncludeLocalEditsAndCleanUp [
 			ifTrue: [ PRCEditFixture class removeSelector: #remoteClassCreated ] ]
 ]
 
-{ #category : #tests }
+{ #category : 'tests' }
+PRCConnectionTest >> testMethodCompileChecksRevisionAndPreservesProtocol [
+	| classReference params read result original instanceProtocol classProtocol classRead |
+	PRCClassCatalogService installOn: server dispatcher.
+	PRCMethodCatalogService installOn: server dispatcher.
+	classReference := client call: 'Classes.resolve' with: 'PRCEditFixture' timeoutMilliseconds: 3000.
+	params := Dictionary newFrom: {
+		'class' -> classReference. 'side' -> 'instance'. 'selector' -> 'value' }.
+	read := client call: 'Methods.read' with: params timeoutMilliseconds: 3000.
+	classRead := client call: 'Methods.read' with: (Dictionary newFrom: {
+		'class' -> classReference. 'side' -> 'class'. 'selector' -> 'answer' }) timeoutMilliseconds: 3000.
+	original := read at: 'source'.
+	instanceProtocol := (PRCEditFixture protocolOfSelector: #value) name.
+	classProtocol := (PRCEditFixture class protocolOfSelector: #answer) name.
+	[
+		params at: 'expectedRevision' put: (read at: 'revision').
+		params at: 'source' put: 'value ^ ('.
+		result := client call: 'Methods.compile' with: params timeoutMilliseconds: 3000.
+		self assert: (result at: 'code') equals: 'SyntaxError'.
+		params at: 'source' put: 'anotherSelector ^ 3'.
+		result := client call: 'Methods.compile' with: params timeoutMilliseconds: 3000.
+		self assert: (result at: 'code') equals: 'SelectorMismatch'.
+		self assert: PRCEditFixture new value equals: 1.
+		params at: 'source' put: 'value ^ 42'.
+		result := client call: 'Methods.compile' with: params timeoutMilliseconds: 3000.
+		self assert: (result at: 'ok').
+		self assert: PRCEditFixture new value equals: 42.
+		self assert: (PRCEditFixture protocolOfSelector: #value) name equals: instanceProtocol.
+		self assert: (result at: 'revision') equals:
+			((client call: 'Methods.read' with: params timeoutMilliseconds: 3000) at: 'revision').
+		params at: 'source' put: 'value ^ 99'.
+		result := client call: 'Methods.compile' with: params timeoutMilliseconds: 3000.
+		self assert: (result at: 'code') equals: 'Conflict'.
+		self assert: PRCEditFixture new value equals: 42.
+		params at: 'side' put: 'class'.
+		params at: 'selector' put: 'answer'.
+		params at: 'expectedRevision' put: (classRead at: 'revision').
+		params at: 'source' put: 'answer ^ 24'.
+		result := client call: 'Methods.compile' with: params timeoutMilliseconds: 3000.
+		self assert: (result at: 'ok').
+		self assert: PRCEditFixture answer equals: 24.
+		self assert: (PRCEditFixture class protocolOfSelector: #answer) name equals: classProtocol.
+	] ensure: [
+		PRCEditFixture compile: original classified: instanceProtocol.
+		PRCEditFixture class compile: (classRead at: 'source') classified: classProtocol ]
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testMethodCreateBothSidesAndDuplicateProtection [
+	| classReference params result duplicate methods |
+	PRCClassCatalogService installOn: server dispatcher.
+	PRCMethodCatalogService installOn: server dispatcher.
+	classReference := client call: 'Classes.resolve' with: 'PRCEditFixture' timeoutMilliseconds: 3000.
+	params := Dictionary newFrom: {
+		'class' -> classReference. 'side' -> 'instance'.
+		'protocol' -> 'remote-examples'. 'source' -> 'remoteCreated ^ 17' }.
+	[ 
+		params at: 'source' put: 'brokenMethod ^ ('.
+		result := client call: 'Methods.create' with: params timeoutMilliseconds: 3000.
+		self assert: (result at: 'code') equals: 'SyntaxError'.
+		self deny: (PRCEditFixture selectors includes: #brokenMethod).
+		params at: 'source' put: 'remoteCreated ^ 17'.
+		result := client call: 'Methods.create' with: params timeoutMilliseconds: 3000.
+		self assert: (result at: 'ok').
+		self assert: (result at: 'selector') equals: 'remoteCreated'.
+		self assert: PRCEditFixture new remoteCreated equals: 17.
+		self assert: (PRCEditFixture protocolOfSelector: #remoteCreated) name equals: #'remote-examples'.
+		self assert: (result at: 'revision') equals:
+			((client call: 'Methods.read' with: (Dictionary newFrom: {
+				'class' -> classReference. 'side' -> 'instance'. 'selector' -> 'remoteCreated' })
+				timeoutMilliseconds: 3000) at: 'revision').
+		params at: 'source' put: 'remoteCreated ^ 99'.
+		duplicate := client call: 'Methods.create' with: params timeoutMilliseconds: 3000.
+		self assert: (duplicate at: 'code') equals: 'AlreadyExists'.
+		self assert: PRCEditFixture new remoteCreated equals: 17.
+		methods := client collectionFor: (client call: 'Methods.open' with: (Dictionary newFrom: {
+			'class' -> classReference. 'side' -> 'instance' }) timeoutMilliseconds: 3000).
+		self assert: (((methods pageFrom: 1 count: 128) at: 'items') includes: 'remoteCreated').
+		methods release.
+		params at: 'side' put: 'class'.
+		params at: 'source' put: 'remoteClassCreated ^ 23'.
+		result := client call: 'Methods.create' with: params timeoutMilliseconds: 3000.
+		self assert: (result at: 'ok').
+		self assert: PRCEditFixture remoteClassCreated equals: 23.
+		self assert: (PRCEditFixture class protocolOfSelector: #remoteClassCreated) name equals: #'remote-examples'.
+		params at: 'protocol' put: nil.
+		self should: [ client call: 'Methods.create' with: params timeoutMilliseconds: 3000 ] raise: Error.
+		self assert: client isRunning
+	] ensure: [
+		(PRCEditFixture selectors includes: #remoteCreated)
+			ifTrue: [ PRCEditFixture removeSelector: #remoteCreated ].
+		(PRCEditFixture class selectors includes: #remoteClassCreated)
+			ifTrue: [ PRCEditFixture class removeSelector: #remoteClassCreated ] ]
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testMethodProtocolSnapshotsAndFilteredSelectors [
+	| classReference instanceParams classParams protocols selectors classProtocols classSelectors empty owner |
+	PRCClassCatalogService installOn: server dispatcher.
+	PRCMethodCatalogService installOn: server dispatcher.
+	PRCEditFixture compile: 'remoteProtocol ^ 17' classified: #'remote-protocol'.
+	PRCEditFixture class compile: 'remoteClassProtocol ^ 23' classified: #'remote-class-protocol'.
+	[ 
+		owner := server sessions first.
+		classReference := client call: 'Classes.resolve' with: 'PRCEditFixture' timeoutMilliseconds: 3000.
+		instanceParams := Dictionary newFrom: { 'class' -> classReference. 'side' -> 'instance' }.
+		classParams := Dictionary newFrom: { 'class' -> classReference. 'side' -> 'class' }.
+		protocols := client collectionFor: (client call: 'Methods.protocols' with: instanceParams timeoutMilliseconds: 3000).
+		self assert: (((protocols pageFrom: 1 count: 128) at: 'items') includes: 'examples').
+		self assert: (((protocols pageFrom: 1 count: 128) at: 'items') includes: 'remote-protocol').
+		instanceParams at: 'protocol' put: 'remote-protocol'.
+		selectors := client collectionFor: (client call: 'Methods.open' with: instanceParams timeoutMilliseconds: 3000).
+		self assert: owner exportedCount equals: 3.
+		self assert: ((selectors pageFrom: 1 count: 128) at: 'items') equals: #('remoteProtocol').
+		self assert: owner exportedCount equals: 3.
+		classProtocols := client collectionFor: (client call: 'Methods.protocols' with: classParams timeoutMilliseconds: 3000).
+		self assert: (((classProtocols pageFrom: 1 count: 128) at: 'items') includes: 'remote-class-protocol').
+		classParams at: 'protocol' put: 'remote-class-protocol'.
+		classSelectors := client collectionFor: (client call: 'Methods.open' with: classParams timeoutMilliseconds: 3000).
+		self assert: ((classSelectors pageFrom: 1 count: 128) at: 'items') equals: #('remoteClassProtocol').
+		classParams at: 'protocol' put: 'unknown-protocol'.
+		empty := client collectionFor: (client call: 'Methods.open' with: classParams timeoutMilliseconds: 3000).
+		self assert: ((empty pageFrom: 1 count: 1) at: 'items') equals: #().
+		classParams at: 'protocol' put: 42.
+		self should: [ client call: 'Methods.open' with: classParams timeoutMilliseconds: 3000 ] raise: Error.
+		PRCEditFixture removeSelector: #remoteProtocol.
+		self assert: ((selectors pageFrom: 1 count: 1) at: 'items') equals: #('remoteProtocol').
+		self assert: (((protocols pageFrom: 1 count: 128) at: 'items') includes: 'remote-protocol').
+		protocols release.
+		selectors release.
+		classProtocols release.
+		classSelectors release.
+		empty release.
+		self assert: owner exportedCount equals: 1
+	] ensure: [
+		(PRCEditFixture selectors includes: #remoteProtocol)
+			ifTrue: [ PRCEditFixture removeSelector: #remoteProtocol ].
+		(PRCEditFixture class selectors includes: #remoteClassProtocol)
+			ifTrue: [ PRCEditFixture class removeSelector: #remoteClassProtocol ] ]
+]
+
+{ #category : 'tests' }
 PRCConnectionTest >> testMethodRemoveChecksRevisionAndNotifiesBothSides [
 	| classReference params read result signal events |
 	PRCClassCatalogService installOn: server dispatcher.
@@ -1036,48 +760,393 @@ PRCConnectionTest >> testMethodRemoveChecksRevisionAndNotifiesBothSides [
 			ifTrue: [ PRCEditFixture class removeSelector: #remoteClassToRemove ] ]
 ]
 
-{ #category : #tests }
-PRCConnectionTest >> testMethodProtocolSnapshotsAndFilteredSelectors [
-	| classReference instanceParams classParams protocols selectors classProtocols classSelectors empty owner |
+{ #category : 'tests' }
+PRCConnectionTest >> testMethodSourceBothSidesAndErrors [
+	| owner classReference instanceSource classSource parameters |
 	PRCClassCatalogService installOn: server dispatcher.
 	PRCMethodCatalogService installOn: server dispatcher.
-	PRCEditFixture compile: 'remoteProtocol ^ 17' classified: #'remote-protocol'.
-	PRCEditFixture class compile: 'remoteClassProtocol ^ 23' classified: #'remote-class-protocol'.
-	[ 
-		owner := server sessions first.
-		classReference := client call: 'Classes.resolve' with: 'PRCEditFixture' timeoutMilliseconds: 3000.
-		instanceParams := Dictionary newFrom: { 'class' -> classReference. 'side' -> 'instance' }.
-		classParams := Dictionary newFrom: { 'class' -> classReference. 'side' -> 'class' }.
-		protocols := client collectionFor: (client call: 'Methods.protocols' with: instanceParams timeoutMilliseconds: 3000).
-		self assert: (((protocols pageFrom: 1 count: 128) at: 'items') includes: 'examples').
-		self assert: (((protocols pageFrom: 1 count: 128) at: 'items') includes: 'remote-protocol').
-		instanceParams at: 'protocol' put: 'remote-protocol'.
-		selectors := client collectionFor: (client call: 'Methods.open' with: instanceParams timeoutMilliseconds: 3000).
-		self assert: owner exportedCount equals: 3.
-		self assert: ((selectors pageFrom: 1 count: 128) at: 'items') equals: #('remoteProtocol').
-		self assert: owner exportedCount equals: 3.
-		classProtocols := client collectionFor: (client call: 'Methods.protocols' with: classParams timeoutMilliseconds: 3000).
-		self assert: (((classProtocols pageFrom: 1 count: 128) at: 'items') includes: 'remote-class-protocol').
-		classParams at: 'protocol' put: 'remote-class-protocol'.
-		classSelectors := client collectionFor: (client call: 'Methods.open' with: classParams timeoutMilliseconds: 3000).
-		self assert: ((classSelectors pageFrom: 1 count: 128) at: 'items') equals: #('remoteClassProtocol').
-		classParams at: 'protocol' put: 'unknown-protocol'.
-		empty := client collectionFor: (client call: 'Methods.open' with: classParams timeoutMilliseconds: 3000).
-		self assert: ((empty pageFrom: 1 count: 1) at: 'items') equals: #().
-		classParams at: 'protocol' put: 42.
-		self should: [ client call: 'Methods.open' with: classParams timeoutMilliseconds: 3000 ] raise: Error.
-		PRCEditFixture removeSelector: #remoteProtocol.
-		self assert: ((selectors pageFrom: 1 count: 1) at: 'items') equals: #('remoteProtocol').
-		self assert: (((protocols pageFrom: 1 count: 128) at: 'items') includes: 'remote-protocol').
-		protocols release.
-		selectors release.
-		classProtocols release.
-		classSelectors release.
-		empty release.
-		self assert: owner exportedCount equals: 1
-	] ensure: [
-		(PRCEditFixture selectors includes: #remoteProtocol)
-			ifTrue: [ PRCEditFixture removeSelector: #remoteProtocol ].
-		(PRCEditFixture class selectors includes: #remoteClassProtocol)
-			ifTrue: [ PRCEditFixture class removeSelector: #remoteClassProtocol ] ]
+	owner := server sessions first.
+	classReference := client call: 'Classes.resolve' with: 'PRCMethodCatalogService' timeoutMilliseconds: 3000.
+	parameters := Dictionary newFrom: {
+		'class' -> classReference. 'side' -> 'instance'. 'selector' -> 'source:in:' }.
+	instanceSource := client call: 'Methods.source' with: parameters timeoutMilliseconds: 3000.
+	self assert: instanceSource equals: (PRCMethodCatalogService >> #source:in:) sourceCode.
+	parameters at: 'side' put: 'class'.
+	parameters at: 'selector' put: 'installOn:'.
+	classSource := client call: 'Methods.source' with: parameters timeoutMilliseconds: 3000.
+	self assert: classSource equals: (PRCMethodCatalogService class >> #installOn:) sourceCode.
+	self assert: owner exportedCount equals: 1.
+	parameters at: 'selector' put: 'yourself'.
+	self should: [ client call: 'Methods.source' with: parameters timeoutMilliseconds: 3000 ] raise: Error.
+	parameters at: 'selector' put: 'missingSelector'.
+	self should: [ client call: 'Methods.source' with: parameters timeoutMilliseconds: 3000 ] raise: Error.
+	parameters at: 'selector' put: 3.
+	self should: [ client call: 'Methods.source' with: parameters timeoutMilliseconds: 3000 ] raise: Error.
+	parameters at: 'selector' put: 'installOn:'.
+	parameters at: 'side' put: 'invalid'.
+	self should: [ client call: 'Methods.source' with: parameters timeoutMilliseconds: 3000 ] raise: Error.
+	self assert: (client release: classReference timeoutMilliseconds: 3000).
+	self should: [ client call: 'Methods.source' with: parameters timeoutMilliseconds: 3000 ] raise: Error.
+	self assert: client isRunning
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testNestedBidirectionalCall [
+	clientDispatcher register: 'double' do: [ :number | number * 2 ].
+	server dispatcher register: 'callback' do: [ :number |
+		server sessions first call: 'double' with: number timeoutMilliseconds: 3000 ].
+	self assert: (client call: 'callback' with: 21 timeoutMilliseconds: 3000) equals: 42
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testNestedDepthFailsFastInsteadOfDeadlocking [
+	| limited peer callbacks |
+	limited := PRCServer new.
+	limited handlersInteractive: 1 bulk: 1 queued: 2 nested: 1.
+	limited dispatcher register: 'outer' withSessionDo: [ :ignored :session |
+		session call: 'callback' with: nil timeoutMilliseconds: 3000 ].
+	limited dispatcher register: 'inner' do: [ :ignored | 'unexpected' ].
+	limited startOnPort: 0.
+	callbacks := PRCDispatcher new.
+	peer := PRCConnection connectTo: '127.0.0.1' port: limited port
+		dispatcher: callbacks.
+	[ callbacks register: 'callback' do: [ :ignored |
+			[ peer call: 'inner' with: nil timeoutMilliseconds: 3000 ]
+				on: PRCRemoteError do: [ :error | error code ] ].
+		self assert: (peer call: 'outer' with: nil timeoutMilliseconds: 3000)
+			equals: 'CallbackDepth' ]
+		ensure: [ peer close. limited stop ]
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testNestedHandlerErrorSurvivesTheChainUnwrapped [
+
+	| error |
+	clientDispatcher register: 'innerBoom' do: [ :ignored | nil foo ].
+	server dispatcher
+		register: 'outerBoom'
+		do: [ :ignored | server sessions first call: 'innerBoom' with: nil timeoutMilliseconds: 3000 ].
+	error := [ client call: 'outerBoom' with: nil timeoutMilliseconds: 3000 ]
+		         on: PRCRemoteError
+		         do: [ :each | each ].
+	self assert: error code equals: 'HandlerError'.
+	self deny: (error messageText includesSubstring: 'HandlerError: HandlerError').
+	self assert: (error messageText includesSubstring: 'foo').
+	self deny: (PRCRemoteObject isProxy: error remoteError).
+	self assert: error remoteError class equals: MessageNotUnderstood
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testNotificationsAndRemoteError [
+	| received notice |
+	received := Semaphore new.
+	clientDispatcher register: 'notice' do: [ :value | notice := value. received signal ].
+	server dispatcher register: 'sendNotice' do: [ :ignored |
+		server sessions first notify: 'notice' with: 'hello'.
+		true ].
+	client call: 'sendNotice' with: nil timeoutMilliseconds: 3000.
+	self deny: (received waitTimeoutMilliseconds: 3000).
+	self assert: notice equals: 'hello'.
+	server dispatcher register: 'fail' do: [ :ignored | self error: 'intentional' ].
+	self should: [ client call: 'fail' with: nil timeoutMilliseconds: 3000 ] raise: Error
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testObjectResultsBecomeReferencesWithoutTraversingArray [
+	| object array proxy element |
+	object := OrderedCollection with: 42.
+	array := Array with: object.
+	server dispatcher register: 'array' withSessionDo: [ :ignored :session |
+		session export: array ].
+	proxy := client proxyFor: (client call: 'array' with: nil timeoutMilliseconds: 3000).
+	self assert: (server sessions first exportedCount) equals: 1.
+	element := client invoke: proxy selector: #first arguments: #() timeoutMilliseconds: 3000.
+	self assert: (PRCRemoteObject isProxy: element).
+	self assert: ((client referenceFor: element) metadata at: 'className') equals: 'OrderedCollection'.
+	self assert: (client invoke: element selector: #first arguments: #() timeoutMilliseconds: 3000) equals: 42.
+	self assert: (server sessions first exportedCount) equals: 2
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testPackageCatalogAndFilteredClassSnapshots [
+	| classes catalog owner packages filtered empty all params |
+	classes := { String. Object. ProtoObject }.
+	catalog := PRCClassCatalogService new.
+	catalog classesBlock: [ classes ].
+	catalog installOn: server dispatcher.
+	owner := server sessions first.
+	packages := client collectionFor:
+		(client call: 'Packages.open' with: nil timeoutMilliseconds: 3000).
+	self assert: ((packages pageFrom: 1 count: 128) at: 'items')
+		equals: #('Collections-Strings' 'Kernel').
+	params := Dictionary newFrom: { 'package' -> 'Kernel' }.
+	filtered := client collectionFor:
+		(client call: 'Classes.open' with: params timeoutMilliseconds: 3000).
+	self assert: ((filtered pageFrom: 1 count: 128) at: 'items')
+		equals: #('Object' 'ProtoObject').
+	self assert: owner exportedCount equals: 2.
+	classes := { String }.
+	self assert: ((filtered pageFrom: 1 count: 128) at: 'items')
+		equals: #('Object' 'ProtoObject').
+	self assert: ((packages pageFrom: 1 count: 128) at: 'items')
+		equals: #('Collections-Strings' 'Kernel').
+	params at: 'package' put: 'Missing'.
+	empty := client collectionFor:
+		(client call: 'Classes.open' with: params timeoutMilliseconds: 3000).
+	self assert: ((empty pageFrom: 1 count: 1) at: 'items') equals: #().
+	params at: 'package' put: 42.
+	self should: [ client call: 'Classes.open' with: params timeoutMilliseconds: 3000 ] raise: Error.
+	self should: [ client call: 'Classes.open' with: 42 timeoutMilliseconds: 3000 ] raise: Error.
+	all := client collectionFor:
+		(client call: 'Classes.open' with: nil timeoutMilliseconds: 3000).
+	self assert: ((all pageFrom: 1 count: 128) at: 'items') equals: #('String').
+	self assert: owner exportedCount equals: 4.
+	packages release.
+	filtered release.
+	empty release.
+	all release.
+	self assert: owner exportedCount equals: 0
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testPageByteLimitAndLargeScalarAsReference [
+	| values reference collection page payload owner |
+	values := Array new: 10 withAll: (String new: 100000 withAll: $x).
+	server dispatcher register: 'values' withSessionDo: [ :ignored :session |
+		session export: values ].
+	owner := server sessions first.
+	reference := client call: 'values' with: nil timeoutMilliseconds: 3000.
+	collection := client collectionFor: reference.
+	page := collection pageFrom: 1 count: 10.
+	self assert: (page at: 'items') size equals: 2.
+	self assert: (page at: 'next') equals: 3.
+	self assert: owner exportedCount equals: 1.
+	payload := ByteArray new: 300000 withAll: 42.
+	server dispatcher register: 'blobArray' withSessionDo: [ :ignored :session |
+		session export: { payload } ].
+	collection := client collectionFor: (client call: 'blobArray' with: nil timeoutMilliseconds: 3000).
+	page := collection pageFrom: 1 count: 1.
+	self assert: (PRCRemoteObject isProxy: (page at: 'items') first).
+	self assert: ((page at: 'items') first size) equals: 300000
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testProxyArgumentReturnsToOwningImage [
+	| collection object collectionProxy objectProxy returned |
+	collection := OrderedCollection new.
+	object := Object new.
+	server dispatcher register: 'collection' withSessionDo: [ :ignored :session |
+		session export: collection ].
+	server dispatcher register: 'object' withSessionDo: [ :ignored :session |
+		session export: object ].
+	collectionProxy := client proxyFor: (client call: 'collection' with: nil timeoutMilliseconds: 3000).
+	objectProxy := client proxyFor: (client call: 'object' with: nil timeoutMilliseconds: 3000).
+	returned := client invoke: collectionProxy selector: #add: arguments: { objectProxy } timeoutMilliseconds: 3000.
+	self assert: returned equals: objectProxy.
+	self assert: collection first identicalTo: object.
+	self assert: (server sessions first exportedCount) equals: 2
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testQueueOverloadAndCancellation [
+	| limited peer entered gate first second third rejected code session |
+	limited := PRCServer new.
+	limited handlersInteractive: 1 bulk: 1 queued: 2 nested: 2.
+	entered := Semaphore new.
+	gate := Semaphore new.
+	limited dispatcher register: 'blocked' do: [ :value |
+		entered signal.
+		gate wait.
+		value ].
+	limited startOnPort: 0.
+	peer := PRCConnection connectTo: '127.0.0.1'
+		port: limited port dispatcher: PRCDispatcher new.
+	[ session := limited sessions first.
+		first := peer request: 'blocked' with: 1.
+		self deny: (entered waitTimeoutMilliseconds: 3000).
+		second := peer request: 'blocked' with: 2.
+		third := peer request: 'blocked' with: 3.
+		1 to: 100 do: [ :ignored |
+			((session diagnostics at: 'queuedInteractive') = 2)
+				ifTrue: [ ^ self assertQueueOverloadFor: peer
+					session: session first: first second: second third: third gate: gate ].
+			(Delay forMilliseconds: 10) wait ].
+		self fail: 'RPC requests did not enter the bounded queue' ]
+		ensure: [ gate signal. peer close. limited stop ]
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testReachableBareReferenceIsRenewedInBatch [
+	| now object reference owner |
+	now := 1000.
+	owner := server sessions first.
+	owner leaseClock: [ now ].
+	owner leaseMilliseconds: 100.
+	object := OrderedCollection with: 42.
+	server dispatcher register: 'model' withSessionDo: [ :ignored :session |
+		session export: object ].
+	reference := client call: 'model' with: nil timeoutMilliseconds: 3000.
+	self assert: (reference isKindOf: PRCReference).
+	now := 1090.
+	client renewTrackedReferences.
+	now := 1180.
+	self assert: owner sweepExpiredExports equals: 0.
+	self assert: owner exportedCount equals: 1.
+	self assert: (client proxyFor: reference) first equals: 42
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testReferencesCannotCrossSessionsAndClearOnClose [
+	| other reference |
+	reference := client export: Object new.
+	other := PRCConnection
+		connectTo: '127.0.0.1' port: server port dispatcher: PRCDispatcher new.
+	[
+		self deny: (client sessionId = other sessionId).
+		self should: [ other request: 'echo' with: reference ] raise: Error.
+		self should: [ other request: 'echo' with: (Dictionary newFrom: {
+			'$prc' -> 'ref' }) ] raise: Error.
+		self assert: (other call: 'echo' with: 7 timeoutMilliseconds: 3000) equals: 7
+	] ensure: [ other close ].
+	self assert: client exportedCount equals: 1.
+	client close.
+	self assert: client exportedCount equals: 0.
+	self should: [ client export: Object new ] raise: Error
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testRemoteTestExecutionRejectsInvalidTargets [
+	| owner request |
+	PRCTestService installOn: server dispatcher.
+	owner := server sessions first.
+	request := Dictionary newFrom: { 'class' -> 'PRCTestRunFixture'. 'selector' -> 'testMissing' }.
+	self should: [ client call: 'Tests.run' with: request timeoutMilliseconds: 3000 ] raise: Error.
+	request at: 'selector' put: 42.
+	self should: [ client call: 'Tests.run' with: request timeoutMilliseconds: 3000 ] raise: Error.
+	request at: 'selector' put: 'testMissing'.
+	request at: 'runId' put: 42.
+	self should: [ client call: 'Tests.run' with: request timeoutMilliseconds: 3000 ] raise: Error.
+	self should: [ client call: 'Tests.run' with: (Dictionary newFrom: { 'class' -> 'Object' }) timeoutMilliseconds: 3000 ] raise: Error.
+	self should: [ client call: 'Tests.run' with: (Dictionary newFrom: { 'class' -> 'NoSuchTest' }) timeoutMilliseconds: 3000 ] raise: Error.
+	self should: [ client call: 'Tests.run' with: nil timeoutMilliseconds: 3000 ] raise: Error.
+	self assert: owner exportedCount equals: 0
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testRunningCancellationDiscardsAutomaticResult [
+	| entered gate call owner |
+	entered := Semaphore new.
+	gate := Semaphore new.
+	server dispatcher register: 'cancelWhileRunning' do: [ :ignored |
+		entered signal.
+		gate wait.
+		PRCValueTransfer on: Object new ].
+	owner := server sessions first.
+	call := client request: 'cancelWhileRunning' with: nil.
+	[ self deny: (entered waitTimeoutMilliseconds: 3000).
+		self assert: (client cancelRequest: call).
+		1 to: 100 do: [ :ignored |
+			(owner diagnostics at: 'canceled') >= 1 ifTrue: [
+				gate signal.
+				(Delay forMilliseconds: 50) wait.
+				self assert: owner exportedCount equals: 0.
+				self assert: client pendingCount equals: 0.
+				^ self ].
+			(Delay forMilliseconds: 10) wait ].
+		self fail: 'Cancellation did not reach the running handler' ]
+		ensure: [ gate signal ]
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testScalarPagesAndBoundedIteration [
+	| numbers reference collection page sum owner |
+	numbers := (1 to: 300) asArray.
+	server dispatcher register: 'numbers' withSessionDo: [ :ignored :session |
+		session export: numbers ].
+	owner := server sessions first.
+	reference := client call: 'numbers' with: nil timeoutMilliseconds: 3000.
+	collection := client collectionFor: reference.
+	page := collection pageFrom: 1 count: 1000.
+	self assert: (page at: 'items') size equals: 128.
+	self assert: (page at: 'next') equals: 129.
+	self deny: (page at: 'done').
+	self assert: (collection at: 300) equals: 300.
+	self assert: ((collection pageFrom: 301 count: 128) at: 'items') equals: #().
+	self should: [ collection at: 302 ] raise: Error.
+	collection pageSize: 64.
+	sum := 0.
+	collection do: [ :number | sum := sum + number ].
+	self assert: sum equals: 45150.
+	self assert: owner exportedCount equals: 1
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testServerExportAndReferenceBackToOwner [
+	| object reference |
+	object := OrderedCollection with: 'remote'.
+	server dispatcher register: 'exportObject' withSessionDo: [ :ignored :session |
+		session export: object ].
+	server dispatcher register: 'isOriginal' do: [ :value | value == object ].
+	reference := client call: 'exportObject' with: nil timeoutMilliseconds: 3000.
+	self assert: (reference isKindOf: PRCReference).
+	self assert: (reference metadata at: 'className') equals: 'OrderedCollection'.
+	self assert: reference ownerId equals: client remoteEndpointId.
+	self assert: (client call: 'isOriginal' with: reference timeoutMilliseconds: 3000)
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testSessionAwareHandlerAndReferenceRoundTrip [
+	| object reference result lookup |
+	object := OrderedCollection with: 'one'.
+	reference := client export: object.
+	self assert: (client export: object) equals: reference.
+	lookup := Dictionary new.
+	lookup at: reference put: 'same object'.
+	self assert: (lookup at: (client export: object)) equals: 'same object'.
+	self assert: client exportedCount equals: 1.
+	server dispatcher register: 'roundTrip' withSessionDo: [ :parameters :session |
+		self assert: session sessionId equals: client sessionId.
+		self assert: parameters isArray.
+		self assert: (parameters first at: 'item') ownerId equals: session remoteEndpointId.
+		parameters ].
+	result := client
+		call: 'roundTrip'
+		with: { Dictionary newFrom: { 'item' -> reference } }
+		timeoutMilliseconds: 3000.
+	self assert: (result first at: 'item') identicalTo: object
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testSessionCapRejectsAndThenAdmitsNextClient [
+	| limited first second |
+	limited := PRCServer new.
+	limited maxSessions: 1.
+	limited startOnPort: 0.
+	first := PRCConnection connectTo: '127.0.0.1'
+		port: limited port dispatcher: PRCDispatcher new.
+	[ self should: [
+		PRCConnection connectTo: '127.0.0.1'
+			port: limited port dispatcher: PRCDispatcher new ] raise: Error.
+		first close.
+		1 to: 100 do: [ :ignored |
+			limited sessions isEmpty ifTrue: [
+				second := PRCConnection connectTo: '127.0.0.1'
+					port: limited port dispatcher: PRCDispatcher new.
+				[ self assert: second isRunning ] ensure: [ second close ].
+				^ self ].
+			(Delay forMilliseconds: 10) wait ].
+		self fail: 'First session was not removed' ]
+		ensure: [ first close. limited stop ]
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testTimeoutAndDisconnectFailPendingCalls [
+	| call |
+	server dispatcher register: 'slow' do: [ :ignored | (Delay forMilliseconds: 250) wait. true ].
+	self should: [ client call: 'slow' with: nil timeoutMilliseconds: 10 ] raise: Error.
+	self assert: client pendingCount equals: 0.
+	call := client request: 'slow' with: nil.
+	client close.
+	self should: [ call waitForMilliseconds: 1000 ] raise: Error.
+	self assert: client pendingCount equals: 0
 ]

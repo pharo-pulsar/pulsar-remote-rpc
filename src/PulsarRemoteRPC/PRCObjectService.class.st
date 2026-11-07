@@ -26,13 +26,29 @@ PRCObjectService class >> drop: entries in: session [
 ]
 
 { #category : 'private' }
+PRCObjectService class >> failure: parameters in: session [
+	"Hand the peer one exception from its bounded failure tail. This is the only
+	path that exports a handler failure, so it costs a reference only when the
+	peer actually inspects remoteError."
+
+	| failure |
+	failure := session failureAt: ((parameters isKindOf: Dictionary)
+			            ifTrue: [ parameters at: 'id' ifAbsent: [ nil ] ]
+			            ifFalse: [ nil ]).
+	failure ifNil: [ self error: 'Failure information expired' ].
+	^ self resultFor: failure in: session
+]
+
+{ #category : 'private' }
 PRCObjectService class >> installOn: aDispatcher [
-aDispatcher
-    register: 'Object.root' withSessionDo: [ :ignored :session | self resultFor: Smalltalk globals in: session ];
-    register: 'Object.invoke' withSessionDo: [ :parameters :session | self invoke: parameters in: session ];
-    register: 'Object.release' withSessionDo: [ :parameters :session | self release: parameters in: session ];
-    register: 'Object.drop' withSessionDo: [ :entries :session | self drop: entries in: session ];
-    register: 'Object.renew' withSessionDo: [ :parameters :session | self renew: parameters in: session ]
+
+	aDispatcher
+		register: 'Object.root' withSessionDo: [ :ignored :session | self resultFor: Smalltalk globals in: session ];
+		register: 'Object.invoke' withSessionDo: [ :parameters :session | self invoke: parameters in: session ];
+		register: 'Object.error' withSessionDo: [ :parameters :session | self failure: parameters in: session ];
+		register: 'Object.release' withSessionDo: [ :parameters :session | self release: parameters in: session ];
+		register: 'Object.drop' withSessionDo: [ :entries :session | self drop: entries in: session ];
+		register: 'Object.renew' withSessionDo: [ :parameters :session | self renew: parameters in: session ]
 ]
 
 { #category : 'private' }

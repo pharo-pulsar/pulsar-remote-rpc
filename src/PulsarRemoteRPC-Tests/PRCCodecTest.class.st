@@ -1,12 +1,42 @@
-"Wire-value codec round trips, rejection of unsupported values, and extension type fidelity for Symbols and Characters. These tests exercise bytes, not remote object identity."
+"
+Wire-value codec round trips, rejection of unsupported values, and extension type fidelity for Symbols and Characters. These tests exercise bytes, not remote object identity.
+"
 Class {
-	#name : #PRCCodecTest,
-	#superclass : #TestCase,
-	#category : #'PulsarRemoteRPC-Tests',
-	#package : #'PulsarRemoteRPC-Tests'
+	#name : 'PRCCodecTest',
+	#superclass : 'TestCase',
+	#category : 'PulsarRemoteRPC-Tests',
+	#package : 'PulsarRemoteRPC-Tests'
 }
 
-{ #category : #tests }
+{ #category : 'tests' }
+PRCCodecTest >> testKnownMessagePackBytes [
+	| codec |
+	codec := PRCCodec new.
+	self assert: (codec encode: #(1 -1 true nil)) equals: #[148 1 255 195 192].
+	self assert: (codec decode: #[130 161 97 1 161 98 162 104 105]) equals: (Dictionary newFrom: { 'a' -> 1. 'b' -> 'hi' })
+]
+
+{ #category : 'tests' }
+PRCCodecTest >> testMalformedTypedValuesAreRejected [
+| codec |
+codec := PRCCodec new.
+self should: [ codec decode: #[199 4 1 97] ] raise: Error.
+self should: [ codec decode: #[199 1 127 0] ] raise: Error.
+self should: [ codec decode: #[214 2 0 17 0 0] ] raise: Error.
+self should: [ codec decode: #[214 2 0 0 216 0] ] raise: Error
+]
+
+{ #category : 'tests' }
+PRCCodecTest >> testRejectsMalformedAndUnsupportedValues [
+	| codec |
+	codec := PRCCodec new.
+	self should: [ codec decode: #[218 0 4 65] ] raise: Error.
+	self should: [ codec decode: #[192 0] ] raise: Error.
+	self should: [ codec encode: Object new ] raise: Error.
+	self should: [ codec encode: 18446744073709551616 ] raise: Error
+]
+
+{ #category : 'tests' }
 PRCCodecTest >> testRoundTripsValues [
 	| codec original result |
 	codec := PRCCodec new.
@@ -18,25 +48,7 @@ PRCCodecTest >> testRoundTripsValues [
 	self assert: result equals: original
 ]
 
-{ #category : #tests }
-PRCCodecTest >> testKnownMessagePackBytes [
-	| codec |
-	codec := PRCCodec new.
-	self assert: (codec encode: #(1 -1 true nil)) equals: #[148 1 255 195 192].
-	self assert: (codec decode: #[130 161 97 1 161 98 162 104 105]) equals: (Dictionary newFrom: { 'a' -> 1. 'b' -> 'hi' })
-]
-
-{ #category : #tests }
-PRCCodecTest >> testRejectsMalformedAndUnsupportedValues [
-	| codec |
-	codec := PRCCodec new.
-	self should: [ codec decode: #[218 0 4 65] ] raise: Error.
-	self should: [ codec decode: #[192 0] ] raise: Error.
-	self should: [ codec encode: Object new ] raise: Error.
-	self should: [ codec encode: 18446744073709551616 ] raise: Error
-]
-
-{ #category : #'tests' }
+{ #category : 'tests' }
 PRCCodecTest >> testSymbolsAndCharactersRetainTypes [
 | codec symbol character |
 codec := PRCCodec new.
@@ -47,14 +59,4 @@ self assert: (codec decode: (codec encode: character)) identicalTo: character.
 self assert: (codec encode: #a) equals: #[199 1 1 97].
 self assert: (codec encode: $A) equals: #[214 2 0 0 0 65].
 self deny: (codec decode: (codec encode: 'a')) isSymbol
-]
-
-{ #category : #'tests' }
-PRCCodecTest >> testMalformedTypedValuesAreRejected [
-| codec |
-codec := PRCCodec new.
-self should: [ codec decode: #[199 4 1 97] ] raise: Error.
-self should: [ codec decode: #[199 1 127 0] ] raise: Error.
-self should: [ codec decode: #[214 2 0 17 0 0] ] raise: Error.
-self should: [ codec decode: #[214 2 0 0 216 0] ] raise: Error
 ]
