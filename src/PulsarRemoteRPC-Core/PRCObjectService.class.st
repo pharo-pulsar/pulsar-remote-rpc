@@ -39,10 +39,26 @@ PRCObjectService class >> failure: parameters in: session [
 	failure := session failureAt: id.
 	failure ifNil: [ self error: 'Failure information expired' ].
 	result := Dictionary newFrom: { ('exception' -> (self resultFor: failure in: session)) }.
+	result at: 'held' put: (session isHoldingFailure: id).
 	context := session failureContextAt: id.
 	context ifNotNil: [ result at: 'context' put: (self resultFor: context in: session) ].
 	
 	^ result
+]
+
+{ #category : 'rivate\'' }
+PRCObjectService class >> failureRelease: parameters in: session [  
+	"Wake the parked handler kept for this failure ID on this connection.
+	The parked worker resumes normal unwinding; this is not a debugger step.
+	Answers false when nothing was parked."
+
+	| id |
+	id := parameters isDictionary
+		ifTrue: [ parameters at: 'id' ifAbsent: [ nil ] ]
+		ifFalse: [ nil ].
+	(id isString and: [ id isEmpty not ])
+		ifFalse: [ self error: 'Expected a failure ID string' ].
+	^ session releaseHeldFailure: id
 ]
 
 { #category : 'private' }
@@ -52,6 +68,7 @@ PRCObjectService class >> installOn: aDispatcher [
 		register: 'Object.root' withSessionDo: [ :ignored :session | self resultFor: Smalltalk globals in: session ];
 		register: 'Object.invoke' withSessionDo: [ :parameters :session | self invoke: parameters in: session ];
 		register: 'Object.error' withSessionDo: [ :parameters :session | self failure: parameters in: session ];
+		register: 'Object.failureRelease' withSessionDo: [ :parameters :session | self failureRelease: parameters in: session ];
 		register: 'Object.release' withSessionDo: [ :parameters :session | self release: parameters in: session ];
 		register: 'Object.drop' withSessionDo: [ :entries :session | self drop: entries in: session ];
 		register: 'Object.renew' withSessionDo: [ :parameters :session | self renew: parameters in: session ]

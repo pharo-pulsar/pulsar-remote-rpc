@@ -7,6 +7,8 @@ A structured error response from the other image. code preserves the wire error 
 The failing handler's exception is kept in a bounded tail (most recent failures) on the image that answered, and failureId/failureOwner locate it there. remoteError answers the real exception, fetching it across the wire the first time it is needed and only then exporting it, like any object result. remoteContext answers the signaler stack that was frozen where the failure was raised: a remote proxy into the owning image's copied context chain, walkable with sender/receiver messages, or the live copied context when the failure belongs to this image. A failure that chained through nested RPCs still points at the original exception: when that lives in this image, remoteError and remoteContext are the actual local objects. remoteError answers nil when the failure was evicted, expired, or has no application exception behind it (Overloaded, decoding, timeouts).
 
 Local timeouts and disconnects still signal ordinary local errors.
+
+A request sent with call:with:timeoutMilliseconds:hold: parks the answering image's failed handler inside its failure handler for up to the hold time instead of unwinding: isHeld answers true while it is parked, remoteError/remoteContext resolve as usual, and resume wakes the handler so its pending ensure: blocks finally run. The peer may also subscribe to the Failure.held notification to learn about the park as it happens.
 "
 Class {
 	#name : 'PRCRemoteError',
@@ -18,7 +20,8 @@ Class {
 		'connection',
 		'remoteError',
 		'remoteContext',
-		'remoteResolved'
+		'remoteResolved',
+		'remoteHeld'
 	],
 	#category : 'PulsarRemoteRPC-Core',
 	#package : 'PulsarRemoteRPC-Core'
@@ -79,7 +82,8 @@ PRCRemoteError >> ensureRemoteInformationResolved [
 		failureOwner = connection localEndpointId
 			ifTrue: [
 				remoteError := connection failureAt: failureId.
-				remoteContext := connection failureContextAt: failureId ]
+				remoteContext := connection failureContextAt: failureId.
+				remoteHeld := connection isHoldingFailure: failureId ]
 			ifFalse: [
 				| information |
 				information := [
@@ -91,7 +95,8 @@ PRCRemoteError >> ensureRemoteInformationResolved [
 				(information isKindOf: Dictionary)
 					ifTrue: [
 						remoteError := connection objectFor: (information at: 'exception' ifAbsent: [ nil ]).
-						remoteContext := connection objectFor: (information at: 'context' ifAbsent: [ nil ]) ]
+						remoteContext := connection objectFor: (information at: 'context' ifAbsent: [ nil ]).
+						remoteHeld := information at: 'held' ifAbsent: [ false ] ]
 					ifFalse: [ remoteError := connection objectFor: information ] ] ].
 	remoteResolved := true
 ]
@@ -120,6 +125,16 @@ PRCRemoteError >> failureOwner: anEndpointId [
 	failureOwner := anEndpointId
 ]
 
+{ #category : 'accessing' }
+PRCRemoteError >> isHeld [
+	"Answer whether the image that raised this failure is keeping the failed
+	handler parked instead of unwound, so the live stack is inspectable. True
+	only when the request asked to hold and the hold has not ended."
+
+	self ensureRemoteInformationResolved.
+	^ remoteHeld == true
+]
+
 { #category : 'ccessing\'' }
 PRCRemoteError >> remoteContext [  
 	"Answer the frozen signaler stack captured where the failure was raised:
@@ -145,4 +160,18 @@ PRCRemoteError >> remoteError [
 PRCRemoteError >> remoteError: anError [
 
 	remoteError := anError
+]
+
+{ #category : 'accessing' }
+PRCRemoteError >> resume [
+	"Wake the parked handler that raised this failure so it resumes normal
+	unwinding; this releases the hold, it is not a debugger step. Answers true
+	when a parked handler was woken and false when nothing was parked (never
+	held, already released, or already timed out)."
+
+	self ensureRemoteInformationResolved.
+	(failureId notNil and: [ connection notNil and: [ remoteHeld == true ] ]) ifFalse: [ ^ false ].
+	^ [ connection call: 'Object.failureRelease' with: (Dictionary newFrom: { ('id' -> failureId) }) timeoutMilliseconds: 3000 ]
+		on: Error
+		do: [ :ignored | false ]
 ]

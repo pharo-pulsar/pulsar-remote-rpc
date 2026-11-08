@@ -12,7 +12,8 @@ Client image:
     collection size.
     remote close.
 
-Ordinary sends use Object.invoke. Raw call:with:timeoutMilliseconds: remains for opt-in services. Both peers must speak wire version 5. References and proxies are valid only during this session; close clears exports and wakes pending calls. Default export retention has no clock timeout. Collected proxies trigger bounded background Object.drop batches. Handler execution is bounded and callback chains fail fast at their configured depth. Cross-image cycles and externally owned resources still need explicit application cleanup.
+Ordinary sends use Object.invoke. Raw call:with:timeoutMilliseconds: remains for opt-in services. Both peers must speak wire version 5. References and proxies are valid only during this session; close clears exports and wakes pending calls. Default export retention has no clock timeout. Collected proxies trigger bounded background Object.drop batches. Handler execution is bounded and callback chains fail fast at their configured depth. A request may opt into a failure hold (call:with:timeoutMilliseconds:hold:): the answering image then parks the failed handler instead of unwinding, keeping the live stack inspectable until Object.failureRelease resumes it or the hold times out. Cross-image cycles and externally owned resources still need explicit application cleanup.
+
 "
 Class {
 	#name : 'PRCConnection',
@@ -43,7 +44,8 @@ Class {
 		'failureRegistry',
 		'failureOrder',
 		'failureCounter',
-		'failureContexts'
+		'failureContexts',
+		'heldFailures'
 	],
 	#category : 'PulsarRemoteRPC-Core',
 	#package : 'PulsarRemoteRPC-Core'
@@ -98,11 +100,20 @@ PRCConnection >> addOnClose: aBlock [
 
 { #category : 'rivate\'' }
 PRCConnection >> answerRequest: identifier method: method parameters: parameters [  
+
+	^ self answerRequest: identifier method: method parameters: parameters hold: nil
+]
+
+{ #category : 'private' }
+PRCConnection >> answerRequest: identifier method: method parameters: parameters hold: holdMilliseconds [  
 	"Dispatch one request, then answer success or sendFailure. Capture the
 	exception object itself: messageText alone drops the error class and can
 	be nil, which used to turn failing handlers into silent nil results.
 	Also copy the signaler stack here, while it is still intact, so the peer
-	can walk the failure later even after this handler has unwound."
+	can walk the failure later even after this handler has unwound. A positive
+	holdMilliseconds asks the failure path to park this worker inside the
+	handler instead of unwinding, so the peer can inspect the live failure and
+	resume the handler with Object.failureRelease."
 
 	| result failure failureContext |
 	[ result := dispatcher dispatch: method with: parameters in: self ]
@@ -114,7 +125,7 @@ PRCConnection >> answerRequest: identifier method: method parameters: parameters
 				                  ifFalse: [ self snapshotSignalerContextOf: error ] ].
 	(scheduler isCancelled: identifier) ifTrue: [ ^ self ].
 	[
-		failure ifNotNil: [ self sendFailure: failure request: identifier context: failureContext ] ifNil: [
+		failure ifNotNil: [ self sendFailure: failure request: identifier context: failureContext hold: holdMilliseconds ] ifNil: [
 				[
 					self send: (Dictionary newFrom: {
 								 ('t' -> 1).
@@ -139,6 +150,20 @@ PRCConnection >> call: methodName with: parameters timeoutMilliseconds: millisec
         remote call: 'ping' with: nil timeoutMilliseconds: 3000."
 	| call |
 	call := self request: methodName with: parameters.
+	^ [ call waitForMilliseconds: milliseconds ] on: Error do: [ :error |
+		(self removePending: call) ifTrue: [ self sendCancellationFor: call identifier ].
+		error pass ]
+]
+
+{ #category : 'sending' }
+PRCConnection >> call: methodName with: parameters timeoutMilliseconds: milliseconds hold: holdMilliseconds [
+	"Send a named request whose failure, if any, parks the answering worker
+	for holdMilliseconds so the peer can inspect the live handler stack and
+	resume it. The reply itself arrives as usual; only the handler's lifetime
+	on the answering side is extended."
+
+	| call |
+	call := self request: methodName with: parameters hold: holdMilliseconds.
 	^ [ call waitForMilliseconds: milliseconds ] on: Error do: [ :error |
 		(self removePending: call) ifTrue: [ self sendCancellationFor: call identifier ].
 		error pass ]
@@ -335,6 +360,7 @@ PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
 	maintenanceIntervalMilliseconds := 15000.
 	failureRegistry := Dictionary new.
 	failureContexts := Dictionary new.
+	heldFailures := Dictionary new.
 	failureOrder := OrderedCollection new.
 	failureCounter := 0.
 	PRCObjectService installOn: dispatcher.
@@ -357,8 +383,26 @@ parameters := Dictionary newFrom: {
 ]
 
 { #category : 'accessing' }
+PRCConnection >> isHoldingFailure: anId [
+	"Answer whether a failed handler on this connection is parked waiting for
+	the peer to inspect the live failure and release it."
+
+	^ stateLock critical: [ (heldFailures at: anId ifAbsent: [ nil ]) notNil ]
+]
+
+{ #category : 'accessing' }
 PRCConnection >> isRunning [
 	^ stateLock critical: [ running ]
+]
+
+{ #category : 'private' }
+PRCConnection >> laneFor: methodName [
+	"Named test and browser operations run on the bulk lane; the ordinary
+	object path is interactive."
+
+	^ (#('Tests.run' 'Debug.startTest' 'Classes.open' 'Packages.open'
+		'Methods.open' 'Methods.protocols') includes: methodName)
+		ifTrue: [ 'bulk' ] ifFalse: [ 'interactive' ]
 ]
 
 { #category : 'accessing' }
@@ -402,6 +446,15 @@ lastRenewal := Time millisecondClockValue.
             lastRenewal := now ] ] ]
 ]
 
+{ #category : 'accessing' }
+PRCConnection >> maxHoldMilliseconds [
+	"Longest a failed worker may stay parked, clamping any requested hold.
+	Parking costs one worker from the bounded pool, so the timeout is what
+	guarantees the pool recovers even if the peer never releases."
+
+	^ 60000
+]
+
 { #category : 'private' }
 PRCConnection >> notify: methodName with: parameters [
 	"Send a one-way operation without allocating a pending call or waiting for a reply. The peer dispatches it in a handler process and does not return handler errors."
@@ -430,6 +483,31 @@ PRCConnection >> onClose: aBlock [
 	onClose := aBlock
 ]
 
+{ #category : 'private' }
+PRCConnection >> parkFailure: failureId exception: anError waitMilliseconds: holdMilliseconds [  
+	"Register the hold before the failure answer can reach the peer, so
+	isHeld and Object.failureRelease never race the reply; notify the peer so
+	it learns the hold started. Answer the hold when registered, nil when the
+	failure was already evicted. A lost release is impossible because the
+	semaphore counts signals that arrive before the wait begins."
+
+	| hold |
+	hold := PRCFailureHold failureId: failureId.
+	stateLock critical: [
+		(failureRegistry includesKey: failureId)
+			ifTrue: [ heldFailures at: failureId put: hold ]
+			ifFalse: [ hold := nil ] ].
+	hold ifNil: [ ^ nil ].
+	[ self notify: 'Failure.held' with: (Dictionary newFrom: {
+						 ('failureId' -> failureId).
+						 ('class' -> anError class name asString).
+						 ('message' -> (self failureSummaryFor: anError)).
+						 ('waitedMax' -> (holdMilliseconds min: self maxHoldMilliseconds)) }) ]
+		on: Error
+		do: [ :ignored |  ].
+	^ hold
+]
+
 { #category : 'accessing' }
 PRCConnection >> pendingCount [
 	^ stateLock critical: [ pending size ]
@@ -440,7 +518,7 @@ PRCConnection >> processMessage: message [
 	"Decode on the reader to pin receivers and observe late replies. Admit
 	requests to bounded workers; never run application code on this process."
 
-	| kind identifier method parameters call error result decodingError depth lane status job |
+	| kind identifier method parameters call error result decodingError depth lane status job hold |
 	(message isKindOf: Dictionary) ifFalse: [ self error: 'Invalid RPC envelope' ].
 	kind := message at: 't' ifAbsent: [ self error: 'Missing RPC message type' ].
 	kind = 3 ifTrue: [
@@ -482,6 +560,9 @@ PRCConnection >> processMessage: message [
 	lane := message at: 'lane' ifAbsent: [ 'interactive' ].
 	((depth isInteger and: [ depth between: 0 and: 128 ]) and: [ #( 'interactive' 'bulk' ) includes: lane ]) ifFalse: [
 		self error: 'Invalid RPC scheduling fields' ].
+	hold := message at: 'hold' ifAbsent: [ nil ].
+	(hold isNil or: [ hold isInteger and: [ hold > 0 ] ]) ifFalse: [
+		self error: 'Invalid RPC hold' ].
 	"Resolve owner references on the reader before a later drop can overtake this call."
 	[ parameters := referenceCodec decode: (message at: 'p' ifAbsent: [ nil ]) ]
 		on: Error
@@ -508,7 +589,8 @@ PRCConnection >> processMessage: message [
 			       ('m' -> method).
 			       ('p' -> parameters).
 			       ('depth' -> depth).
-			       ('lane' -> lane) }.
+			       ('lane' -> lane).
+			       ('hold' -> hold) }.
 	status := scheduler submit: job.
 	status = #overloaded ifTrue: [ self sendError: 'RPC handler capacity exhausted' code: 'Overloaded' request: identifier ].
 	status = #depth ifTrue: [ self sendError: 'RPC callback depth exceeded' code: 'CallbackDepth' request: identifier ]
@@ -523,7 +605,10 @@ PRCConnection >> processScheduled: job [
 		^ self ].
 	identifier := job at: 'id'.
 	(scheduler isCancelled: identifier) ifTrue: [ ^ self ].
-	self answerRequest: identifier method: (job at: 'm') parameters: (job at: 'p')
+	self answerRequest: identifier
+		method: (job at: 'm')
+		parameters: (job at: 'p')
+		hold: (job at: 'hold' ifAbsent: [ nil ])
 ]
 
 { #category : 'private' }
@@ -610,6 +695,18 @@ PRCConnection >> releaseExportedId: anIdentifier [
 ]
 
 { #category : 'accessing' }
+PRCConnection >> releaseHeldFailure: anId [
+	"Wake the parked handler kept for this failure ID. Answer true when a
+	parked handler was woken; false when nothing was parked (never held,
+	already released, or already timed out). The parked worker itself removes
+	the registry entry as it resumes unwinding."
+
+	| hold |
+	hold := stateLock critical: [ heldFailures at: anId ifAbsent: [ nil ] ].
+	^ hold notNil and: [ hold release ]
+]
+
+{ #category : 'accessing' }
 PRCConnection >> remoteEndpointId [ ^ remoteEndpointId
 ]
 
@@ -643,15 +740,31 @@ PRCConnection >> renewTrackedReferences [
 { #category : 'private' }
 PRCConnection >> request: methodName with: parameters [
 	"Allocate a request ID, register a pending completion, and send the raw RPC operation. Answer the pending call without waiting; call:with:timeoutMilliseconds: provides the synchronous API."
-	^ self request: methodName with: parameters lane: (
-		(#('Tests.run' 'Debug.startTest' 'Classes.open' 'Packages.open'
-			'Methods.open' 'Methods.protocols') includes: methodName)
-			ifTrue: [ 'bulk' ] ifFalse: [ 'interactive' ])
+	^ self request: methodName with: parameters lane: (self laneFor: methodName)
+]
+
+{ #category : 'private' }
+PRCConnection >> request: methodName with: parameters hold: holdMilliseconds [
+	"Send a request carrying an opt-in hold: if the handler fails, the
+	answering image parks its worker inside the failure handler for up to
+	holdMilliseconds instead of unwinding, keeping the live stack inspectable
+	until Object.failureRelease resumes it."
+
+	^ self request: methodName with: parameters lane: (self laneFor: methodName) hold: holdMilliseconds
 ]
 
 { #category : 'sending' }
 PRCConnection >> request: methodName with: parameters lane: lane [
 	"Use bulk for slow operations; the ordinary object path is interactive."
+
+	^ self request: methodName with: parameters lane: lane hold: nil
+]
+
+{ #category : 'sending' }
+PRCConnection >> request: methodName with: parameters lane: lane hold: holdMilliseconds [
+	"Wire version 5 keeps this frame additive: the hold key is nil unless the
+	caller asked the answering image to park its worker on failure."
+
 | call identifier message |
 (#('interactive' 'bulk') includes: lane) ifFalse: [ self error: 'Invalid RPC request lane' ].
 call := PRCPendingCall new.
@@ -663,7 +776,8 @@ identifier := stateLock critical: [
 call identifier: identifier.
 message := Dictionary newFrom: {
     't' -> 0. 'id' -> identifier. 'm' -> methodName. 'p' -> parameters.
-    'lane' -> lane. 'depth' -> scheduler outgoingDepth }.
+    'lane' -> lane. 'depth' -> scheduler outgoingDepth.
+    'hold' -> holdMilliseconds }.
 [ self send: message ] on: Error do: [ :error |
     self removePending: call.
     call failWith: error messageText.
@@ -701,14 +815,21 @@ self send: (Dictionary newFrom: { 't' -> 1. 'id' -> identifier. 'ok' -> false.
 
 { #category : 'rivate\'' }
 PRCConnection >> sendFailure: anError request: identifier context: aContext [  
+
+	^ self sendFailure: anError request: identifier context: aContext hold: nil
+]
+
+{ #category : 'rivate\'' }
+PRCConnection >> sendFailure: anError request: identifier context: aContext hold: holdMilliseconds [  
 	"Report a handler failure. The wire carries the code, a self-contained
 	message, and a failure locator: the exception itself is never sent unless
 	the peer resolves remoteError. A failure that is itself a PRCRemoteError
 	(a nested call failed somewhere in the chain) propagates the original
 	locator and code instead of re-wrapping, so one original error survives
-	any number of hops; its stack already lives in the owning image."
+	any number of hops; its stack already lives in the owning image, so only
+	failures this image raised can be held here."
 
-	| failureId failureOwner code summary |
+	| failureId failureOwner code summary hold |
 	(anError isKindOf: PRCRemoteError)
 		ifTrue: [
 				failureId := anError failureId.
@@ -720,6 +841,10 @@ PRCConnection >> sendFailure: anError request: identifier context: aContext [
 				failureOwner := localEndpointId.
 				code := 'HandlerError'.
 				summary := self failureSummaryFor: anError ].
+	hold := nil.
+	(holdMilliseconds isInteger and: [ holdMilliseconds > 0 ]) ifTrue: [
+			(failureId notNil and: [ failureOwner = localEndpointId ]) ifTrue: [
+					hold := self parkFailure: failureId exception: anError waitMilliseconds: holdMilliseconds ] ].
 	[
 		self send: (Dictionary newFrom: {
 					 ('t' -> 1).
@@ -731,7 +856,10 @@ PRCConnection >> sendFailure: anError request: identifier context: aContext [
 							   ('failureId' -> failureId).
 							   ('failureOwner' -> failureOwner) })) }) ]
 		on: Error
-		do: [ :ignored |  ]
+		do: [ :ignored |  ].
+	hold notNil ifTrue: [
+			hold waitTimeoutMilliseconds: (holdMilliseconds min: self maxHoldMilliseconds).
+			stateLock critical: [ heldFailures removeKey: failureId ifAbsent: [ nil ] ] ]
 ]
 
 { #category : 'accessing' }

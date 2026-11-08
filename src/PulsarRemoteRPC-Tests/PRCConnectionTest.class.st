@@ -449,6 +449,51 @@ PRCConnectionTest >> testHandlerErrorWithNilMessageTextStillFailsTheCall [
 ]
 
 { #category : 'tests' }
+PRCConnectionTest >> testHandlerFailureHoldExpiresWithoutResume [
+	"Nobody releases this hold, so the timeout ends the park on its own and
+	a later resume finds nothing parked."
+
+	| error |
+	server dispatcher register: 'parkExpire' do: [ :ignored | self error: 'expiring hold' ].
+	error := [ client call: 'parkExpire' with: nil timeoutMilliseconds: 3000 hold: 1200 ]
+		         on: PRCRemoteError
+		         do: [ :each | each ].
+	self assert: error isHeld.
+	16 timesRepeat: [
+		( server sessions first isHoldingFailure: error failureId ) ifFalse: [
+			self deny: error resume.
+			^ self ].
+		(Delay forMilliseconds: 200) wait ].
+	self fail: 'Parked handler never expired its hold'
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testHandlerFailureHoldKeepsWorkerParkedUntilClientResumes [
+	"A held failure parks the answering worker inside the failure handler:
+	the peer sees isHeld while the park is alive, remote resolution still
+	works, and resume wakes the worker; after that nothing is parked and a
+	second resume finds nothing to wake."
+
+	| error resumed |
+	server dispatcher register: 'park' do: [ :ignored | self error: 'parked failure' ].
+	error := [ client call: 'park' with: nil timeoutMilliseconds: 3000 hold: 15000 ]
+		         on: PRCRemoteError
+		         do: [ :each | each ].
+	self assert: error notNil.
+	self assert: error failureId notNil.
+	self assert: error isHeld.
+	self assert: ( server sessions first isHoldingFailure: error failureId ).
+	self assert: error remoteError notNil.
+	self assert: error remoteContext notNil.
+	resumed := [ error resume ] on: Error do: [ :each | each ].
+	self assert: resumed.
+	16 timesRepeat: [
+		( server sessions first isHoldingFailure: error failureId ) ifFalse: [ ^ self ].
+		(Delay forMilliseconds: 200) wait ].
+	self fail: 'Released handler never finished unwinding'
+]
+
+{ #category : 'tests' }
 PRCConnectionTest >> testInvocationFailureAndBidirectionalCallback [
 	| localObject remoteObject reference proxy |
 	localObject := OrderedCollection with: 1 with: 2.
