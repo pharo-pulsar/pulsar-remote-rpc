@@ -42,7 +42,8 @@ Class {
 		'scheduler',
 		'failureRegistry',
 		'failureOrder',
-		'failureCounter'
+		'failureCounter',
+		'failureContexts'
 	],
 	#category : 'PulsarRemoteRPC-Core',
 	#package : 'PulsarRemoteRPC-Core'
@@ -85,19 +86,25 @@ PRCConnection >> addOnClose: aBlock [
 	alreadyClosed ifTrue: [ aBlock value ]
 ]
 
-{ #category : 'private' }
-PRCConnection >> answerRequest: identifier method: method parameters: parameters [
+{ #category : 'rivate\'' }
+PRCConnection >> answerRequest: identifier method: method parameters: parameters [  
 	"Dispatch one request, then answer success or sendFailure. Capture the
 	exception object itself: messageText alone drops the error class and can
-	be nil, which used to turn failing handlers into silent nil results."
+	be nil, which used to turn failing handlers into silent nil results.
+	Also copy the signaler stack here, while it is still intact, so the peer
+	can walk the failure later even after this handler has unwound."
 
-	| result failure |
+	| result failure failureContext |
 	[ result := dispatcher dispatch: method with: parameters in: self ]
 		on: Error
-		do: [ :error | failure := error ].
+		do: [ :error |
+			failure := error.
+			failureContext := ( error isKindOf: PRCRemoteError )
+				                  ifTrue: [ nil ]
+				                  ifFalse: [ self snapshotSignalerContextOf: error ] ].
 	(scheduler isCancelled: identifier) ifTrue: [ ^ self ].
 	[
-		failure ifNotNil: [ self sendFailure: failure request: identifier ] ifNil: [
+		failure ifNotNil: [ self sendFailure: failure request: identifier context: failureContext ] ifNil: [
 				[
 					self send: (Dictionary newFrom: {
 								 ('t' -> 1).
@@ -241,6 +248,23 @@ PRCConnection >> failureAt: anId [
 	^ stateLock critical: [ failureRegistry at: anId ifAbsent: [ nil ] ]
 ]
 
+{ #category : 'ccessing\'' }
+PRCConnection >> failureContextAt: anId [  
+	"Answer the frozen signaler stack kept for this connection's failure ID,
+	or nil when it was evicted or never captured. Object.error serves this
+	to the peer."
+
+	^ stateLock critical: [ failureContexts at: anId ifAbsent: [ nil ] ]
+]
+
+{ #category : 'ccessing\'' }
+PRCConnection >> failureContextDepthLimit [  
+	"Number of stack frames kept per captured failure stack, deepest first.
+	Keeps a deep failure from pinning the connection through its copies."
+
+	^ 64
+]
+
 { #category : 'accessing' }
 PRCConnection >> failureRegistrySize [
 	"Number of handler failures kept per connection for remoteError resolution."
@@ -281,8 +305,8 @@ PRCConnection >> handlersInteractive: interactive bulk: bulk queued: queued nest
 	scheduler interactive: interactive bulk: bulk queued: queued nested: nested
 ]
 
-{ #category : 'initialization' }
-PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
+{ #category : 'nitialization\'' }
+PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [  
 
 	socket := aSocket.
 	dispatcher := aDispatcher.
@@ -300,6 +324,7 @@ PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
 	maintenanceWakeup := Semaphore new.
 	maintenanceIntervalMilliseconds := 15000.
 	failureRegistry := Dictionary new.
+	failureContexts := Dictionary new.
 	failureOrder := OrderedCollection new.
 	failureCounter := 0.
 	PRCObjectService installOn: dispatcher.
@@ -522,17 +547,31 @@ PRCConnection >> referenceFor: anObject [
     ifTrue: [ anObject prcReference ] ifFalse: [ anObject ]
 ]
 
-{ #category : 'private' }
-PRCConnection >> registerFailure: anError [
+{ #category : 'rivate\'' }
+PRCConnection >> registerFailure: anError [  
 	"Keep a bounded tail of recent handler failures so the peer can resolve
 	the real exception lazily. Nothing is exported unless the peer asks."
+
+	^ self registerFailure: anError context: nil
+]
+
+{ #category : 'rivate\'' }
+PRCConnection >> registerFailure: anError context: aContext [  
+	"Keep the failure and, when given one, the frozen signaler stack that was
+	copied where the failure was raised. Exception and stack are evicted
+	together so the peer never resolves an exception without its frames."
 
 	| id |
 	id := 'F' , (failureCounter := failureCounter + 1) printString.
 	stateLock critical: [
 			failureRegistry at: id put: anError.
+			aContext ifNotNil: [ failureContexts at: id put: aContext ].
 			failureOrder add: id.
-			failureOrder size > self failureRegistrySize ifTrue: [ failureRegistry removeKey: failureOrder removeFirst ifAbsent: [ nil ] ].
+			failureOrder size > self failureRegistrySize ifTrue: [
+				| evicted |
+				evicted := failureOrder removeFirst.
+				failureRegistry removeKey: evicted ifAbsent: [ nil ].
+				failureContexts removeKey: evicted ifAbsent: [ nil ] ].
 			^ id ]
 ]
 
@@ -650,14 +689,14 @@ self send: (Dictionary newFrom: { 't' -> 1. 'id' -> identifier. 'ok' -> false.
     'e' -> (Dictionary newFrom: { 'code' -> code. 'message' -> message }) })
 ]
 
-{ #category : 'private' }
-PRCConnection >> sendFailure: anError request: identifier [
+{ #category : 'rivate\'' }
+PRCConnection >> sendFailure: anError request: identifier context: aContext [  
 	"Report a handler failure. The wire carries the code, a self-contained
 	message, and a failure locator: the exception itself is never sent unless
 	the peer resolves remoteError. A failure that is itself a PRCRemoteError
 	(a nested call failed somewhere in the chain) propagates the original
 	locator and code instead of re-wrapping, so one original error survives
-	any number of hops."
+	any number of hops; its stack already lives in the owning image."
 
 	| failureId failureOwner code summary |
 	(anError isKindOf: PRCRemoteError)
@@ -667,7 +706,7 @@ PRCConnection >> sendFailure: anError request: identifier [
 				code := anError code.
 				summary := anError messageText ]
 		ifFalse: [
-				failureId := self registerFailure: anError.
+				failureId := self registerFailure: anError context: aContext.
 				failureOwner := localEndpointId.
 				code := 'HandlerError'.
 				summary := self failureSummaryFor: anError ].
@@ -687,6 +726,22 @@ PRCConnection >> sendFailure: anError request: identifier [
 
 { #category : 'accessing' }
 PRCConnection >> sessionId [ ^ sessionId
+]
+
+{ #category : 'ccessing\'' }
+PRCConnection >> snapshotSignalerContextOf: anError [  
+	"Answer a detached copy of the failing stack while it is still intact
+	(answerRequest: calls this from the failure handler, before unwinding).
+	Copy at most failureContextDepthLimit frames; nil when the exception
+	carries no signaler context."
+
+	| context boundary |
+	context := anError signalerContext.
+	context ifNil: [ ^ nil ].
+	boundary := context.
+	1 to: self failureContextDepthLimit do: [ :ignored |
+		boundary := boundary sender ifNil: [ ^ context copyStack ] ].
+	^ context copyTo: boundary
 ]
 
 { #category : 'initialization' }

@@ -360,8 +360,29 @@ PRCConnectionTest >> testExplicitRemoteSendsAndIdentity [
 	self assert: object size equals: 2
 ]
 
-{ #category : 'tests' }
-PRCConnectionTest >> testFailureRegistryKeepsOnlyRecentFailures [
+{ #category : 'ests\'' }
+PRCConnectionTest >> testFailureContextSnapshotsAreBoundedToRecentFrames [  
+
+	| error context frames |
+	server dispatcher register: 'deepBoom' do: [ :ignored |
+		| recurse |
+		recurse := [ :n | n > 0 ifTrue: [ recurse value: n - 1 ] ifFalse: [ nil foo ] ].
+		recurse value: 200 ].
+	error := [ client call: 'deepBoom' with: nil timeoutMilliseconds: 10000 ]
+		         on: PRCRemoteError
+		         do: [ :each | each ].
+	context := error remoteContext.
+	self assert: context notNil.
+	frames := OrderedCollection new.
+	[ context notNil and: [ frames size < 100 ] ] whileTrue: [
+		frames add: context.
+		context := context sender ].
+	self assert: frames size <= ( PRCConnection new failureContextDepthLimit + 1 ).
+	self assert: frames size >= 2
+]
+
+{ #category : 'ests\'' }
+PRCConnectionTest >> testFailureRegistryKeepsOnlyRecentFailures [  
 
 	| older newer |
 	server dispatcher register: 'boom' do: [ :ignored | self error: 'boom' ].
@@ -373,12 +394,14 @@ PRCConnectionTest >> testFailureRegistryKeepsOnlyRecentFailures [
 				on: PRCRemoteError
 				do: [ :each | nil ] ].
 	self assert: older remoteError isNil.
+	self assert: older remoteContext isNil.
 	self assert: server sessions first exportedCount equals: 0.
 	newer := [ client call: 'boom' with: nil timeoutMilliseconds: 3000 ]
 		         on: PRCRemoteError
 		         do: [ :each | each ].
 	self assert: newer remoteError notNil.
-	self assert: (newer remoteError messageText includesSubstring: 'boom')
+	self assert: (newer remoteError messageText includesSubstring: 'boom').
+	self assert: newer remoteContext notNil
 ]
 
 { #category : 'tests' }
@@ -395,6 +418,26 @@ PRCConnectionTest >> testHandlerErrorCarriesTheRealException [
 	self assert: error remoteError notNil.
 	self assert: (error remoteError messageText includesSubstring: 'foo').
 	self assert: error remoteError class name equals: 'MessageNotUnderstood'
+]
+
+{ #category : 'ests\'' }
+PRCConnectionTest >> testHandlerErrorRemoteContextIsAWalkableProxy [  
+
+	| error context frames |
+	server dispatcher register: 'boom' do: [ :ignored | nil foo ].
+	error := [ client call: 'boom' with: nil timeoutMilliseconds: 3000 ]
+		         on: PRCRemoteError
+		         do: [ :each | each ].
+	context := error remoteContext.
+	self assert: context notNil.
+	self assert: ( PRCRemoteObject isProxy: context ).
+	self assert: error remoteContext == context.
+	frames := OrderedCollection new.
+	[ context notNil and: [ frames size < 100 ] ] whileTrue: [
+		frames add: context class name.
+		context := context sender ].
+	self assert: frames size >= 2.
+	self assert: ( frames allSatisfy: [ :each | each = 'Context' ] )
 ]
 
 { #category : 'tests' }

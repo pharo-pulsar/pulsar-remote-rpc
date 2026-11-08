@@ -25,18 +25,23 @@ PRCObjectService class >> drop: entries in: session [
 ^ session dropExportedReferences: entries
 ]
 
-{ #category : 'private' }
-PRCObjectService class >> failure: parameters in: session [
-	"Hand the peer one exception from its bounded failure tail. This is the only
-	path that exports a handler failure, so it costs a reference only when the
-	peer actually inspects remoteError."
+{ #category : 'rivate\'' }
+PRCObjectService class >> failure: parameters in: session [  
+	"Hand the peer one exception from its bounded failure tail, plus the
+	frozen signaler stack that was captured with it. This is the only path
+	that exports handler failures, so it costs references only when the peer
+	actually resolves remoteError or remoteContext."
 
-	| failure |
-	failure := session failureAt: ((parameters isKindOf: Dictionary)
+	| id failure context result |
+	id := (parameters isKindOf: Dictionary)
 			            ifTrue: [ parameters at: 'id' ifAbsent: [ nil ] ]
-			            ifFalse: [ nil ]).
+			            ifFalse: [ nil ].
+	failure := session failureAt: id.
 	failure ifNil: [ self error: 'Failure information expired' ].
-	^ self resultFor: failure in: session
+	result := Dictionary newFrom: { ('exception' -> (self resultFor: failure in: session)) }.
+	context := session failureContextAt: id.
+	context ifNotNil: [ result at: 'context' put: (self resultFor: context in: session) ].
+	^ result
 ]
 
 { #category : 'private' }

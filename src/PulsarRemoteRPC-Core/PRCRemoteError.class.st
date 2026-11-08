@@ -4,7 +4,7 @@ A structured error response from the other image. code preserves the wire error 
     [ remote call: 'slowOperation' with: nil timeoutMilliseconds: 3000 ]
         on: PRCRemoteError do: [ :error | error code ].
 
-The failing handler's exception is kept in a bounded tail (most recent failures) on the image that answered, and failureId/failureOwner locate it there. remoteError answers the real exception, fetching it across the wire the first time it is needed and only then exporting it, like any object result. A failure that chained through nested RPCs still points at the original exception: when that lives in this image, remoteError is the actual local object. remoteError answers nil when the failure was evicted, expired, or has no application exception behind it (Overloaded, decoding, timeouts).
+The failing handler's exception is kept in a bounded tail (most recent failures) on the image that answered, and failureId/failureOwner locate it there. remoteError answers the real exception, fetching it across the wire the first time it is needed and only then exporting it, like any object result. remoteContext answers the signaler stack that was frozen where the failure was raised: a remote proxy into the owning image's copied context chain, walkable with sender/receiver messages, or the live copied context when the failure belongs to this image. A failure that chained through nested RPCs still points at the original exception: when that lives in this image, remoteError and remoteContext are the actual local objects. remoteError answers nil when the failure was evicted, expired, or has no application exception behind it (Overloaded, decoding, timeouts).
 
 Local timeouts and disconnects still signal ordinary local errors.
 "
@@ -16,7 +16,9 @@ Class {
 		'failureId',
 		'failureOwner',
 		'connection',
-		'remoteError'
+		'remoteError',
+		'remoteContext',
+		'remoteResolved'
 	],
 	#category : 'PulsarRemoteRPC-Core',
 	#package : 'PulsarRemoteRPC-Core'
@@ -65,6 +67,35 @@ PRCRemoteError >> connection: aConnection [
 	connection := aConnection
 ]
 
+{ #category : 'rivate\'' }
+PRCRemoteError >> ensureRemoteInformationResolved [  
+	"Resolve the failure locator once. A failure raised in this image (a
+	nested call answered it back along the chain) resolves locally. Otherwise
+	ask the owning image through Object.error, which exports the exception and
+	its frozen signaler stack only now."
+
+	remoteResolved == true ifTrue: [ ^ self ].
+	(failureId notNil and: [ connection notNil ]) ifTrue: [
+		failureOwner = connection localEndpointId
+			ifTrue: [
+				remoteError := connection failureAt: failureId.
+				remoteContext := connection failureContextAt: failureId ]
+			ifFalse: [
+				| information |
+				information := [
+					connection call: 'Object.error'
+						with: (Dictionary newFrom: { ('id' -> failureId) })
+						timeoutMilliseconds: 3000 ]
+					on: Error
+					do: [ :ignored | nil ].
+				(information isKindOf: Dictionary)
+					ifTrue: [
+						remoteError := connection objectFor: (information at: 'exception' ifAbsent: [ nil ]).
+						remoteContext := connection objectFor: (information at: 'context' ifAbsent: [ nil ]) ]
+					ifFalse: [ remoteError := connection objectFor: information ] ] ].
+	remoteResolved := true
+]
+
 { #category : 'accessing' }
 PRCRemoteError >> failureId [
 
@@ -89,15 +120,24 @@ PRCRemoteError >> failureOwner: anEndpointId [
 	failureOwner := anEndpointId
 ]
 
-{ #category : 'accessing' }
-PRCRemoteError >> remoteError [
+{ #category : 'ccessing\'' }
+PRCRemoteError >> remoteContext [  
+	"Answer the frozen signaler stack captured where the failure was raised:
+	a proxy when the failure lives in the peer image, the live copied context
+	when it belongs to this image; nil when there is no locator, the entry was
+	evicted, or no stack was kept."
+
+	self ensureRemoteInformationResolved.
+	^ remoteContext
+]
+
+{ #category : 'ccessing\'' }
+PRCRemoteError >> remoteError [  
 	"Answer the real exception behind this failure, fetching it from the image
 	that raised it the first time it is needed; nil when there is no failure
 	locator or the entry was evicted."
 
-	remoteError ifNotNil: [ ^ remoteError ].
-	failureId ifNil: [ ^ nil ].
-	remoteError := self resolveRemoteError.
+	self ensureRemoteInformationResolved.
 	^ remoteError
 ]
 
@@ -105,19 +145,4 @@ PRCRemoteError >> remoteError [
 PRCRemoteError >> remoteError: anError [
 
 	remoteError := anError
-]
-
-{ #category : 'private' }
-PRCRemoteError >> resolveRemoteError [
-	"A failure raised in this image (a nested call answered it back to the
-	chain) resolves locally. Otherwise ask the owning image through
-	Object.error, which exports the exception only now."
-
-	connection ifNil: [ ^ nil ].
-	failureOwner = connection localEndpointId ifTrue: [ ^ connection failureAt: failureId ].
-	^ [
-		  connection objectFor:
-			  (connection call: 'Object.error' with: (Dictionary newFrom: { ('id' -> failureId) }) timeoutMilliseconds: 3000) ]
-		  on: Error
-		  do: [ :ignored | nil ]
 ]
