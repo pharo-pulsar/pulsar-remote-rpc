@@ -56,15 +56,25 @@ PRCConnection class >> connectTo: host port: port dispatcher: aDispatcher [
         this image, including callbacks. It need not register the built-in
         object operations; initialization installs those on both sides.
 
-        remote := PRCConnection connectTo: '127.0.0.1' port: 9000
+        remote := PRCConnection 
+        	connectTo: '127.0.0.1' 
+        	port: 9000
             dispatcher: PRCDispatcher new."
 	| socket connection |
+	
 	(#('127.0.0.1' 'localhost') includes: host) ifFalse: [ self error: 'RPC permits loopback connections only' ].
+	
 	socket := Socket newTCP: SocketAddressInformation addressFamilyINET4.
-	[ socket connectTo: (NetNameResolver addressForName: host) port: port.
+	
+	^ [ socket connectTo: (NetNameResolver addressForName: host) port: port.
 		connection := self onSocket: socket dispatcher: aDispatcher.
 		connection start.
-		^ connection ] on: Error do: [ :error | socket destroy. error pass ]
+		connection 
+	] 
+	on: Error 
+	do: [ :error | 
+		socket destroy. 
+		error pass ]
 ]
 
 { #category : 'instance creation' }

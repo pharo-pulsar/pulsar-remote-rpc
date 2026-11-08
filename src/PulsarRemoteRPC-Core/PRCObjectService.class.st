@@ -31,16 +31,17 @@ PRCObjectService class >> failure: parameters in: session [
 	frozen signaler stack that was captured with it. This is the only path
 	that exports handler failures, so it costs references only when the peer
 	actually resolves remoteError or remoteContext."
-
 	| id failure context result |
-	id := (parameters isKindOf: Dictionary)
-			            ifTrue: [ parameters at: 'id' ifAbsent: [ nil ] ]
-			            ifFalse: [ nil ].
+	
+	id := parameters isDictionary
+		ifTrue: [ parameters at: 'id' ifAbsent: [ nil ] ]
+		ifFalse: [ nil ].
 	failure := session failureAt: id.
 	failure ifNil: [ self error: 'Failure information expired' ].
 	result := Dictionary newFrom: { ('exception' -> (self resultFor: failure in: session)) }.
 	context := session failureContextAt: id.
 	context ifNotNil: [ result at: 'context' put: (self resultFor: context in: session) ].
+	
 	^ result
 ]
 
