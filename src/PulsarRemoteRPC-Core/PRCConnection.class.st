@@ -372,13 +372,13 @@ PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
 
 { #category : 'private' }
 PRCConnection >> invoke: anObject selector: selector arguments: arguments timeoutMilliseconds: milliseconds [
-	"Wrap each application argument individually. The argument array and request map are structural; a collection passed as one argument is transferred as one object reference."
+	"Wrap each application argument individually. The argument array and request map are structural. An argument may copy a literal-closed container, which is what lets the peer iterate a small client collection with its own blocks; anything aliased, larger, or holding objects stays one reference."
 | descriptor parameters |
 descriptor := self referenceFor: anObject.
 self validateRemoteReference: descriptor.
 parameters := Dictionary newFrom: {
     'receiver' -> descriptor. 'selector' -> selector asString.
-    'arguments' -> (arguments collect: [ :each | PRCValueTransfer on: each ]) }.
+    'arguments' -> (arguments collect: [ :each | PRCValueTransfer on: each copyContainers: true ]) }.
 ^ self objectFor: (self call: 'Object.invoke' with: parameters timeoutMilliseconds: milliseconds)
 ]
 

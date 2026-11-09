@@ -188,6 +188,18 @@ PRCConnectionTest >> testClassDetailsCopiesMetadataWithoutNewReferences [
 ]
 
 { #category : 'tests' }
+PRCConnectionTest >> testClientCollectionArgumentRunsTargetSideIteration [
+	| fixture |
+	fixture := (client environment at: #PRCObjectFixture) new.
+	fixture stored: 'needle'.
+	self assert: (fixture firstMatchIn: (Set with: 'hay' with: 'needle')) equals: 'needle'.
+	self assert: (fixture firstMatchIn: (Array with: 'a' with: 'b')) isNil.
+	fixture stored: 3.
+	self assert: (fixture firstMatchIn: (OrderedCollection with: 1 with: 2 with: 3)) equals: 3.
+	self assert: client exportedCount equals: 0
+]
+
+{ #category : 'tests' }
 PRCConnectionTest >> testClosedSessionIsRemovedFromServer [
 	self assert: (client call: 'echo' with: 1 timeoutMilliseconds: 3000) equals: 1.
 	self assert: server sessions size equals: 1.
@@ -601,6 +613,19 @@ PRCConnectionTest >> testLastWeakReferenceExpiresButAnAliasKeepsLease [
 	now := 1150.
 	self assert: owner sweepExpiredExports equals: 1.
 	self assert: owner exportedCount equals: 0
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testLiteralContainersSurviveTheWire [
+	| set dictionary nested roundTrip |
+	set := Set with: 1 with: 'two'.
+	dictionary := Dictionary newFrom: { 3 -> 'x' . #key -> (OrderedCollection with: 1 with: 2) }.
+	nested := { (Set with: 1) . 'tail' }.
+	{ set . dictionary . nested } do: [ :each |
+		roundTrip := client call: 'echo' with: each timeoutMilliseconds: 3000.
+		self assert: roundTrip equals: each.
+		self assert: roundTrip class identicalTo: each class ].
+	self assert: client exportedCount equals: 0
 ]
 
 { #category : 'tests' }

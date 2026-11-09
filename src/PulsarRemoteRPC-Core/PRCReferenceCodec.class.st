@@ -57,38 +57,35 @@ depth >= 64 ifTrue: [ self error: 'RPC nesting limit exceeded' ].
 ^ aValue
 ]
 
-{ #category : '\'private\'' }
+{ #category : 'private' }
 PRCReferenceCodec >> decodeCopiedValue: aDictionary depth: depth [
-
 	"Rebuild an allow-listed exact container from a copied-value wire node. The
 	allow list keeps the peer from asking this image to instantiate arbitrary
 	classes; members decode recursively, so nested references become descriptors
 	just as they would anywhere else in a message."
-
-	| class items keys values |
-	(aDictionary size = 3 or: [ aDictionary size = 4 ])
+| class items keys values result |
+( aDictionary size = 3 or: [ aDictionary size = 4 ] )
+	ifFalse: [ self error: 'Invalid copied-value node' ].
+class := PRCObjectService copyValueClassFor: ( aDictionary at: 'class' ifAbsent: [ nil ] ).
+class ifNil: [ self error: 'Unsupported copied-value class' ].
+class == Dictionary ifTrue: [
+	keys := aDictionary at: 'keys' ifAbsent: [ self error: 'Invalid copied-value node' ].
+	values := aDictionary at: 'values' ifAbsent: [ self error: 'Invalid copied-value node' ].
+	( keys isArray and: [ values isArray and: [ keys size = values size ] ] )
 		ifFalse: [ self error: 'Invalid copied-value node' ].
-	class := PRCObjectService copyValueClassFor: (aDictionary at: 'class' ifAbsent: [ nil ]).
-	class ifNil: [ self error: 'Unsupported copied-value class' ].
-	class == Dictionary ifTrue: [
-		keys := aDictionary at: 'keys' ifAbsent: [ self error: 'Invalid copied-value node' ].
-		values := aDictionary at: 'values' ifAbsent: [ self error: 'Invalid copied-value node' ].
-		(keys isArray and: [ values isArray and: [ keys size = values size ] ])
-			ifFalse: [ self error: 'Invalid copied-value node' ].
-		keys := keys collect: [ :each | self decode: each depth: depth + 1 ].
-		values := values collect: [ :each | self decode: each depth: depth + 1 ].
-		^ Dictionary new: keys size
-			yourself in: [ :result |
-				1 to: keys size do: [ :i |
-					result at: (keys at: i) put: (values at: i) ] ] ].
-	items := aDictionary at: 'items' ifAbsent: [ self error: 'Invalid copied-value node' ].
-	items isArray ifFalse: [ self error: 'Invalid copied-value node' ].
-	items := items collect: [ :each | self decode: each depth: depth + 1 ].
-	^ class == Array
-		ifTrue: [ Array withAll: items ]
-		ifFalse: [ class == OrderedCollection
-			ifTrue: [ OrderedCollection withAll: items ]
-			ifFalse: [ Set withAll: items ] ]
+	result := Dictionary new: keys size.
+	1 to: keys size do: [ :index |
+		result at: ( self decode: ( keys at: index ) depth: depth + 1 )
+			put: ( self decode: ( values at: index ) depth: depth + 1 ) ].
+	^ result ].
+items := aDictionary at: 'items' ifAbsent: [ self error: 'Invalid copied-value node' ].
+items isArray ifFalse: [ self error: 'Invalid copied-value node' ].
+items := items collect: [ :each | self decode: each depth: depth + 1 ].
+^ class == Array
+	ifTrue: [ Array withAll: items ]
+	ifFalse: [ class == OrderedCollection
+		ifTrue: [ OrderedCollection withAll: items ]
+		ifFalse: [ Set withAll: items ] ]
 ]
 
 { #category : '\'private\'' }
@@ -114,15 +111,15 @@ tracker ifNotNil: [ tracker track: reference ].
 ^ reference
 ]
 
-{ #category : '\'private\'' }
+{ #category : 'private' }
 PRCReferenceCodec >> encode: aValue depth: depth publications: publications [
-
 	"Keep structural maps and arrays recursive, but treat PRCValueTransfer as one application value. A local descriptor publishes a fresh generation into the frame journal; a foreign descriptor keeps its owner generation."
 depth >= 64 ifTrue: [ self error: 'RPC nesting limit exceeded' ].
 (PRCRemoteObject isProxy: aValue) ifTrue: [
     ^ self encode: aValue prcReference depth: depth publications: publications ].
 (PRCObjectService isInstance: aValue of: PRCValueTransfer) ifTrue: [
-    ^ self encodeObject: aValue value depth: depth publications: publications ].
+    ^ self encodeObject: aValue value
+        depth: depth publications: publications copyContainers: aValue copyContainers ].
 (PRCObjectService isInstance: aValue of: PRCReference) ifTrue: [
     | generation |
     self validate: aValue.
@@ -183,26 +180,29 @@ PRCReferenceCodec >> encodeCopiedValue: aCollection depth: depth publications: p
 		'items' -> items asArray }
 ]
 
-{ #category : '\'private\'' }
+{ #category : 'private' }
 PRCReferenceCodec >> encodeObject: anObject depth: depth publications: publications [
+^ self encodeObject: anObject depth: depth publications: publications copyContainers: false
+]
 
+{ #category : 'private' }
+PRCReferenceCodec >> encodeObject: anObject depth: depth publications: publications copyContainers: copyContainers [
 	"The exact copy policy matters: CompiledMethod inherits ByteArray but is not
-	an exact ByteArray. Small scalar copies pass through raw; a copyable container
-	passes through as a tagged copy unless it already has an identity ID, keeping
-	aliasing intact; everything else reuses an identity ID and publishes it only
-	when the frame is encoded."
-
+	an exact ByteArray. Small scalars pass through raw. A literal-closed container
+	copies only when this is an argument transfer and the peer does not already
+	hold it, so results stay one reference and aliasing survives; everything else
+	reuses an identity ID and publishes it only when the frame is encoded."
 | identifier reference |
-((PRCRemoteObject isProxy: anObject) or: [ PRCObjectService isInstance: anObject of: PRCReference ])
+(( PRCRemoteObject isProxy: anObject ) or: [ PRCObjectService isInstance: anObject of: PRCReference ])
     ifTrue: [ ^ self encode: anObject depth: depth publications: publications ].
-(PRCObjectService isCopyValue: anObject) ifTrue: [
-    (PRCObjectService isCopyValueContainer: anObject)
+( PRCObjectService isCopyValue: anObject ) ifTrue: [
+    ( PRCObjectService isCopyValueContainer: anObject )
         ifFalse: [ ^ anObject ].
-    (registry idFor: anObject) ifNil: [
-        ^ self encodeCopiedValue: anObject depth: depth publications: publications ] ].
+    ( copyContainers and: [ ( registry exportedIdFor: anObject ) isNil ] )
+        ifTrue: [ ^ self encodeCopiedValue: anObject depth: depth publications: publications ] ].
 identifier := registry automaticIdFor: anObject.
 reference := PRCReference session: sessionId owner: localEndpointId id: identifier
-    metadata: (Dictionary newFrom: { 'className' -> (PRCRemoteObject localClassOf: anObject) name asString }).
+    metadata: ( Dictionary newFrom: { 'className' -> ( PRCRemoteObject localClassOf: anObject ) name asString } ).
 ^ self encode: reference depth: depth publications: publications
 ]
 

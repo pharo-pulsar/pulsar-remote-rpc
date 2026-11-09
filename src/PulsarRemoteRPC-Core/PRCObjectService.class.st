@@ -55,15 +55,15 @@ PRCObjectService class >> copyValueGraph: aContainer remaining: remaining depth:
 	^ budget
 ]
 
-{ #category : '\'private\'' }
+{ #category : 'private' }
 PRCObjectService class >> copyValueMember: value remaining: remaining depth: depth [
-
 	"Account one container member against the copy budget: containers recurse,
-	leaves must be copyable scalars and consume one item."
-
+	leaves must be copyable scalars and consume one item. A leaf arriving with no
+	budget left makes the whole graph travel by reference."
 	(self isCopyValueContainer: value) ifTrue: [
 		^ self copyValueGraph: value remaining: remaining depth: depth ].
-	^ (self isCopyValueLeaf: value)
+	(self isCopyValueLeaf: value) ifFalse: [ ^ nil ].
+	^ remaining > 0
 		ifTrue: [ remaining - 1 ]
 		ifFalse: [ nil ]
 ]
@@ -148,17 +148,15 @@ arguments := arguments collect: [ :each | session objectFor: each ].
         error pass ]
 ]
 
-{ #category : '\'private\'' }
+{ #category : 'private' }
 PRCObjectService class >> isCopyValue: result [
-
 	"Copy policy at the transfer boundary: scalars copy when small; exact
 	literal-closed containers copy when their whole graph fits the item and depth
 	budgets; everything else travels as one object reference so identity and
 	aliasing survive."
-
-	^ (self isCopyValueLeaf: result)
-		or: [ (self isCopyValueContainer: result)
-			and: [ (self copyValueGraph: result remaining: self maxCopyItems depth: 1) notNil ] ]
+^ ( self isCopyValueLeaf: result )
+	or: [ ( self isCopyValueContainer: result )
+		and: [ ( self copyValueGraph: result remaining: self maxCopyItems depth: 1 ) notNil ] ]
 ]
 
 { #category : '\'private\'' }
@@ -254,4 +252,9 @@ PRCObjectService class >> targetIdFrom: parameters in: session [
 	(identifier isInteger and: [ identifier > 0 ])
 		ifFalse: [ self error: 'Invalid object reference id' ].
 	^ identifier
+]
+
+{ #category : 'private' }
+PRCObjectService >> isCopyValue: result [
+^ self isCopyValueLeaf: result
 ]

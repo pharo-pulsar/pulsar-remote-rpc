@@ -26,6 +26,14 @@ PRCObjectProxyTest >> fixture [
 ]
 
 { #category : 'private' }
+PRCObjectProxyTest >> nestedContainers: count [
+| inner |
+inner := Set with: 1.
+count - 1 timesRepeat: [ inner := Array with: inner ].
+^ inner
+]
+
+{ #category : 'private' }
 PRCObjectProxyTest >> setUp [
 super setUp.
 server := PRCServer new.
@@ -123,6 +131,18 @@ proxies do: [ :proxy | self assert: proxy identicalTo: proxies first ]
 ]
 
 { #category : 'tests' }
+PRCObjectProxyTest >> testCopyPolicyCoversBudgetsAndExactClasses [
+self assert: (PRCObjectService isCopyValue: (Set with: 1 with: 'a')).
+self assert: (PRCObjectService isCopyValue: (Dictionary newFrom: { 3 -> 'x' })).
+self assert: (PRCObjectService isCopyValue: ((1 to: PRCObjectService maxCopyItems) asArray)).
+self deny: (PRCObjectService isCopyValue: ((1 to: PRCObjectService maxCopyItems + 1) asArray)).
+self deny: (PRCObjectService isCopyValue: (Set with: Object new)).
+self deny: (PRCObjectService isCopyValue: (IdentitySet with: 1)).
+self assert: (PRCObjectService isCopyValue: (self nestedContainers: PRCObjectService maxCopyDepth)).
+self deny: (PRCObjectService isCopyValue: (self nestedContainers: PRCObjectService maxCopyDepth + 1))
+]
+
+{ #category : 'tests' }
 PRCObjectProxyTest >> testDefaultRetentionSurvivesLongImagePause [
 | now owner fixture |
 now := 1000.
@@ -155,6 +175,17 @@ self collectAndFlush.
 self collectAndFlush.
 self assert: client exportedCount equals: 0.
 self assert: server sessions first exportedCount equals: 0
+]
+
+{ #category : 'tests' }
+PRCObjectProxyTest >> testExportedContainerKeepsItsReference [
+| fixture array |
+fixture := self fixture.
+array := { 1 . 2 . 3 }.
+client export: array.
+self assert: client exportedCount equals: 1.
+self assert: (fixture echo: array) identicalTo: array.
+self assert: client exportedCount equals: 1
 ]
 
 { #category : 'tests' }
@@ -225,6 +256,17 @@ self should: [ client call: 'lateObject' with: nil timeoutMilliseconds: 10 ] rai
 (Delay forMilliseconds: 200) wait.
 self collectAndFlush.
 self assert: owner exportedCount equals: 0
+]
+
+{ #category : 'tests' }
+PRCObjectProxyTest >> testLiteralContainerArgumentTravelsByValue [
+| fixture |
+fixture := self fixture.
+fixture stored: 'needle'.
+self assert: (fixture firstMatchIn: (Set with: 'hay' with: 'needle')) equals: 'needle'.
+self assert: (fixture firstMatchIn: (OrderedCollection with: 1 with: 2)) isNil.
+self assert: client exportedCount equals: 0.
+self assert: (PRCRemoteObject isProxy: (fixture echo: (Set with: 1)))
 ]
 
 { #category : 'tests' }

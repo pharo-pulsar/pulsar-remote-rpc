@@ -59,6 +59,21 @@ leaseMilliseconds ifNil: [ ^ false ].
 ^ (Time milliseconds: now since: (lastRenewedById at: anIdentifier)) >= leaseMilliseconds
 ]
 
+{ #category : 'accessing' }
+PRCObjectRegistry >> exportedIdFor: anObject [
+	"Answer the identifier already published for anObject without registering a
+	new one, or nil when nothing is published. The copy policy uses this so a
+	container the peer already holds keeps its reference and aliasing."
+^ lock critical: [
+	| identifier now |
+	identifier := idsByObject at: anObject ifAbsent: [ nil ].
+	identifier ifNil: [ nil ] ifNotNil: [ :id |
+		now := clock value.
+		( self expiredId: id at: now )
+			ifTrue: [ nil ]
+			ifFalse: [ id ] ] ]
+]
+
 { #category : 'private' }
 PRCObjectRegistry >> idFor: anObject [
 ^ self idFor: anObject explicit: true

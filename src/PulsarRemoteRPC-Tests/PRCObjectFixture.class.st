@@ -33,6 +33,12 @@ PRCObjectFixture >> evaluate: aBlock [
 ]
 
 { #category : 'private' }
+PRCObjectFixture >> firstMatchIn: aCollection [
+aCollection do: [ :each | each = stored ifTrue: [ ^ each ] ].
+^ nil
+]
+
+{ #category : 'private' }
 PRCObjectFixture >> firstOf: anObject [
 ^ anObject first
 ]
