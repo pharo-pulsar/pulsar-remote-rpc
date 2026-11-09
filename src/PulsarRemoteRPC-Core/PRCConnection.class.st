@@ -483,6 +483,19 @@ PRCConnection >> onClose: aBlock [
 	onClose := aBlock
 ]
 
+{ #category : 'receiving' }
+PRCConnection >> onFailureHeld: aBlock [
+	"Run aBlock with a PRCDebugSession every time the peer parks one of its
+	failed handlers on this connection (call:with:timeoutMilliseconds:hold:).
+	The Failure.held notification precedes the failure answer, so the observer
+	holds a working session while the remote worker is parked, possibly before
+	the requesting process has even seen the PRCRemoteError. Only failures the
+	peer raised itself are notified; re-registering replaces the observer."
+
+	dispatcher register: 'Failure.held' withSessionDo: [ :parameters :session |
+		aBlock value: (PRCDebugSession forHeldNotification: parameters connection: session) ]
+]
+
 { #category : 'private' }
 PRCConnection >> parkFailure: failureId exception: anError waitMilliseconds: holdMilliseconds [  
 	"Register the hold before the failure answer can reach the peer, so

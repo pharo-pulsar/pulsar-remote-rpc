@@ -101,6 +101,15 @@ PRCServer >> port [
 	^ socket localPort
 ]
 
+{ #category : 'printing' }
+PRCServer >> printOn: stream [
+
+	super printOn: stream.
+	socket 
+		ifNotNil: [ socket printOn: stream ] 
+		ifNil: [ '[not initialized]' ]
+]
+
 { #category : 'accessing' }
 PRCServer >> sessions [
 	"Answer a copy of the currently connected sessions so callers can inspect or close one without mutating the server’s internal collection."

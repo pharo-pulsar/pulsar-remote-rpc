@@ -8,7 +8,8 @@ Client image:
     remote := PRCConnection connectTo: '127.0.0.1' port: 9000 dispatcher: PRCDispatcher new.
     (remote environment at: #OrderedCollection) new size.
 
-Copy nil, booleans, supported numeric values, Symbols, Characters, small Strings and exact ByteArrays. Export collections, classes, compiled methods, blocks and other application objects by reference. In particular a CompiledMethod is a ByteArray subclass and must remain an object.
+Copy nil, booleans, supported numeric values, Symbols, Characters, small Strings and exact ByteArrays. Copy literal-closed containers (exact Array, OrderedCollection, Set and Dictionary) whose whole graph fits the copy budgets. Export larger or aliased containers, classes, compiled methods, blocks and other application objects by reference. In particular a CompiledMethod is a ByteArray subclass and must remain an object.
+
 "
 Class {
 	#name : 'PRCObjectService',
@@ -17,16 +18,68 @@ Class {
 	#package : 'PulsarRemoteRPC-Core'
 }
 
-{ #category : 'private' }
+{ #category : '\'private\'' }
+PRCObjectService class >> copyValueClassFor: aString [
+
+	"Answer the exact class a copied-value tag may rebuild, or nil when the name
+	is not an allow-listed copy-by-value container. Reconstruction is allow-listed
+	so a peer can never ask this image to instantiate an arbitrary class."
+
+	^ #( 'Array' 'OrderedCollection' 'Set' 'Dictionary' )
+		detect: [ :name | name = aString ]
+		ifFound: [ Smalltalk at: aString asSymbol ]
+		ifNone: [ nil ]
+]
+
+{ #category : '\'private\'' }
+PRCObjectService class >> copyValueGraph: aContainer remaining: remaining depth: depth [
+
+	"Walk one copy-by-value container graph against a shared leaf budget. Answer
+	the remaining budget, or nil as soon as a member is not copyable, the budget
+	is exhausted, or nesting exceeds maxCopyDepth."
+
+	| budget |
+	depth > self maxCopyDepth ifTrue: [ ^ nil ].
+	budget := remaining.
+	(aContainer isKindOf: Dictionary)
+		ifTrue: [
+			aContainer keysAndValuesDo: [ :key :value |
+				budget := self copyValueMember: key remaining: budget depth: depth + 1.
+				budget ifNil: [ ^ nil ].
+				budget := self copyValueMember: value remaining: budget depth: depth + 1.
+				budget ifNil: [ ^ nil ] ] ]
+		ifFalse: [
+			aContainer do: [ :each |
+				budget := self copyValueMember: each remaining: budget depth: depth + 1.
+				budget ifNil: [ ^ nil ] ] ].
+	^ budget
+]
+
+{ #category : '\'private\'' }
+PRCObjectService class >> copyValueMember: value remaining: remaining depth: depth [
+
+	"Account one container member against the copy budget: containers recurse,
+	leaves must be copyable scalars and consume one item."
+
+	(self isCopyValueContainer: value) ifTrue: [
+		^ self copyValueGraph: value remaining: remaining depth: depth ].
+	^ (self isCopyValueLeaf: value)
+		ifTrue: [ remaining - 1 ]
+		ifFalse: [ nil ]
+]
+
+{ #category : '\'private\'' }
 PRCObjectService class >> drop: entries in: session [
+
 (entries isArray and: [ entries size <= 1000 and: [ entries allSatisfy: [ :entry |
     entry isArray and: [ entry size = 2 and: [ entry allSatisfy: [ :number | number isInteger and: [ number > 0 ] ] ] ] ] ] ])
     ifFalse: [ self error: 'Invalid reference-drop batch' ].
 ^ session dropExportedReferences: entries
 ]
 
-{ #category : 'rivate\'' }
-PRCObjectService class >> failure: parameters in: session [  
+{ #category : '\'private\'' }
+PRCObjectService class >> failure: parameters in: session [
+  
 	"Hand the peer one exception from its bounded failure tail, plus the
 	frozen signaler stack that was captured with it. This is the only path
 	that exports handler failures, so it costs references only when the peer
@@ -46,8 +99,9 @@ PRCObjectService class >> failure: parameters in: session [
 	^ result
 ]
 
-{ #category : 'rivate\'' }
-PRCObjectService class >> failureRelease: parameters in: session [  
+{ #category : '\'private\'' }
+PRCObjectService class >> failureRelease: parameters in: session [
+  
 	"Wake the parked handler kept for this failure ID on this connection.
 	The parked worker resumes normal unwinding; this is not a debugger step.
 	Answers false when nothing was parked."
@@ -61,8 +115,9 @@ PRCObjectService class >> failureRelease: parameters in: session [
 	^ session releaseHeldFailure: id
 ]
 
-{ #category : 'private' }
+{ #category : '\'private\'' }
 PRCObjectService class >> installOn: aDispatcher [
+
 
 	aDispatcher
 		register: 'Object.root' withSessionDo: [ :ignored :session | self resultFor: Smalltalk globals in: session ];
@@ -74,8 +129,9 @@ PRCObjectService class >> installOn: aDispatcher [
 		register: 'Object.renew' withSessionDo: [ :parameters :session | self renew: parameters in: session ]
 ]
 
-{ #category : 'private' }
+{ #category : '\'private\'' }
 PRCObjectService class >> invoke: parameters in: session [
+
 	"Parameters were decoded on the reader, so the receiver is already the actual owner object. Convert foreign argument descriptors to proxies and perform with Object implementation to avoid a proxy selector collision."
 | target selector arguments |
 target := parameters at: 'receiver'.
@@ -84,41 +140,93 @@ arguments := parameters at: 'arguments'.
 (selector isString and: [ selector isEmpty not and: [ arguments isArray ] ])
     ifFalse: [ self error: 'Invalid selector or argument array' ].
 arguments := arguments collect: [ :each | session objectFor: each ].
-^ self resultFor: ((Object >> #perform:withArguments:)
-        valueWithReceiver: target arguments: { selector asSymbol. arguments }) in: session
+^ [ self resultFor: ((Object >> #perform:withArguments:)
+        valueWithReceiver: target arguments: { selector asSymbol. arguments }) in: session ]
+    on: BlockCannotReturn
+    do: [ :error |
+        error messageText: error messageText , '. The block ran in the peer image, so its non-local return cannot reach this image''s home frame; pass small literal-closed values or iterate through a paging view'.
+        error pass ]
 ]
 
-{ #category : 'private' }
+{ #category : '\'private\'' }
 PRCObjectService class >> isCopyValue: result [
-	"Limit copies to small, supported values. Require exact ByteArray to keep CompiledMethod and other ByteArray subclasses as remote objects."
-result ifNil: [ ^ true ].
-(result == true or: [ result == false ]) ifTrue: [ ^ true ].
-(self isInstance: result of: Integer) ifTrue: [
-    ^ result between: -9223372036854775808 and: 18446744073709551615 ].
-((self isInstance: result of: Float) or: [ self isInstance: result of: Character ]) ifTrue: [ ^ true ].
-(self isInstance: result of: String) ifTrue: [ ^ result utf8Encoded size <= self maxCopyBytes ].
-^ (PRCRemoteObject localClassOf: result) == ByteArray and: [ result size <= self maxCopyBytes ]
+
+	"Copy policy at the transfer boundary: scalars copy when small; exact
+	literal-closed containers copy when their whole graph fits the item and depth
+	budgets; everything else travels as one object reference so identity and
+	aliasing survive."
+
+	^ (self isCopyValueLeaf: result)
+		or: [ (self isCopyValueContainer: result)
+			and: [ (self copyValueGraph: result remaining: self maxCopyItems depth: 1) notNil ] ]
 ]
 
-{ #category : 'private' }
+{ #category : '\'private\'' }
+PRCObjectService class >> isCopyValueContainer: anObject [
+
+	"Exact classes only: subclasses may carry state a literal graph cannot carry."
+
+	| class |
+	class := PRCRemoteObject localClassOf: anObject.
+	^ class == Array or: [ class == OrderedCollection
+		or: [ class == Set or: [ class == Dictionary ] ] ]
+]
+
+{ #category : '\'private\'' }
+PRCObjectService class >> isCopyValueLeaf: result [
+
+	"Scalar half of the copy policy. Require exact ByteArray to keep
+	CompiledMethod and other ByteArray subclasses as remote objects."
+
+	result ifNil: [ ^ true ].
+	(result == true or: [ result == false ]) ifTrue: [ ^ true ].
+	(self isInstance: result of: Integer) ifTrue: [
+		^ result between: -9223372036854775808 and: 18446744073709551615 ].
+	((self isInstance: result of: Float) or: [ self isInstance: result of: Character ]) ifTrue: [ ^ true ].
+	(self isInstance: result of: String) ifTrue: [ ^ result utf8Encoded size <= self maxCopyBytes ].
+	^ (PRCRemoteObject localClassOf: result) == ByteArray and: [ result size <= self maxCopyBytes ]
+]
+
+{ #category : '\'private\'' }
 PRCObjectService class >> isInstance: anObject of: aClass [
+
 | actualClass |
 actualClass := PRCRemoteObject localClassOf: anObject.
 ^ actualClass == aClass or: [ actualClass inheritsFrom: aClass ]
 ]
 
-{ #category : 'private' }
+{ #category : '\'private\'' }
 PRCObjectService class >> maxCopyBytes [
+
 ^ 262144
 ]
 
-{ #category : 'lifecycle' }
+{ #category : '\'private\'' }
+PRCObjectService class >> maxCopyDepth [
+
+	"Nesting bound for copied literal graphs; independent of the wire's own
+	64-level MessagePack limit, which a deeper graph would hit anyway."
+
+^ 8
+]
+
+{ #category : '\'private\'' }
+PRCObjectService class >> maxCopyItems [
+
+	"Total leaf members a copied container graph may hold."
+
+^ 512
+]
+
+{ #category : '\'lifecycle\'' }
 PRCObjectService class >> release: parameters in: session [
+
 	^ session releaseExportedId: (self targetIdFrom: parameters in: session)
 ]
 
-{ #category : 'lifecycle' }
+{ #category : '\'lifecycle\'' }
 PRCObjectService class >> renew: parameters in: session [
+
 	| identifiers |
 	(parameters isKindOf: Dictionary) ifFalse: [ self error: 'Invalid renewal parameters' ].
 	identifiers := parameters at: 'ids' ifAbsent: [ nil ].
@@ -128,13 +236,15 @@ PRCObjectService class >> renew: parameters in: session [
 	^ session renewExportedIds: identifiers
 ]
 
-{ #category : 'private' }
+{ #category : '\'private\'' }
 PRCObjectService class >> resultFor: result in: session [
+
 ^ PRCValueTransfer on: result
 ]
 
-{ #category : 'validation' }
+{ #category : '\'validation\'' }
 PRCObjectService class >> targetIdFrom: parameters in: session [
+
 	| identifier |
 	(parameters isKindOf: Dictionary) ifFalse: [ self error: 'Invalid object operation parameters' ].
 	((parameters at: 'session' ifAbsent: [ nil ]) = session sessionId

@@ -199,6 +199,29 @@ PRCConnectionTest >> testClosedSessionIsRemovedFromServer [
 ]
 
 { #category : 'tests' }
+PRCConnectionTest >> testDebugSessionFromHeldFailureWalksStackAndResumes [
+	"The session handle exposes the failure locator, frame descriptors walked
+	over the frozen stack, and the park controls; resume ends the park."
+
+	| error session |
+	server dispatcher register: 'sessBoom' do: [ :ignored | self error: 'session failure' ].
+	error := [ client call: 'sessBoom' with: nil timeoutMilliseconds: 3000 hold: 15000 ]
+		         on: PRCRemoteError
+		         do: [ :each | each ].
+	session := error debugSession.
+	self assert: session failureId equals: error failureId.
+	self assert: session isHeld.
+	self assert: session remoteError notNil.
+	self assert: session stack size >= 2.
+	self assert: ( session stack first at: 'selector' ) notNil.
+	self assert: session resume.
+	16 timesRepeat: [
+		( server sessions first isHoldingFailure: error failureId ) ifFalse: [ ^ self ].
+		(Delay forMilliseconds: 200) wait ].
+	self fail: 'Park never ended after session resume'
+]
+
+{ #category : 'tests' }
 PRCConnectionTest >> testDebugStartAndReleaseValidation [
 	| service request |
 	service := PRCDebugService installOn: server dispatcher.
@@ -379,6 +402,27 @@ PRCConnectionTest >> testFailureContextSnapshotsAreBoundedToRecentFrames [
 		context := context sender ].
 	self assert: frames size <= ( PRCConnection new failureContextDepthLimit + 1 ).
 	self assert: frames size >= 2
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testFailureHeldNotificationDeliversLiveDebugSession [
+	"The peer notifies Failure.held before answering the failure, so the
+	observer receives a working session while the remote worker is parked,
+	with the same locator the answer will carry."
+
+	| delivered session error |
+	delivered := Semaphore new.
+	client onFailureHeld: [ :aSession | session := aSession. delivered signal ].
+	server dispatcher register: 'notifyBoom' do: [ :ignored | self error: 'notify failure' ].
+	error := [ client call: 'notifyBoom' with: nil timeoutMilliseconds: 3000 hold: 15000 ]
+	         on: PRCRemoteError
+	         do: [ :each | each ].
+	self deny: ( delivered waitTimeoutMilliseconds: 3000 ).
+	session ifNil: [ self fail: 'Failure.held never delivered a session' ].
+	self assert: session failureId equals: error failureId.
+	self assert: session isHeld.
+	self assert: session stack size >= 2.
+	self assert: session resume
 ]
 
 { #category : 'ests\'' }
