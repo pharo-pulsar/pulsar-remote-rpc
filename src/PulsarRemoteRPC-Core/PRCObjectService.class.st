@@ -129,23 +129,20 @@ PRCObjectService class >> installOn: aDispatcher [
 		register: 'Object.renew' withSessionDo: [ :parameters :session | self renew: parameters in: session ]
 ]
 
-{ #category : '\'private\'' }
+{ #category : 'Protocol (\'private\') - 14 selector(s)' }
 PRCObjectService class >> invoke: parameters in: session [
-
-	"Parameters were decoded on the reader, so the receiver is already the actual owner object. Convert foreign argument descriptors to proxies and perform with Object implementation to avoid a proxy selector collision."
-| target selector arguments |
-target := parameters at: 'receiver'.
-selector := parameters at: 'selector'.
-arguments := parameters at: 'arguments'.
-(selector isString and: [ selector isEmpty not and: [ arguments isArray ] ])
-    ifFalse: [ self error: 'Invalid selector or argument array' ].
-arguments := arguments collect: [ :each | session objectFor: each ].
-^ [ self resultFor: ((Object >> #perform:withArguments:)
-        valueWithReceiver: target arguments: { selector asSymbol. arguments }) in: session ]
-    on: BlockCannotReturn
-    do: [ :error |
-        error messageText: error messageText , '. The block ran in the peer image, so its non-local return cannot reach this image''s home frame; pass small literal-closed values or iterate through a paging view'.
-        error pass ]
+	"Parameters were decoded on the reader, so the receiver is already the actual owner object. Convert foreign argument descriptors to proxies and perform with Object implementation to avoid a proxy selector collision. A BlockCannotReturn here means a transferred closure attempted its non-local return after its home frame unwound: the unwinding value answers as the call result, exactly as the typed block service does."
+	| target selector arguments result |
+	target := parameters at: 'receiver'.
+	selector := parameters at: 'selector'.
+	arguments := parameters at: 'arguments'.
+	( selector isString and: [ selector isEmpty not and: [ arguments isArray ] ] )
+		ifFalse: [ self error: 'Invalid selector or argument array' ].
+	arguments := arguments collect: [ :each | session objectFor: each ].
+	result := [ ( Object >> #perform:withArguments: ) valueWithReceiver: target arguments: { selector asSymbol. arguments } ]
+		on: BlockCannotReturn
+		do: [ :error | error instVarNamed: #result ].
+	^ self resultFor: result in: session
 ]
 
 { #category : 'private' }

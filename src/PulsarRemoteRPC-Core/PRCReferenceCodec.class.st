@@ -185,7 +185,7 @@ PRCReferenceCodec >> encodeObject: anObject depth: depth publications: publicati
 ^ self encodeObject: anObject depth: depth publications: publications copyContainers: false
 ]
 
-{ #category : 'private' }
+{ #category : 'Protocol (private) - 4 selector(s)' }
 PRCReferenceCodec >> encodeObject: anObject depth: depth publications: publications copyContainers: copyContainers [
 	"The exact copy policy matters: CompiledMethod inherits ByteArray but is not
 	an exact ByteArray. Small scalars pass through raw. A literal-closed container
@@ -202,7 +202,7 @@ PRCReferenceCodec >> encodeObject: anObject depth: depth publications: publicati
         ifTrue: [ ^ self encodeCopiedValue: anObject depth: depth publications: publications ] ].
 identifier := registry automaticIdFor: anObject.
 reference := PRCReference session: sessionId owner: localEndpointId id: identifier
-    metadata: ( Dictionary newFrom: { 'className' -> ( PRCRemoteObject localClassOf: anObject ) name asString } ).
+    metadata: ( PRCReference metadataFor: anObject ).
 ^ self encode: reference depth: depth publications: publications
 ]
 

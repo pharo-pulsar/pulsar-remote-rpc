@@ -23,6 +23,17 @@ Class {
 }
 
 { #category : 'instance creation' }
+PRCReference class >> metadataFor: anObject [
+	"Export metadata drives the proxy class chosen by the reader and the local arity of block proxies. Keep this the single source so explicit exports and automatic publications agree. Query only through localClassOf: and the class side: exported objects may be selector-poor, for example ProtoObject test fixtures, and must not receive value-side messages."
+	| metadata targetClass |
+	targetClass := PRCRemoteObject localClassOf: anObject.
+	metadata := Dictionary newFrom: { 'className' -> targetClass name asString }.
+	( targetClass withAllSuperclasses includes: BlockClosure )
+		ifTrue: [ metadata at: 'numArgs' put: anObject numArgs ].
+	^ metadata
+]
+
+{ #category : 'instance creation' }
 PRCReference class >> session: aSessionId owner: anOwnerId id: anInteger metadata: aDictionary [
 	^ self new
 		initializeSession: aSessionId owner: anOwnerId id: anInteger metadata: aDictionary

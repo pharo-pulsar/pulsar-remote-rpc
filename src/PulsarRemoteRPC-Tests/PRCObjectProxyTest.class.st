@@ -60,6 +60,23 @@ self assert: client exportedCount equals: 3
 ]
 
 { #category : 'tests' }
+PRCObjectProxyTest >> testBlockProxiesEvaluateOnTheirOwnerImage [
+	| block before exports |
+	block := self fixture detachedBlock.
+	self assert: ( PRCRemoteObject localClassOf: block ) equals: PRCRemoteBlockClosure.
+	self assert: block isBlock.
+	self assert: block numArgs equals: 1.
+	before := client exportedCount.
+	"The ^ inside answered from its unwound home frame: the service converts BlockCannotReturn and delivers 99 as the call result instead of faulting this image."
+	self assert: ( block value: 1 ) equals: 99.
+	self assert: ( block value: 0 ) equals: 7.
+	self assert: ( block cull: 5 ) equals: 99.
+	self assert: ( block valueWithArguments: ( Array with: 2 ) ) equals: 99.
+	exports := client exportedCount.
+	self assert: exports equals: before
+]
+
+{ #category : 'tests' }
 PRCObjectProxyTest >> testCallbackCanReenterTarget [
 | fixture seen |
 fixture := self fixture.
@@ -388,6 +405,22 @@ acknowledged := client call: 'Object.drop'
     with: { { reference identifier. reference generation } } timeoutMilliseconds: 3000.
 self assert: acknowledged isEmpty.
 self assert: fixture initializationCount equals: 1
+]
+
+{ #category : 'tests' }
+PRCObjectProxyTest >> testStylingProxyBehaviorParsesLocallyWithoutWireCalls [
+	| stub visitor tags before facade |
+	facade := client environment at: #PRCObjectFixture.
+	stub := PRCStylerRequestorStub new.
+	stub behavior: facade.
+	visitor := GtkTextStyleVisitor new.
+	self assert: ( visitor stylingClassOf: facade ) equals: nil class.
+	self assert: ( visitor stylingClassOf: PRCObjectFixture ) equals: PRCObjectFixture.
+	visitor requestor: stub.
+	before := server sessions first exportedCount.
+	tags := visitor styleMethod: ( 'printer: anObject' , String cr , String tab , '^ anObject size' ).
+	self deny: tags isEmpty.
+	self assert: server sessions first exportedCount equals: before
 ]
 
 { #category : 'tests' }

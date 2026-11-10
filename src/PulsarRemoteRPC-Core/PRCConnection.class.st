@@ -254,7 +254,7 @@ PRCConnection >> environment [
 ^ self objectFor: (self call: 'Object.root' with: nil timeoutMilliseconds: 3000)
 ]
 
-{ #category : 'private' }
+{ #category : 'Protocol (private) - 22 selector(s)' }
 PRCConnection >> export: anObject [
 	"Explicitly give anObject a stable ID in this session and answer its
         PRCReference descriptor. The registry roots this object immediately,
@@ -267,7 +267,7 @@ identifier := stateLock critical: [
     running ifFalse: [ self error: 'RPC connection closed' ].
     objectRegistry idFor: anObject ].
 ^ PRCReference session: sessionId owner: localEndpointId id: identifier
-    metadata: (Dictionary newFrom: { 'className' -> (PRCRemoteObject localClassOf: anObject) name asString })
+    metadata: ( PRCReference metadataFor: anObject )
 ]
 
 { #category : 'accessing' }
@@ -340,7 +340,7 @@ PRCConnection >> handlersInteractive: interactive bulk: bulk queued: queued nest
 	scheduler interactive: interactive bulk: bulk queued: queued nested: nested
 ]
 
-{ #category : 'nitialization\'' }
+{ #category : 'Protocol (nitialization\') - 1 selector(s)' }
 PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [  
 
 	socket := aSocket.
@@ -364,7 +364,7 @@ PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
 	failureOrder := OrderedCollection new.
 	failureCounter := 0.
 	PRCObjectService installOn: dispatcher.
-	PRCCollectionService installOn: dispatcher.
+	PRCCollectionService installOn: dispatcher. PRCBlockService installOn: dispatcher.
 	dispatcher register: 'RPC.diagnostics' withSessionDo: [ :ignored :session | session diagnostics ].
 	running := false.
 	^ self
@@ -624,11 +624,14 @@ PRCConnection >> processScheduled: job [
 		hold: (job at: 'hold' ifAbsent: [ nil ])
 ]
 
-{ #category : 'accessing' }
+{ #category : 'Protocol (accessing) - 20 selector(s)' }
 PRCConnection >> proxyClassFor: aReference [
-	"Collection targets decode to PRCRemoteCollection so iteration and block-based operations execute in this image instead of forwarding closures; everything else keeps the plain proxy identity. The class name is recorded in the reference metadata at export."
-	^ (PRCRemoteCollection isPagingClassNamed:
-		(aReference metadata at: 'className' ifAbsent: [ '' ]))
+	"Collection targets decode to PRCRemoteCollection so iteration and block-based operations execute in this image instead of forwarding closures; block targets decode to PRCRemoteBlockClosure so their value protocol evaluates in the owning image through the typed block service; everything else keeps the plain proxy identity. The class name is recorded in the reference metadata at export."
+	| className |
+	className := aReference metadata at: 'className' ifAbsent: [ '' ].
+	( PRCRemoteBlockClosure isBlockClassNamed: className )
+		ifTrue: [ ^ PRCRemoteBlockClosure ].
+	^ ( PRCRemoteCollection isPagingClassNamed: className )
 		ifTrue: [ PRCRemoteCollection ]
 		ifFalse: [ PRCRemoteObject ]
 ]

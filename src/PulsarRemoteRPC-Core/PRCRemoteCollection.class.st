@@ -123,8 +123,8 @@ PRCRemoteCollection >> first [
 { #category : 'testing' }
 PRCRemoteCollection >> ifEmpty: aBlock [
 	"Answer the block result when the target collection is empty, otherwise answer this proxy. The block runs in this image."
+	
 	self isEmpty ifTrue: [ ^ aBlock value ].
-	^ self
 ]
 
 { #category : 'testing' }

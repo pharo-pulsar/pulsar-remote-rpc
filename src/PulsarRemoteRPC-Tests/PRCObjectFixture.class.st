@@ -22,6 +22,12 @@ PRCObjectFixture >> connection [
 ^ #targetConnection
 ]
 
+{ #category : 'accessing' }
+PRCObjectFixture >> detachedBlock [
+	"Returns a block whose home frame has already answered by the time the peer invokes it; the ^ inside must not fault the caller."
+	^ [ :x | x > 0 ifTrue: [ ^ 99 ]. 7 ]
+]
+
 { #category : 'private' }
 PRCObjectFixture >> echo: anObject [
 ^ anObject
