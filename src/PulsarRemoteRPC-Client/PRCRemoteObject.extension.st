@@ -64,3 +64,9 @@ PRCRemoteObject >> inspectorPerform: aSelector with: anObject [
 				  timeoutMilliseconds: 3000 ].
 	^ method valueWithReceiver: self arguments: { anObject }
 ]
+
+{ #category : '*PulsarRemoteRPC-Client' }
+PRCRemoteObject >> stDisplayString [
+
+	^ StObjectPrinter asTruncatedTextFrom: self
+]
