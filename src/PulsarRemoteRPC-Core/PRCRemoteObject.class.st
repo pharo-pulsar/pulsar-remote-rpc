@@ -24,9 +24,12 @@ Class {
 	#package : 'PulsarRemoteRPC-Core'
 }
 
-{ #category : 'private' }
+{ #category : 'testing' }
 PRCRemoteObject class >> isProxy: anObject [
-^ (self localClassOf: anObject) == self
+	"Answer whether anObject is a proxy of this class or of a specialization, without triggering message forwarding."
+	| class |
+	class := self localClassOf: anObject.
+	^ class == self or: [ class withAllSuperclasses includes: self ]
 ]
 
 { #category : 'private' }
@@ -131,6 +134,14 @@ PRCRemoteObject >> isImmediateObject [
 ^ connection invoke: self selector: #'isImmediateObject' arguments: #() timeoutMilliseconds: 3000
 ]
 
+{ #category : 'testing' }
+PRCRemoteObject >> isProxy: anObject [
+	"Answer whether anObject is a proxy of this class or of a specialization, without triggering message forwarding."
+	| class |
+	class := self localClassOf: anObject.
+	^ class == self or: [ class withAllSuperclasses includes: self ]
+]
+
 { #category : 'inherited forwarding' }
 PRCRemoteObject >> metaLinkOptions [
 ^ connection invoke: self selector: #'metaLinkOptions' arguments: #() timeoutMilliseconds: 3000
@@ -207,6 +218,12 @@ PRCRemoteObject >> prcInspectionMethodFor: aSymbol [
 { #category : 'private' }
 PRCRemoteObject >> prcReference [
 ^ reference
+]
+
+{ #category : 'proxy' }
+PRCRemoteObject >> prcRelease [
+	"Revoke this proxy's remote ID for every alias in the session. Only use when ownership calls for revocation; normally allow the proxy to be collected and cleaned up automatically."
+	^ self prcConnection release: self timeoutMilliseconds: 3000
 ]
 
 { #category : 'private' }

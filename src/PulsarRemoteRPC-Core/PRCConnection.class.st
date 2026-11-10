@@ -216,10 +216,10 @@ PRCConnection >> closeWithReason: reason [
 	wasOpen ifTrue: [ onClose ifNotNil: [ onClose value ] ]
 ]
 
-{ #category : 'private' }
+{ #category : 'accessing' }
 PRCConnection >> collectionFor: aReference [
-	"Build a local paging view from a foreign descriptor or proxy. The view holds the canonical proxy; pageFrom:count: fetches only the requested slice."
-^ PRCRemoteCollection on: self object: (self proxyFor: aReference)
+	"Answer the paging proxy for a remote ordered collection. proxyFor: already selects PRCRemoteCollection for Array and OrderedCollection targets; this method names the intent at explicit call sites and stays the documented entry point."
+	^ self proxyFor: aReference
 ]
 
 { #category : 'diagnostics' }
@@ -624,22 +624,31 @@ PRCConnection >> processScheduled: job [
 		hold: (job at: 'hold' ifAbsent: [ nil ])
 ]
 
-{ #category : 'private' }
+{ #category : 'accessing' }
+PRCConnection >> proxyClassFor: aReference [
+	"Collection targets decode to PRCRemoteCollection so iteration and block-based operations execute in this image instead of forwarding closures; everything else keeps the plain proxy identity. The class name is recorded in the reference metadata at export."
+	^ (PRCRemoteCollection isPagingClassNamed:
+		(aReference metadata at: 'className' ifAbsent: [ '' ]))
+		ifTrue: [ PRCRemoteCollection ]
+		ifFalse: [ PRCRemoteObject ]
+]
+
+{ #category : 'accessing' }
 PRCConnection >> proxyFor: aReference [
-	"Track each descriptor even when a canonical proxy already exists: every new publication may advance the generation. A one-slot WeakArray holds the cached proxy weakly while the registry operation remains synchronized."
-| descriptor |
-descriptor := self referenceFor: aReference.
-self validateRemoteReference: descriptor.
-referenceTracker track: descriptor.
-^ stateLock critical: [
-    | slot proxy |
-    running ifFalse: [ self error: 'RPC connection closed' ].
-    slot := proxiesById at: descriptor identifier ifAbsentPut: [ WeakArray new: 1 ].
-    proxy := slot at: 1.
-    proxy ifNil: [
-        proxy := PRCRemoteObject on: self reference: descriptor.
-        slot at: 1 put: proxy ].
-    proxy ]
+	"Track each descriptor even when a canonical proxy already exists: every new publication may advance the generation. A one-slot WeakArray holds the cached proxy weakly while the registry operation remains synchronized. The class of the proxy follows the exported class name: ordered collection targets become paging proxies."
+	| descriptor |
+	descriptor := self referenceFor: aReference.
+	self validateRemoteReference: descriptor.
+	referenceTracker track: descriptor.
+	^ stateLock critical: [
+		| slot proxy |
+		running ifFalse: [ self error: 'RPC connection closed' ].
+		slot := proxiesById at: descriptor identifier ifAbsentPut: [ WeakArray new: 1 ].
+		proxy := slot at: 1.
+		proxy ifNil: [
+			proxy := (self proxyClassFor: descriptor) on: self reference: descriptor.
+			slot at: 1 put: proxy ].
+		proxy ]
 ]
 
 { #category : 'receiving' }

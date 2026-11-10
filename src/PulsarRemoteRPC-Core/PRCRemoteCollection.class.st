@@ -1,117 +1,244 @@
 "
-Local paging view over the canonical proxy for a target SequenceableCollection. It retains that proxy; it is not a second identity. Use this for bounded iteration when a large result should not be transferred or exported element by element.
-
-Target image:
-    PRCServer new startOnPort: 9000.
-
-Client image:
-    remote := PRCConnection connectTo: '127.0.0.1' port: 9000 dispatcher: PRCDispatcher new.
-    remoteArray := (remote environment at: #Array) new: 1000.
-    pageView := remote collectionFor: (remote referenceFor: remoteArray).
-    pageView pageFrom: 1 count: 128.
-    pageView at: 250.
-
-Indexing is one-based, pages contain at most 128 items, and a page reflects the current collection rather than a frozen snapshot. Explicit release invalidates all aliases of the underlying proxy; normally let the view and proxy be collected instead.
+A remote ordered collection (Array or OrderedCollection) as a first-class proxy: it is the canonical local identity for the reference, not a second object over it. Iteration and block-based operations (do:, collect:, select:, detect:, inject:into:, ifEmpty: and family) execute in this image by streaming bounded pages, so blocks never cross the wire; non-block messages (mutation, reverse, domain selectors) still go to the peer through the inherited proxy machinery. Wire mechanics carry the prc prefix like the rest of the proxy protocol: prcPageFrom:count:, prcPageSize, prcPageSize.
 "
 Class {
 	#name : 'PRCRemoteCollection',
-	#superclass : 'Object',
+	#superclass : 'PRCRemoteObject',
 	#instVars : [
-		'connection',
-		'object',
 		'pageSize'
 	],
 	#category : 'PulsarRemoteRPC-Core',
 	#package : 'PulsarRemoteRPC-Core'
 }
 
-{ #category : 'private' }
-PRCRemoteCollection class >> on: aConnection object: aProxy [
-^ self new initializeOn: aConnection object: aProxy
+{ #category : 'instance creation' }
+PRCRemoteCollection class >> isPagingClassNamed: aString [
+	"The page wire protocol understands exact ordered collection classes; subclasses may carry state a page cannot represent. Extend this gate together with Set and Dictionary page operations."
+	^ aString = 'Array' or: [ aString = 'OrderedCollection' ]
 ]
 
-{ #category : 'private' }
+{ #category : 'testing' }
+PRCRemoteCollection >> allSatisfy: aBlock [
+	"Test elements in this image while streaming pages; answer false as soon as one fails."
+	self do: [ :each | (aBlock value: each) ifFalse: [ ^ false ] ].
+	^ true
+]
+
+{ #category : 'testing' }
+PRCRemoteCollection >> anySatisfy: aBlock [
+	"Test elements in this image while streaming pages; answer true as soon as one matches."
+	self do: [ :each | (aBlock value: each) ifTrue: [ ^ true ] ].
+	^ false
+]
+
+{ #category : 'accessing' }
 PRCRemoteCollection >> at: anIndex [
 	"Fetch exactly one one-based item from the current target collection. A non-scalar item becomes a canonical proxy; this is a remote round trip."
-| page |
-page := self pageFrom: anIndex count: 1.
-(page at: 'items') isEmpty ifTrue: [ self error: 'Index out of bounds' ].
-^ (page at: 'items') first
+	| page |
+	page := self prcPageFrom: anIndex count: 1.
+	(page at: 'items') isEmpty ifTrue: [ self error: 'Index out of bounds' ].
+	^ (page at: 'items') first
 ]
 
-{ #category : 'private' }
-PRCRemoteCollection >> connection [
-^ connection
+{ #category : 'iterating' }
+PRCRemoteCollection >> collect: aBlock [
+	"Map every element of the remote collection through a block in this image; the answer is a local OrderedCollection. Elements stream in pages and the block never crosses the wire."
+	| result |
+	result := OrderedCollection new.
+	self do: [ :each | result add: (aBlock value: each) ].
+	^ result
 ]
 
-{ #category : 'private' }
+{ #category : 'iterating' }
+PRCRemoteCollection >> count: aBlock [
+	"Count the elements satisfying the block in this image."
+	| total |
+	total := 0.
+	self do: [ :each | (aBlock value: each) ifTrue: [ total := total + 1 ] ].
+	^ total
+]
+
+{ #category : 'iterating' }
+PRCRemoteCollection >> detect: aBlock [
+	^ self detect: aBlock ifNone: [ self error: 'No matching element' ]
+]
+
+{ #category : 'iterating' }
+PRCRemoteCollection >> detect: aBlock ifNone: noneBlock [
+	"Answer the first element satisfying the block, stopping the traversal at once. The test runs in this image."
+	self do: [ :each | (aBlock value: each) ifTrue: [ ^ each ] ].
+	^ noneBlock value
+]
+
+{ #category : 'iterating' }
 PRCRemoteCollection >> do: aBlock [
 	"Fix the initial size for this traversal and advance by the server-returned next index. A concurrent target mutation can still change membership or invalidate an index."
-| next last page |
-next := 1.
-last := self size.
-[ next <= last ] whileTrue: [
-    page := self pageFrom: next count: (pageSize min: last - next + 1).
-    (page at: 'items') do: aBlock.
-    next := page at: 'next' ].
-^ self
+	| next last page |
+	next := 1.
+	last := self size.
+	[ next <= last ] whileTrue: [
+		page := self prcPageFrom: next count: (pageSize min: last - next + 1).
+		(page at: 'items') do: aBlock.
+		next := page at: 'next' ].
+	^ self
 ]
 
-{ #category : 'private' }
-PRCRemoteCollection >> initializeOn: aConnection object: aProxy [
-connection := aConnection. object := aProxy. pageSize := 128. ^ self
+{ #category : 'iterating' }
+PRCRemoteCollection >> do: aBlock separatedBy: separationBlock [
+	"Evaluate the separator between elements, never before the first nor after the last."
+	| first |
+	first := true.
+	self do: [ :each |
+		first
+			ifTrue: [ first := false ]
+			ifFalse: [ separationBlock value ].
+		aBlock value: each ]
 ]
 
-{ #category : 'private' }
-PRCRemoteCollection >> metadata [
-^ self reference metadata
+{ #category : 'iterating' }
+PRCRemoteCollection >> doWithIndex: aBlock [
+	"Enumerate elements paired with their one-based index. Elements stream in pages and the block runs in this image."
+	| index |
+	index := 0.
+	self do: [ :each |
+		index := index + 1.
+		aBlock value: each value: index ]
 ]
 
-{ #category : 'private' }
-PRCRemoteCollection >> pageFrom: start count: count [
-	"Fetch one bounded page beginning at the one-based start index. Answer a
-        map with items, start, next, size and done. Convert reference items to
-        canonical proxies; continue at the returned next index because the
-        server may stop early to meet its byte limit."
-| response |
-connection validateRemoteReference: self reference.
-response := connection call: 'Collection.page' with: (Dictionary newFrom: {
-    'receiver' -> self reference. 'start' -> start. 'count' -> count }) timeoutMilliseconds: 3000.
-response at: 'items' put: ((response at: 'items') collect: [ :item | connection objectFor: item ]).
-^ response
+{ #category : 'proxy' }
+PRCRemoteCollection >> doesNotUnderstand: aMessage [
+	"Domain and mutation messages still run on the peer through the inherited proxy machinery. Messages carrying a block stay in this image: the peer cannot run a local closure and its non-local return would fail far from its home frame. Iterate with do:, collect:, select:, detect: or inject:into: here instead."
+	(aMessage arguments anySatisfy: [ :each | each isKindOf: BlockClosure ]) ifTrue: [
+		self error: 'A remote collection cannot send ' , aMessage selector asString , ' to the peer: blocks cannot cross the wire. Iterate in this image (do:, collect:, select:, detect:, inject:into:) or use an explicit server-side operation.' ].
+	^ super doesNotUnderstand: aMessage
 ]
 
-{ #category : 'private' }
-PRCRemoteCollection >> pageSize: anInteger [
+{ #category : 'accessing' }
+PRCRemoteCollection >> first [
+	"Answer the current first item, or fail when the target collection is empty."
+	self isEmpty ifTrue: [ self error: 'Cannot answer the first element of an empty collection' ].
+	^ self at: 1
+]
+
+{ #category : 'testing' }
+PRCRemoteCollection >> ifEmpty: aBlock [
+	"Answer the block result when the target collection is empty, otherwise answer this proxy. The block runs in this image."
+	self isEmpty ifTrue: [ ^ aBlock value ].
+	^ self
+]
+
+{ #category : 'testing' }
+PRCRemoteCollection >> ifEmpty: emptyBlock ifNotEmpty: notEmptyBlock [
+	"Answer exactly one block result without fetching items. Both blocks run in this image; the second receives this proxy if it takes an argument."
+	self isEmpty ifTrue: [ ^ emptyBlock value ].
+	^ notEmptyBlock cull: self
+]
+
+{ #category : 'testing' }
+PRCRemoteCollection >> ifNotEmpty: aBlock [
+	"Answer the block result when the target collection has items, otherwise answer this proxy. The block runs in this image."
+	self notEmpty ifTrue: [ ^ aBlock value ].
+	^ self
+]
+
+{ #category : 'iterating' }
+PRCRemoteCollection >> inject: initial into: aBlock [
+	"Fold the remote elements in this image; elements stream in pages and the block never crosses the wire."
+	| result |
+	result := initial.
+	self do: [ :each | result := aBlock value: result value: each ].
+	^ result
+]
+
+{ #category : 'testing' }
+PRCRemoteCollection >> isEmpty [
+	"Answer whether the target collection currently has no items; no items are fetched."
+	^ self size = 0
+]
+
+{ #category : 'accessing' }
+PRCRemoteCollection >> last [
+	"Answer the current last item, or fail when the target collection is empty."
+	self isEmpty ifTrue: [ self error: 'Cannot answer the last element of an empty collection' ].
+	^ self at: self size
+]
+
+{ #category : 'testing' }
+PRCRemoteCollection >> noneSatisfy: aBlock [
+	^ (self anySatisfy: aBlock) not
+]
+
+{ #category : 'testing' }
+PRCRemoteCollection >> notEmpty [
+	^ self size > 0
+]
+
+{ #category : 'initializing' }
+PRCRemoteCollection >> prcInitializeOn: aConnection reference: aReference [
+	super prcInitializeOn: aConnection reference: aReference.
+	pageSize := 128.
+	^ self
+]
+
+{ #category : 'proxy' }
+PRCRemoteCollection >> prcPageFrom: start count: count [
+	"Fetch one bounded page beginning at the one-based start index. Answer a map with items, start, next, size and done. Convert reference items to canonical proxies; continue at the returned next index because the server may stop early to meet its byte limit."
+	| response |
+	self prcConnection validateRemoteReference: self prcReference.
+	response := self prcConnection call: 'Collection.page' with: (Dictionary newFrom: {
+		'receiver' -> self prcReference . 'start' -> start . 'count' -> count }) timeoutMilliseconds: 3000.
+	response at: 'items' put: ((response at: 'items') collect: [ :item | self prcConnection objectFor: item ]).
+	^ response
+]
+
+{ #category : 'proxy' }
+PRCRemoteCollection >> prcPageSize [
+	^ pageSize
+]
+
+{ #category : 'proxy' }
+PRCRemoteCollection >> prcPageSize: anInteger [
 	"Set the maximum number of items requested by do: per page (1 through 128). Individual pages may be shorter to meet the byte budget."
-(anInteger isInteger and: [ anInteger between: 1 and: 128 ])
-    ifFalse: [ self error: 'Invalid remote collection page size' ].
-pageSize := anInteger
+	(anInteger isInteger and: [ anInteger between: 1 and: 128 ])
+		ifFalse: [ self error: 'Invalid remote collection page size' ].
+	pageSize := anInteger
 ]
 
-{ #category : 'private' }
-PRCRemoteCollection >> reference [
-^ connection referenceFor: object
+{ #category : 'iterating' }
+PRCRemoteCollection >> reject: aBlock [
+	"Answer a local OrderedCollection of the elements that do not satisfy the block. The test runs in this image."
+	| result |
+	result := OrderedCollection new.
+	self do: [ :each | (aBlock value: each) ifFalse: [ result add: each ] ].
+	^ result
 ]
 
-{ #category : 'private' }
-PRCRemoteCollection >> release [
-	"Explicitly revoke the underlying remote ID for every alias in this session. Only use when ownership calls for revocation; dropping the view normally allows automatic GC cleanup."
-^ connection release: object timeoutMilliseconds: 3000
+{ #category : 'iterating' }
+PRCRemoteCollection >> reverseDo: aBlock [
+	"Stream pages from the end toward the beginning and evaluate the block in this image. A concurrent target mutation can invalidate indexes."
+	| index |
+	index := self size.
+	[ index > 0 ] whileTrue: [
+		| page count start |
+		count := pageSize min: index.
+		page := self prcPageFrom: index - count + 1 count: count.
+		start := page at: 'start'.
+		(page at: 'items') reverseDo: aBlock.
+		index := start - 1 ].
+	^ self
 ]
 
-{ #category : 'private' }
-PRCRemoteCollection >> remoteObject [
-	"Answer the canonical underlying proxy. Other references to the same target object have this identity, even if this paging view is discarded."
-^ object
+{ #category : 'iterating' }
+PRCRemoteCollection >> select: aBlock [
+	"Answer a local OrderedCollection of the elements that satisfy the block. The test runs in this image."
+	| result |
+	result := OrderedCollection new.
+	self do: [ :each | (aBlock value: each) ifTrue: [ result add: each ] ].
+	^ result
 ]
 
-{ #category : 'private' }
-PRCRemoteCollection >> send: selector withArguments: arguments timeoutMilliseconds: milliseconds [
-^ connection invoke: object selector: selector arguments: arguments timeoutMilliseconds: milliseconds
-]
-
-{ #category : 'private' }
+{ #category : 'accessing' }
 PRCRemoteCollection >> size [
-^ object size
+	"Answer how many items the target collection currently holds. One round trip; a concurrent mutation may change it afterwards."
+	^ self prcConnection invoke: self selector: #size arguments: #() timeoutMilliseconds: 3000
 ]

@@ -301,20 +301,18 @@ self assert: collectionClass name identicalTo: #OrderedCollection.
 self assert: ((collectionClass >> #add:) sourceCode includesSubstring: 'add:')
 ]
 
-{ #category : 'tests' }
+{ #category : 'Protocol (tests) - 27 selector(s)' }
 PRCObjectProxyTest >> testPagingViewKeepsCanonicalProxyAlive [
-| proxy pager weak |
-proxy := (client environment at: #Array) with: 42.
-pager := client collectionFor: proxy.
-self assert: pager remoteObject identicalTo: proxy.
-weak := WeakArray with: proxy.
-proxy := nil.
-Smalltalk garbageCollect.
-self deny: weak first isNil.
-self assert: (pager at: 1) equals: 42.
-pager := nil.
-Smalltalk garbageCollect.
-self assert: weak first isNil
+	| original pager weak |
+	original := ( client environment at: #Array ) with: 42.
+	pager := client collectionFor: original.
+	self assert: pager identicalTo: original.
+	self assert: ( PRCRemoteObject localClassOf: pager ) equals: PRCRemoteCollection.
+	weak := WeakArray with: original.
+	original := nil.
+	pager := nil.
+	Smalltalk garbageCollect.
+	self assert: weak first isNil
 ]
 
 { #category : 'tests' }
