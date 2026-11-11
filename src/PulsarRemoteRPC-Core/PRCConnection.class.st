@@ -1,19 +1,24 @@
 "
-One persistent, bidirectional session between two Pharo images. Both sides can issue calls and serve incoming requests. Reader-side reference decoding pins incoming receivers before handlers run in separate processes, which permits a block callback to call back into the image that invoked it.
+The live object boundary between two Pharo images: one persistent, bidirectional session over loopback TCP. One side creates it by connecting with a local dispatcher; the other appears when PRCServer accepts. Both endpoints are peers — each can invoke operations and answer incoming requests, callbacks included — and the handshake pins both ends to the same wire protocol version and to a shared session identity, so a mismatched peer is rejected before any request is exchanged.
 
-Target image:
-    server := PRCServer new startOnPort: 9000.
+Ordinary sends to peer-owned objects work because the object-invocation, collection-paging and block services install themselves on both ends; named opt-in services are reached through raw calls on the dispatcher. A handler running here may call back into the image that invoked it, because the reader process only decodes and schedules while application code runs in bounded handler processes, and callback chains fail fast beyond the configured nesting depth instead of deadlocking.
 
-Client image:
-    remote := PRCConnection connectTo: '127.0.0.1' port: 9000 dispatcher: PRCDispatcher new.
-    globals := remote environment.
-    collection := (globals at: #OrderedCollection) new.
-    collection add: 42.
-    collection size.
-    remote close.
+References and proxies live exactly as long as the session does. Each image owns its export table; closing revokes the exported roots, fails callers still waiting, and runs close callbacks. Proxies that become garbage trigger bounded background revocations on their owner, while an explicit release is for owned resources whose lifetime must end now — cross-image cycles and externally owned resources still need application-level cleanup. A request may also opt into a failure hold: the answering image then parks a failed handler instead of unwinding, keeping the live stack inspectable until it is resumed or the hold times out.
 
-Ordinary sends use Object.invoke. Raw call:with:timeoutMilliseconds: remains for opt-in services. Both peers must speak wire version 5. References and proxies are valid only during this session; close clears exports and wakes pending calls. Default export retention has no clock timeout. Collected proxies trigger bounded background Object.drop batches. Handler execution is bounded and callback chains fail fast at their configured depth. A request may opt into a failure hold (call:with:timeoutMilliseconds:hold:): the answering image then parks the failed handler instead of unwinding, keeping the live stack inspectable until Object.failureRelease resumes it or the hold times out. Cross-image cycles and externally owned resources still need explicit application cleanup.
+```smalltalk
+""Target image""
+server := PRCServer new startOnPort: 9000.
 
+""Client image""
+remote := PRCConnection connectTo: '127.0.0.1' port: 9000 dispatcher: PRCDispatcher new.
+globals := remote environment.
+collection := (globals at: #OrderedCollection) new.
+collection add: 42.
+collection size.
+remote close.
+```
+
+See PRCServer for the listening side, PRCDispatcher for the handlers each end serves, `PRCRemoteObject` and `PRCReference` for what travels the wire, and `PRCRemoteError` for structured failures raised across the session (including held failures, via PRCFailureHold and PRCDebugSession).
 "
 Class {
 	#name : 'PRCConnection',
@@ -47,6 +52,9 @@ Class {
 		'failureContexts',
 		'heldFailures'
 	],
+	#classVars : [
+		'TimeoutMilliseconds'
+	],
 	#category : 'PulsarRemoteRPC-Core',
 	#package : 'PulsarRemoteRPC-Core'
 }
@@ -77,6 +85,12 @@ PRCConnection class >> connectTo: host port: port dispatcher: aDispatcher [
 	do: [ :error | 
 		socket destroy. 
 		error pass ]
+]
+
+{ #category : 'class initialization' }
+PRCConnection class >> initialize [
+	
+	TimeoutMilliseconds := 3000
 ]
 
 { #category : 'instance creation' }
@@ -144,15 +158,18 @@ PRCConnection >> call: methodName with: parameters timeoutMilliseconds: millisec
         The peer must register that name on its dispatcher. A timeout cancels
         queued work when possible; it does not interrupt a handler already running
         in the other image. Explicit service results keep reference descriptors;
-        ordinary proxy sends use invoke:selector:arguments:timeoutMilliseconds:
+        ordinary proxy sends use invoke:selector:arguments:
         to convert an application result to its local proxy.
 
         remote call: 'ping' with: nil timeoutMilliseconds: 3000."
+
 	| call |
 	call := self request: methodName with: parameters.
-	^ [ call waitForMilliseconds: milliseconds ] on: Error do: [ :error |
-		(self removePending: call) ifTrue: [ self sendCancellationFor: call identifier ].
-		error pass ]
+	^ [ call waitForMilliseconds: milliseconds ]
+		  on: Error
+		  do: [ :error |
+				  (self removePending: call) ifTrue: [ self sendCancellationFor: call identifier ].
+				  error pass ]
 ]
 
 { #category : 'sending' }
@@ -371,15 +388,21 @@ PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
 ]
 
 { #category : 'private' }
-PRCConnection >> invoke: anObject selector: selector arguments: arguments timeoutMilliseconds: milliseconds [
-	"Wrap each application argument individually. The argument array and request map are structural. An argument may copy a literal-closed container, which is what lets the peer iterate a small client collection with its own blocks; anything aliased, larger, or holding objects stays one reference."
-| descriptor parameters |
-descriptor := self referenceFor: anObject.
-self validateRemoteReference: descriptor.
-parameters := Dictionary newFrom: {
-    'receiver' -> descriptor. 'selector' -> selector asString.
-    'arguments' -> (arguments collect: [ :each | PRCValueTransfer on: each copyContainers: true ]) }.
-^ self objectFor: (self call: 'Object.invoke' with: parameters timeoutMilliseconds: milliseconds)
+PRCConnection >> invoke: anObject selector: selector arguments: arguments [
+	"Wrap each application argument individually. The argument array and request map are 
+	 structural. An argument may copy a literal-closed container, which is what lets the 
+	 peer iterate a small client collection with its own blocks; anything aliased, larger, 
+	 or holding objects stays one reference."
+
+	| descriptor parameters |
+	descriptor := self referenceFor: anObject.
+	self validateRemoteReference: descriptor.
+	parameters := Dictionary newFrom: {
+			              ('receiver' -> descriptor).
+			              ('selector' -> selector asString).
+			              ('arguments' -> (arguments collect: [ :each | PRCValueTransfer on: each copyContainers: true ])) }.
+
+	^ self objectFor: (self call: 'Object.invoke' with: parameters timeoutMilliseconds: TimeoutMilliseconds)
 ]
 
 { #category : 'accessing' }
@@ -962,8 +985,13 @@ PRCConnection >> validateRemoteReference: aReference [
 
 { #category : 'references' }
 PRCConnection >> validateRemoteReferenceOwnership: aReference [
-	(aReference isKindOf: PRCReference) ifFalse: [ self error: 'Expected an RPC reference' ].
-	self isRunning ifFalse: [ self error: 'RPC connection closed' ].
-	aReference sessionId = sessionId ifFalse: [ self error: 'Reference belongs to another RPC session' ].
-	aReference ownerId = remoteEndpointId ifFalse: [ self error: 'Reference is not owned by the peer' ]
+
+	(aReference isKindOf: PRCReference) 
+		ifFalse: [ self error: 'Expected an RPC reference' ].
+	self isRunning 
+		ifFalse: [ self error: 'RPC connection closed' ].
+	(aReference sessionId = sessionId)
+		ifFalse: [ self error: 'Reference belongs to another RPC session' ].
+	(aReference ownerId = remoteEndpointId)
+		ifFalse: [ self error: 'Reference is not owned by the peer' ]
 ]

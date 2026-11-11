@@ -9,7 +9,8 @@ PRCRemoteObject >> allInspectorNodes [
 
 { #category : '*PulsarRemoteRPC-Client' }
 PRCRemoteObject >> allModelInspectorNodes [
-^ connection invoke: self selector: #'allModelInspectorNodes' arguments: #() timeoutMilliseconds: 3000
+
+	^ connection invoke: self selector: #allModelInspectorNodes arguments: #(  )
 ]
 
 { #category : '*PulsarRemoteRPC-Client' }
@@ -35,7 +36,8 @@ PRCRemoteObject >> inspectionRaw: aBuilder [
 
 { #category : '*PulsarRemoteRPC-Client' }
 PRCRemoteObject >> inspectorIconName [
-^ connection invoke: self selector: #'inspectorIconName' arguments: #() timeoutMilliseconds: 3000
+
+	^ connection invoke: self selector: #inspectorIconName arguments: #(  )
 ]
 
 { #category : '*PulsarRemoteRPC-Client' }
@@ -47,7 +49,8 @@ PRCRemoteObject >> inspectorNodes [
 
 { #category : '*PulsarRemoteRPC-Client' }
 PRCRemoteObject >> inspectorPerform: arg1 [
-^ connection invoke: self selector: #'inspectorPerform:' arguments: { arg1 } timeoutMilliseconds: 3000
+
+	^ connection invoke: self selector: #inspectorPerform: arguments: { arg1 }
 ]
 
 { #category : '*PulsarRemoteRPC-Client' }
@@ -56,12 +59,7 @@ PRCRemoteObject >> inspectorPerform: aSelector with: anObject [
 
 	| method |
 	method := self prcInspectionMethodFor: aSelector asSymbol.
-	method ifNil: [
-			^ connection
-				  invoke: self
-				  selector: aSelector
-				  arguments: { anObject }
-				  timeoutMilliseconds: 3000 ].
+	method ifNil: [ ^ connection invoke: self selector: aSelector arguments: { anObject } ].
 	^ method valueWithReceiver: self arguments: { anObject }
 ]
 

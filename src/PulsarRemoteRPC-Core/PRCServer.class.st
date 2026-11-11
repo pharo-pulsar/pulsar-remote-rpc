@@ -1,12 +1,22 @@
 "
-Listen on loopback for headless Pharo clients. Each accepted socket gets its own PRCConnection, export table, and reference lifetime; stopping the server closes all sessions.
+Opens a loopback-only TCP endpoint that makes this image the owning side of a Pulsar RPC session: another Pharo image — typically a Pulsar development image or a script — connects through PRCConnection and works on the objects that live here via proxies. It is the entry point for the remote browsing, debugging and test-running tools that live on the far end of the wire.
 
-Target image:
-    server := PRCServer new.
-    server startOnPort: 9000.
-    server stop.
+Each accepted socket becomes an independent PRCConnection session with its own export table, reference lifetimes and dispatcher view; sessions never share published objects, and closing one releases only its own. The server is the admission policy: it caps how many sessions it keeps (16 by default), refuses excess connections before the handshake, and a failing handshake never takes down the listener; handler capacity for later sessions can be tuned per session. Stopping the server stops accepting and closes every session, which clears their export registries and pending requests.
 
-Optional catalog and debugger services are installed on server dispatcher before or after starting. Object.root, Object.invoke, Collection.page and reference maintenance are installed automatically for each connection.
+The core services — the object proxy protocol, collection paging and block invocation — are installed automatically on every session. The richer catalog, method-change, test-execution and debugger services are opt-in on the server's dispatcher, before or after starting; each end may also register handlers of its own for requests that travel in the reverse direction.
+
+```smalltalk
+""Target image: publish the endpoint (port 0 lets the system pick one)""
+server := PRCServer new startOnPort: 9000.
+
+""Client image: work on the target through proxies""
+remote := PRCConnection connectTo: '127.0.0.1' port: 9000 dispatcher: PRCDispatcher new.
+
+""Target image: disconnect everyone""
+server stop.
+```
+
+See `PRCConnection` for the per-session mechanics and the client side, `PRCDispatcher` for the handler registry, and `PRCRemoteObject` for what the connecting image actually sees. Optional services: `PRCClassCatalogService`, `PRCMethodCatalogService`, `PRCMethodChangeService`, `PRCTestService`, `PRCDebugService`.
 "
 Class {
 	#name : 'PRCServer',

@@ -227,12 +227,13 @@ self assert: owner exportedCount equals: 0
 
 { #category : 'tests' }
 PRCObjectProxyTest >> testFailedMessageEncodingRollsBackAutomaticExports [
-| fixture arguments |
-fixture := self fixture.
-arguments := Array new: 12000 withAll: Object new.
-self should: [ client invoke: fixture selector: #echo: arguments: arguments timeoutMilliseconds: 3000 ] raise: Error.
-self assert: client exportedCount equals: 0.
-self assert: fixture initializationCount equals: 1
+
+	| fixture arguments |
+	fixture := self fixture.
+	arguments := Array new: 12000 withAll: Object new.
+	self should: [ client invoke: fixture selector: #echo: arguments: arguments ] raise: Error.
+	self assert: client exportedCount equals: 0.
+	self assert: fixture initializationCount equals: 1
 ]
 
 { #category : 'tests' }

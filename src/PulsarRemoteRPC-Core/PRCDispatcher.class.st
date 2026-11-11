@@ -1,12 +1,17 @@
 "
-Registry of RPC operation names and their target-side handlers. A handler runs in a separate process with decoded parameters; a session-aware handler also receives its PRCConnection. Object invocation is registered automatically by PRCConnection. Register optional operations on the server dispatcher:
+The per-endpoint registry of named RPC operations this image is prepared to answer. Every connection has a dispatcher on each side — the server owns one, and a client brings one when it connects — so either image can be called: requests from the peer always arrive in the local dispatcher, which is also where handlers for callbacks and remote-tool services live next to the core object, collection and block services that install themselves automatically. A handler receives the decoded request parameters; the session-aware form also receives the connection the request arrived on, which is how a handler publishes exports owned by that session, sends notifications, or registers close callbacks.
 
-    server dispatcher register: 'ping' do: [ :ignored | 'pong' ].
+Handlers never run on the connection's reader process. The connection decodes the request, admits it to bounded handler capacity, and invokes the handler in its own process with the parameters and the receiving connection; the handler's answer becomes the response to the caller. Unknown operation names signal an error, and re-registering a name replaces the previous handler. Registration is thread-safe, and a running handler may itself register operations or call back into the peer, because handler execution never holds the registry lock. Operations can also be dispatched locally, without a wire, for tests.
 
-From the other image:
-    remote call: 'ping' with: nil timeoutMilliseconds: 3000.
+```smalltalk
+""Target image: answer a named operation""
+server dispatcher register: 'ping' do: [ :ignored | 'pong' ].
 
-Registration is synchronized; dispatch copies the handler under the lock and runs it outside the lock, so nested calls and registration do not hold the registry lock.
+""Client image""
+remote call: 'ping' with: nil timeoutMilliseconds: 3000.  ""=> 'pong'""
+```
+
+See `PRCServer>>#dispatcher` for the server side and `PRCConnection` for the client side, including how arriving requests are scheduled and how `call:with:timeoutMilliseconds:` invokes a peer operation.
 "
 Class {
 	#name : 'PRCDispatcher',

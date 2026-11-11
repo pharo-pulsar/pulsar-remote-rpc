@@ -1,5 +1,23 @@
 "
-A remote ordered collection (Array or OrderedCollection) as a first-class proxy: it is the canonical local identity for the reference, not a second object over it. Iteration and block-based operations (do:, collect:, select:, detect:, inject:into:, ifEmpty: and family) execute in this image by streaming bounded pages, so blocks never cross the wire; non-block messages (mutation, reverse, domain selectors) still go to the peer through the inherited proxy machinery. Wire mechanics carry the prc prefix like the rest of the proxy protocol: prcPageFrom:count:, prcPageSize, prcPageSize.
+The proxy form an ordered collection (Array or OrderedCollection) owned by the peer image of a Pulsar RPC connection takes. Like every proxy it is the canonical local identity of the remote reference, not a copy of the collection; only exact Array and OrderedCollection decode to this class, while collection subclasses fall back to the plain PRCRemoteObject because the page protocol cannot represent their extra state.
+
+One design decision shapes the rest: local blocks and remote data never mix. Enumerating operations run in this image — the proxy streams bounded pages from the peer and feeds the elements to your closure — so blocks keep their home frames here and only items travel the wire. Mapping and filtering therefore answer plain local collections whose elements are ordinary values or canonical proxies. Conversely, sending a block-carrying message to the peer is refused with an error rather than attempted, since the peer cannot run a local closure; block-free messages (mutation, domain selectors) still go to the peer through the inherited proxy machinery.
+
+The proxy keeps no local snapshot. Size reflects the live target on each access, iteration is not atomic, and a concurrent mutation in the peer can change the contents mid-traversal. Pages default to 128 items and may be adjusted down, though the owner may answer even fewer per page to stay within its byte budget.
+
+```smalltalk
+""Owning image: a service exports an array""
+server dispatcher register: 'numbers' withSessionDo: [ :ignored :session |
+	session export: (1 to: 300) asArray ].
+
+""Client image: iterating the proxy runs locally, data streams in pages""
+numbers := client proxyFor: (client call: 'numbers' with: nil timeoutMilliseconds: 3000).
+numbers collect: [ :each | each * 2 ].  ""=> local OrderedCollection; blocks never cross the wire""
+numbers size.                           ""=> 300, one round trip; the target stays live""
+numbers sort: [ :a :b | true ].         ""=> error: the block cannot be sent to the peer""
+```
+
+The connection selects this proxy from the exported class name in the reference metadata (see `PRCConnection>>#proxyClassFor:`); pages are served by PRCCollectionService, which every connection installs automatically. See `PRCRemoteObject` for general proxy behavior, and `PRCRemoteBlockClosure` for the opposite case: a block that does cross the wire is proxied and runs remotely.
 "
 Class {
 	#name : 'PRCRemoteCollection',
@@ -240,5 +258,6 @@ PRCRemoteCollection >> select: aBlock [
 { #category : 'accessing' }
 PRCRemoteCollection >> size [
 	"Answer how many items the target collection currently holds. One round trip; a concurrent mutation may change it afterwards."
-	^ self prcConnection invoke: self selector: #size arguments: #() timeoutMilliseconds: 3000
+
+	^ self prcConnection invoke: self selector: #size arguments: #(  )
 ]

@@ -94,8 +94,11 @@ PRCConnectionTest >> testCallbackCanReenterWithOnlyOneInteractiveWorker [
 
 { #category : 'Protocol (tests) - 52 selector(s)' }
 PRCConnectionTest >> testClassCatalogSnapshotAndExplicitResolution [
+
 	| classes catalog owner names page reference classProxy |
-	classes := { String. Object }.
+	classes := {
+		           String.
+		           Object }.
 	catalog := PRCClassCatalogService new.
 	catalog classesBlock: [ classes ].
 	catalog installOn: server dispatcher.
@@ -103,20 +106,22 @@ PRCConnectionTest >> testClassCatalogSnapshotAndExplicitResolution [
 	reference := client call: 'Classes.open' with: nil timeoutMilliseconds: 3000.
 	self assert: owner exportedCount equals: 1.
 	names := client collectionFor: reference.
-	classes := { Array. Object }.
+	classes := {
+		           Array.
+		           Object }.
 	page := names prcPageFrom: 1 count: 128.
-	self assert: (page at: 'items') equals: #('Object' 'String').
+	self assert: (page at: 'items') equals: #( 'Object' 'String' ).
 	self assert: (page at: 'done').
 	self assert: owner exportedCount equals: 1.
 	self should: [ client call: 'Classes.resolve' with: 'String' timeoutMilliseconds: 3000 ] raise: Error.
 	self should: [ client call: 'Classes.resolve' with: 42 timeoutMilliseconds: 3000 ] raise: Error.
 	classProxy := client proxyFor: (client call: 'Classes.resolve' with: 'Object' timeoutMilliseconds: 3000).
 	self assert: owner exportedCount equals: 2.
-	self assert: (client invoke: classProxy selector: #name arguments: #() timeoutMilliseconds: 3000) equals: #Object.
+	self assert: (client invoke: classProxy selector: #name arguments: #(  )) equals: #Object.
 	self assert: names prcRelease.
 	self assert: owner exportedCount equals: 1.
 	self should: [ names prcPageFrom: 1 count: 1 ] raise: Error.
-	self assert: (client invoke: classProxy selector: #name arguments: #() timeoutMilliseconds: 3000) equals: #Object.
+	self assert: (client invoke: classProxy selector: #name arguments: #(  )) equals: #Object.
 	self assert: (client release: classProxy timeoutMilliseconds: 3000).
 	self assert: owner exportedCount equals: 0.
 	self assert: (client call: 'echo' with: 8 timeoutMilliseconds: 3000) equals: 8
@@ -341,57 +346,57 @@ PRCConnectionTest >> testExpiredOwnReferenceInResponseFailsOnlyThatCall [
 
 { #category : 'tests' }
 PRCConnectionTest >> testExpiredReferenceCannotBeRenewedOrInvoked [
+
 	| now object proxy owner |
 	now := 1000.
 	owner := server sessions first.
 	owner leaseClock: [ now ].
 	owner leaseMilliseconds: 100.
 	object := Object new.
-	server dispatcher register: 'model' withSessionDo: [ :ignored :session |
-		session export: object ].
+	server dispatcher register: 'model' withSessionDo: [ :ignored :session | session export: object ].
 	proxy := client proxyFor: (client call: 'model' with: nil timeoutMilliseconds: 3000).
 	now := 1100.
 	self assert: owner sweepExpiredExports equals: 1.
 	client renewTrackedReferences.
-	self should: [ client invoke: proxy selector: #yourself arguments: #() timeoutMilliseconds: 3000 ] raise: Error.
+	self should: [ client invoke: proxy selector: #yourself arguments: #(  ) ] raise: Error.
 	self assert: (client call: 'echo' with: 9 timeoutMilliseconds: 3000) equals: 9
 ]
 
 { #category : 'tests' }
 PRCConnectionTest >> testExplicitReleaseRevokesAliasesWithoutClosingSession [
+
 	| object reference proxy alias |
 	object := OrderedCollection with: 1.
-	server dispatcher register: 'model' withSessionDo: [ :ignored :session |
-		session export: object ].
+	server dispatcher register: 'model' withSessionDo: [ :ignored :session | session export: object ].
 	reference := client call: 'model' with: nil timeoutMilliseconds: 3000.
 	proxy := client proxyFor: reference.
 	alias := client proxyFor: reference.
 	self assert: (client release: proxy timeoutMilliseconds: 3000).
 	self deny: (client release: proxy timeoutMilliseconds: 3000).
-	self assert: (server sessions first exportedCount) equals: 0.
-	self should: [ client invoke: proxy selector: #size arguments: #() timeoutMilliseconds: 3000 ] raise: Error.
-	self should: [ client invoke: alias selector: #size arguments: #() timeoutMilliseconds: 3000 ] raise: Error.
+	self assert: server sessions first exportedCount equals: 0.
+	self should: [ client invoke: proxy selector: #size arguments: #(  ) ] raise: Error.
+	self should: [ client invoke: alias selector: #size arguments: #(  ) ] raise: Error.
 	self deny: (client release: reference timeoutMilliseconds: 3000).
 	client renewTrackedReferences.
-	self assert: (server sessions first exportedCount) equals: 0.
+	self assert: server sessions first exportedCount equals: 0.
 	self assert: (client call: 'echo' with: 7 timeoutMilliseconds: 3000) equals: 7
 ]
 
 { #category : 'tests' }
 PRCConnectionTest >> testExplicitRemoteSendsAndIdentity [
+
 	| object reference proxy again |
 	object := OrderedCollection with: 'one'.
-	server dispatcher register: 'model' withSessionDo: [ :ignored :session |
-		session export: object ].
+	server dispatcher register: 'model' withSessionDo: [ :ignored :session | session export: object ].
 	reference := client call: 'model' with: nil timeoutMilliseconds: 3000.
 	proxy := client proxyFor: reference.
-	self assert: (client invoke: proxy selector: #size arguments: #() timeoutMilliseconds: 3000) equals: 1.
-	self assert: (client invoke: proxy selector: #add: arguments: { 'two' } timeoutMilliseconds: 3000) equals: 'two'.
-	self assert: (client invoke: proxy selector: #at: arguments: { 2 } timeoutMilliseconds: 3000) equals: 'two'.
-	again := client invoke: proxy selector: #yourself arguments: #() timeoutMilliseconds: 3000.
+	self assert: (client invoke: proxy selector: #size arguments: #(  )) equals: 1.
+	self assert: (client invoke: proxy selector: #add: arguments: { 'two' }) equals: 'two'.
+	self assert: (client invoke: proxy selector: #at: arguments: { 2 }) equals: 'two'.
+	again := client invoke: proxy selector: #yourself arguments: #(  ).
 	self assert: again equals: proxy.
-	self assert: (server sessions first exportedCount) equals: 1.
-	self assert: (client invoke: proxy selector: #size arguments: #() timeoutMilliseconds: 3000) equals: 2.
+	self assert: server sessions first exportedCount equals: 1.
+	self assert: (client invoke: proxy selector: #size arguments: #(  )) equals: 2.
 	self assert: object size equals: 2
 ]
 
@@ -551,27 +556,25 @@ PRCConnectionTest >> testHandlerFailureHoldKeepsWorkerParkedUntilClientResumes [
 
 { #category : 'tests' }
 PRCConnectionTest >> testInvocationFailureAndBidirectionalCallback [
+
 	| localObject remoteObject reference proxy |
 	localObject := OrderedCollection with: 1 with: 2.
 	reference := client export: localObject.
-	server dispatcher register: 'callClientObject' withSessionDo: [ :value :session |
-		(session proxyFor: value) size ].
-	self assert: (client call: 'callClientObject' with: reference timeoutMilliseconds: 3000)
-		equals: 2.
+	server dispatcher register: 'callClientObject' withSessionDo: [ :value :session | (session proxyFor: value) size ].
+	self assert: (client call: 'callClientObject' with: reference timeoutMilliseconds: 3000) equals: 2.
 	remoteObject := OrderedCollection with: 'still here'.
-	server dispatcher register: 'model' withSessionDo: [ :ignored :session |
-		session export: remoteObject ].
+	server dispatcher register: 'model' withSessionDo: [ :ignored :session | session export: remoteObject ].
 	proxy := client proxyFor: (client call: 'model' with: nil timeoutMilliseconds: 3000).
-	self should: [ client invoke: proxy selector: #notASelector arguments: #() timeoutMilliseconds: 3000 ] raise: Error.
-	self assert: (client invoke: proxy selector: #size arguments: #() timeoutMilliseconds: 3000) equals: 1
+	self should: [ client invoke: proxy selector: #notASelector arguments: #(  ) ] raise: Error.
+	self assert: (client invoke: proxy selector: #size arguments: #(  )) equals: 1
 ]
 
 { #category : 'Protocol (tests) - 44 selector(s)' }
 PRCConnectionTest >> testLargeCollectionPagesOnlyRequestedObjects [
+
 	| objects reference collection item page owner |
 	objects := (1 to: 5000) collect: [ :ignored | Object new ].
-	server dispatcher register: 'objects' withSessionDo: [ :ignored :session |
-		session export: objects ].
+	server dispatcher register: 'objects' withSessionDo: [ :ignored :session | session export: objects ].
 	owner := server sessions first.
 	reference := client call: 'objects' with: nil timeoutMilliseconds: 3000.
 	self assert: owner exportedCount equals: 1.
@@ -586,7 +589,7 @@ PRCConnectionTest >> testLargeCollectionPagesOnlyRequestedObjects [
 	self deny: (page at: 'done').
 	self assert: owner exportedCount equals: 130.
 	self assert: collection prcRelease.
-	self assert: (client invoke: item selector: #yourself arguments: #() timeoutMilliseconds: 3000) equals: item
+	self assert: (client invoke: item selector: #yourself arguments: #(  )) equals: item
 ]
 
 { #category : 'tests' }
@@ -1010,18 +1013,18 @@ PRCConnectionTest >> testNotificationsAndRemoteError [
 
 { #category : 'tests' }
 PRCConnectionTest >> testObjectResultsBecomeReferencesWithoutTraversingArray [
+
 	| object array proxy element |
 	object := OrderedCollection with: 42.
 	array := Array with: object.
-	server dispatcher register: 'array' withSessionDo: [ :ignored :session |
-		session export: array ].
+	server dispatcher register: 'array' withSessionDo: [ :ignored :session | session export: array ].
 	proxy := client proxyFor: (client call: 'array' with: nil timeoutMilliseconds: 3000).
-	self assert: (server sessions first exportedCount) equals: 1.
-	element := client invoke: proxy selector: #first arguments: #() timeoutMilliseconds: 3000.
+	self assert: server sessions first exportedCount equals: 1.
+	element := client invoke: proxy selector: #first arguments: #(  ).
 	self assert: (PRCRemoteObject isProxy: element).
 	self assert: ((client referenceFor: element) metadata at: 'className') equals: 'OrderedCollection'.
-	self assert: (client invoke: element selector: #first arguments: #() timeoutMilliseconds: 3000) equals: 42.
-	self assert: (server sessions first exportedCount) equals: 2
+	self assert: (client invoke: element selector: #first arguments: #(  )) equals: 42.
+	self assert: server sessions first exportedCount equals: 2
 ]
 
 { #category : 'Protocol (tests) - 43 selector(s)' }
@@ -1089,19 +1092,18 @@ PRCConnectionTest >> testPageByteLimitAndLargeScalarAsReference [
 
 { #category : 'tests' }
 PRCConnectionTest >> testProxyArgumentReturnsToOwningImage [
+
 	| collection object collectionProxy objectProxy returned |
 	collection := OrderedCollection new.
 	object := Object new.
-	server dispatcher register: 'collection' withSessionDo: [ :ignored :session |
-		session export: collection ].
-	server dispatcher register: 'object' withSessionDo: [ :ignored :session |
-		session export: object ].
+	server dispatcher register: 'collection' withSessionDo: [ :ignored :session | session export: collection ].
+	server dispatcher register: 'object' withSessionDo: [ :ignored :session | session export: object ].
 	collectionProxy := client proxyFor: (client call: 'collection' with: nil timeoutMilliseconds: 3000).
 	objectProxy := client proxyFor: (client call: 'object' with: nil timeoutMilliseconds: 3000).
-	returned := client invoke: collectionProxy selector: #add: arguments: { objectProxy } timeoutMilliseconds: 3000.
+	returned := client invoke: collectionProxy selector: #add: arguments: { objectProxy }.
 	self assert: returned equals: objectProxy.
 	self assert: collection first identicalTo: object.
-	self assert: (server sessions first exportedCount) equals: 2
+	self assert: server sessions first exportedCount equals: 2
 ]
 
 { #category : 'tests' }

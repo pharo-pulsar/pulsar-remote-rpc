@@ -1,14 +1,18 @@
 "
-One parked handler failure. When a request asks the answering image to hold,
-the worker that answered the failure waits here instead of unwinding, so the
-handler's live stack stays inspectable and its ensure: blocks have not run.
-The peer ends the wait explicitly with Object.failureRelease; a timeout ends
-it automatically. Because the hold is registered before the failure answer
-reaches the peer, and the one-count semaphore keeps a signal that arrives
-before the wait, release and release-before-wait can never be lost.
+One failed handler parked with its stack still live on the image that answered a request. When a caller asks for a hold, the worker that ran the failing handler waits here instead of unwinding: the handler's ensure: blocks have not run and its live stack stays inspectable from the peer. The connection registers the hold before the failure answer can leave and announces Failure.held to the peer, so inspecting and releasing can never race the reply.
 
-The hold belongs to PRCFailureHold's owning connection; the failureId is the
-same locator PRCRemoteError carries.
+The wait ends two ways: the peer releases it explicitly through Object.failureRelease, waking the handler so normal unwinding finally proceeds, or the hold times out. Only the first release wakes the worker, and a lost release is impossible — the semaphore counts a signal that arrives before the wait, and registration always precedes the answer. As the woken worker unwinds it removes the registry entry itself. Only failures this image raised itself can be parked: a failure that is already a relayed PRCRemoteError keeps its original locator, and its stack lives in the owning image.
+
+```smalltalk
+""Client image: the request parks the peer's failed handler""
+[ remote call: 'boom' with: nil timeoutMilliseconds: 3000 hold: 30000 ]
+    on: PRCRemoteError do: [ :error |
+        error debugSession resume ]   ""=> Object.failureRelease wakes the hold here""
+
+""Answering image: the failed worker is waiting inside the hold until resume or timeout""
+```
+
+Holds belong to the connection that parked them and carry the same failure ID that `PRCRemoteError` reports; the connection creates and resolves them internally, and callers meet them indirectly through `PRCRemoteError>>#isHeld` and `PRCRemoteError>>#resume`, or react to the park itself via `PRCConnection>>#onFailureHeld:`.
 "
 Class {
 	#name : 'PRCFailureHold',

@@ -53,34 +53,42 @@ PRCRemoteObject class >> on: aConnection reference: aReference [
 
 { #category : 'inherited forwarding' }
 PRCRemoteObject >> allSelectorsToTestInMethodFinder [
-^ connection invoke: self selector: #'allSelectorsToTestInMethodFinder' arguments: #() timeoutMilliseconds: 3000
+
+	^ connection invoke: self selector: #allSelectorsToTestInMethodFinder arguments: #(  )
 ]
 
 { #category : 'inherited forwarding' }
-PRCRemoteObject >> become: arg1 [
-^ connection invoke: self selector: #'become:' arguments: { arg1 } timeoutMilliseconds: 3000
+PRCRemoteObject >> become: anObject [
+
+	^ connection invoke: self selector: #become: arguments: { anObject }
 ]
 
 { #category : 'inherited forwarding' }
-PRCRemoteObject >> becomeForward: arg1 [
-^ connection invoke: self selector: #'becomeForward:' arguments: { arg1 } timeoutMilliseconds: 3000
+PRCRemoteObject >> becomeForward: anObject [
+
+	^ connection invoke: self selector: #becomeForward: arguments: { anObject }
 ]
 
 { #category : 'inherited forwarding' }
-PRCRemoteObject >> becomeForward: arg1 copyHash: arg2 [
-^ connection invoke: self selector: #'becomeForward:copyHash:' arguments: { arg1. arg2 } timeoutMilliseconds: 3000
+PRCRemoteObject >> becomeForward: anObject copyHash: otherObject [
+
+	^ connection invoke: self selector: #becomeForward:copyHash: arguments: {
+			  anObject.
+			  otherObject }
 ]
 
 { #category : 'inherited forwarding' }
 PRCRemoteObject >> class [
-^ connection invoke: self selector: #'class' arguments: #() timeoutMilliseconds: 3000
+
+	^ connection invoke: self selector: #class arguments: #(  )
 ]
 
 { #category : 'private' }
 PRCRemoteObject >> doesNotUnderstand: aMessage [
-	"Forward ordinary selectors. Explicit inherited forwarding methods handle selectors that would otherwise be implemented by ProtoObject."
-^ connection invoke: self selector: aMessage selector
-    arguments: aMessage arguments timeoutMilliseconds: 3000
+	"Forward ordinary selectors. Explicit inherited forwarding methods handle selectors 
+	 that would otherwise be implemented by ProtoObject."
+
+	^ connection invoke: self selector: aMessage selector arguments: aMessage arguments
 ]
 
 { #category : 'inherited forwarding' }
@@ -91,47 +99,50 @@ PRCRemoteObject >> evaluatorInitialText: aStObjectContextPresenter [
 
 { #category : 'inherited forwarding' }
 PRCRemoteObject >> executeMethod: arg1 [
-^ connection invoke: self selector: #'executeMethod:' arguments: { arg1 } timeoutMilliseconds: 3000
+
+	^ connection invoke: self selector: #executeMethod: arguments: { arg1 }
 ]
 
 { #category : 'inherited forwarding' }
-PRCRemoteObject >> flag: arg1 [
-^ connection invoke: self selector: #'flag:' arguments: { arg1 } timeoutMilliseconds: 3000
+PRCRemoteObject >> flag: anObject [
+
+	^ connection invoke: self selector: #flag: arguments: { anObject }
 ]
 
 { #category : 'inherited forwarding' }
-PRCRemoteObject >> fuelPointsTo: arg1 [
-^ connection invoke: self selector: #'fuelPointsTo:' arguments: { arg1 } timeoutMilliseconds: 3000
+PRCRemoteObject >> fuelPointsTo: anObject [
+
+	^ connection invoke: self selector: #fuelPointsTo: arguments: { anObject }
 ]
 
 { #category : 'inherited forwarding' }
 PRCRemoteObject >> initialize [
-^ connection invoke: self selector: #'initialize' arguments: #() timeoutMilliseconds: 3000
+
+	^ connection invoke: self selector: #initialize arguments: #(  )
 ]
 
 { #category : 'inherited forwarding' }
-PRCRemoteObject >> insIsEqual: arg1 [
-^ connection invoke: self selector: #'insIsEqual:' arguments: { arg1 } timeoutMilliseconds: 3000
+PRCRemoteObject >> insIsEqual: anObject [
+
+	^ connection invoke: self selector: #insIsEqual: arguments: { anObject }
 ]
 
 { #category : 'inherited forwarding' }
 PRCRemoteObject >> instVarNamed: arg1 [
 
-	^ connection
-		  invoke: self
-		  selector: #instVarNamed:
-		  arguments: { arg1 }
-		  timeoutMilliseconds: 3000
+	^ connection invoke: self selector: #instVarNamed: arguments: { arg1 }
 ]
 
 { #category : 'inherited forwarding' }
-PRCRemoteObject >> instVarsInclude: arg1 [
-^ connection invoke: self selector: #'instVarsInclude:' arguments: { arg1 } timeoutMilliseconds: 3000
+PRCRemoteObject >> instVarsInclude: anObject [
+
+	^ connection invoke: self selector: #instVarsInclude: arguments: { anObject }
 ]
 
 { #category : 'inherited forwarding' }
 PRCRemoteObject >> isImmediateObject [
-^ connection invoke: self selector: #'isImmediateObject' arguments: #() timeoutMilliseconds: 3000
+
+	^ connection invoke: self selector: #isImmediateObject arguments: #(  )
 ]
 
 { #category : 'testing' }
@@ -144,47 +155,58 @@ PRCRemoteObject >> isProxy: anObject [
 
 { #category : 'inherited forwarding' }
 PRCRemoteObject >> metaLinkOptions [
-^ connection invoke: self selector: #'metaLinkOptions' arguments: #() timeoutMilliseconds: 3000
+
+	^ connection invoke: self selector: #metaLinkOptions arguments: #(  )
 ]
 
 { #category : 'inherited forwarding' }
 PRCRemoteObject >> nextInstance [
-^ connection invoke: self selector: #'nextInstance' arguments: #() timeoutMilliseconds: 3000
+
+	^ connection invoke: self selector: #nextInstance arguments: #(  )
 ]
 
 { #category : 'inherited forwarding' }
 PRCRemoteObject >> nextObject [
-^ connection invoke: self selector: #'nextObject' arguments: #() timeoutMilliseconds: 3000
+
+	^ connection invoke: self selector: #nextObject arguments: #(  )
 ]
 
 { #category : 'inherited forwarding' }
 PRCRemoteObject >> nonAnonymousClass [
-^ connection invoke: self selector: #'nonAnonymousClass' arguments: #() timeoutMilliseconds: 3000
+
+	^ connection invoke: self selector: #nonAnonymousClass arguments: #(  )
 ]
 
 { #category : 'inherited forwarding' }
 PRCRemoteObject >> pointersTo [
-^ connection invoke: self selector: #'pointersTo' arguments: #() timeoutMilliseconds: 3000
+
+	^ connection invoke: self selector: #pointersTo arguments: #(  )
 ]
 
 { #category : 'inherited forwarding' }
 PRCRemoteObject >> pointersToAmong: arg1 [
-^ connection invoke: self selector: #'pointersToAmong:' arguments: { arg1 } timeoutMilliseconds: 3000
+
+	^ connection invoke: self selector: #pointersToAmong: arguments: { arg1 }
 ]
 
 { #category : 'inherited forwarding' }
 PRCRemoteObject >> pointersToExcept: arg1 [
-^ connection invoke: self selector: #'pointersToExcept:' arguments: { arg1 } timeoutMilliseconds: 3000
+
+	^ connection invoke: self selector: #pointersToExcept: arguments: { arg1 }
 ]
 
 { #category : 'inherited forwarding' }
-PRCRemoteObject >> pointersToExcept: arg1 among: arg2 [
-^ connection invoke: self selector: #'pointersToExcept:among:' arguments: { arg1. arg2 } timeoutMilliseconds: 3000
+PRCRemoteObject >> pointersToExcept: anObject among: otherObject [
+
+	^ connection invoke: self selector: #pointersToExcept:among: arguments: {
+			  anObject.
+			  otherObject }
 ]
 
 { #category : 'inherited forwarding' }
-PRCRemoteObject >> pointsTo: arg1 [
-^ connection invoke: self selector: #'pointsTo:' arguments: { arg1 } timeoutMilliseconds: 3000
+PRCRemoteObject >> pointsTo: anObject [
+
+	^ connection invoke: self selector: #pointsTo: arguments: { anObject }
 ]
 
 { #category : 'private' }
@@ -235,20 +257,30 @@ PRCRemoteObject >> prcRemoteClassName [
 
 { #category : 'inherited forwarding' }
 PRCRemoteObject >> rFwithArgs: arg1 executeMethod: arg2 [
-^ connection invoke: self selector: #'rFwithArgs:executeMethod:' arguments: { arg1. arg2 } timeoutMilliseconds: 3000
+
+	^ connection invoke: self selector: #rFwithArgs:executeMethod: arguments: {
+			  arg1.
+			  arg2 }
 ]
 
 { #category : 'inherited forwarding' }
 PRCRemoteObject >> rfIsEqual: arg1 [
-^ connection invoke: self selector: #'rfIsEqual:' arguments: { arg1 } timeoutMilliseconds: 3000
+
+	^ connection invoke: self selector: #rfIsEqual: arguments: { arg1 }
 ]
 
 { #category : 'inherited forwarding' }
 PRCRemoteObject >> tryPrimitive: arg1 withArgs: arg2 [
-^ connection invoke: self selector: #'tryPrimitive:withArgs:' arguments: { arg1. arg2 } timeoutMilliseconds: 3000
+
+	^ connection invoke: self selector: #tryPrimitive:withArgs: arguments: {
+			  arg1.
+			  arg2 }
 ]
 
 { #category : 'inherited forwarding' }
-PRCRemoteObject >> withArgs: arg1 executeMethod: arg2 [
-^ connection invoke: self selector: #'withArgs:executeMethod:' arguments: { arg1. arg2 } timeoutMilliseconds: 3000
+PRCRemoteObject >> withArgs: anObject executeMethod: otherObject [
+
+	^ connection invoke: self selector: #withArgs:executeMethod: arguments: {
+			  anObject.
+			  otherObject }
 ]
