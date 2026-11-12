@@ -36,6 +36,24 @@ PRCRemoteClass >> allSuperclasses [
 ]
 
 { #category : 'accessing' }
+PRCRemoteClass >> bindingClassVariableNames [
+	^ self catalog at: 'bindingClassVariableNames' ifAbsent: [ #() ]
+]
+
+{ #category : 'accessing' }
+PRCRemoteClass >> bindingInstanceVariableNames [
+	^ self catalog at: 'bindingInstanceVariableNames' ifAbsent: [ #() ]
+]
+
+{ #category : 'accessing' }
+PRCRemoteClass >> bindingSharedPoolBindingNames [
+	| names |
+	names := self catalog at: 'bindingSharedPoolBindingNames' ifAbsent: [ '' ].
+	names isEmpty ifTrue: [ ^ #() ].
+	^ names substrings: ','
+]
+
+{ #category : 'accessing' }
 PRCRemoteClass >> catalog [
 	"Answer the cached class catalog. A catalog older than the connection TTL is served as is, and a background refresh is scheduled so latency stays out of the keystroke path."
 	| value |
@@ -110,6 +128,16 @@ PRCRemoteClass >> ensureCatalogCache [
 	self initializeCatalogCache
 ]
 
+{ #category : 'accessing' }
+PRCRemoteClass >> environmentBindings [
+	^ self prcConnection environmentBindingsFor: self
+]
+
+{ #category : 'accessing' }
+PRCRemoteClass >> environmentKey [
+	^ self catalog at: 'environmentKey' ifAbsent: [ '' ]
+]
+
 { #category : 'private' }
 PRCRemoteClass >> fetchCatalogNow [
 	"Fetch the catalog. A peer that cannot answer (older image, missing service) degrades to an empty catalog instead of faulting the caller; the TTL retries later."
@@ -123,6 +151,17 @@ PRCRemoteClass >> fetchCatalogNow [
 		catalog := value.
 		catalogFetchedAt := Time millisecondClockValue ].
 	^ value
+]
+
+{ #category : 'testing' }
+PRCRemoteClass >> hasBindingThatBeginsWith: aString [
+	"Mirror Class>>hasBindingThatBeginsWith: locally: slots, own class variables, shared pools (with nested pools) and the owning image environment, in that order."
+	| prefix |
+	prefix := aString asString.
+	( self bindingInstanceVariableNames anySatisfy: [ :each | each beginsWith: prefix ] ) ifTrue: [ ^ true ].
+	( self bindingClassVariableNames anySatisfy: [ :each | each beginsWith: prefix ] ) ifTrue: [ ^ true ].
+	( self bindingSharedPoolBindingNames anySatisfy: [ :each | each beginsWith: prefix ] ) ifTrue: [ ^ true ].
+	^ self environmentBindings hasBindingBeginningWith: prefix
 ]
 
 { #category : 'testing' }
@@ -242,6 +281,11 @@ PRCRemoteClass >> prcInitializeOn: aConnection reference: aReference [
 { #category : 'accessing' }
 PRCRemoteClass >> prefetchCompletionData [
 	self prcConnection prefetchCatalogFor: self
+]
+
+{ #category : 'accessing' }
+PRCRemoteClass >> prefetchEnvironmentBindings [
+	self prcConnection prefetchEnvironmentBindingsFor: self
 ]
 
 { #category : 'printing' }

@@ -55,7 +55,10 @@ Class {
 		'prefetchEnabled',
 		'prefetchLock',
 		'prefetching',
-		'catalogTtlMilliseconds'
+		'catalogTtlMilliseconds',
+		'environmentBindings',
+		'environmentLock',
+		'catalogCacheLock'
 	],
 	#classVars : [
 		'TimeoutMilliseconds'
@@ -109,7 +112,7 @@ PRCConnection class >> protocolVersion [
 	"Exact wire protocol version. Pulsar images are expected to run the same
 	 protocol; a feature that adds services or reference metadata bumps this value
 	 so a mixed-version peer fails at hello instead of degrading silently."
-	^ 6
+	^ 7
 ]
 
 { #category : 'accessing' }
@@ -297,12 +300,30 @@ PRCConnection >> dropExportedReferences: entries [
     objectRegistry dropReferences: entries ]
 ]
 
+{ #category : 'accessing' }
+PRCConnection >> dropRemoteClassNamed: aName [
+	catalogCacheLock critical: [
+		remoteClasses removeKey: aName asString ifAbsent: [ ].
+		remoteClasses removeKey: aName asString , ' class' ifAbsent: [ ] ]
+]
+
 { #category : 'private' }
 PRCConnection >> environment [
 	"Bootstrap the target Smalltalk globals as a proxy without a catalog.
         For example, (remote environment at: #OrderedCollection) new constructs
         an object in the target image. The root is scoped to this connection."
 ^ self objectFor: (self call: 'Object.root' with: nil timeoutMilliseconds: 3000)
+]
+
+{ #category : 'accessing' }
+PRCConnection >> environmentBindingsFor: aFacade [
+	| key entry |
+	key := aFacade environmentKey.
+	entry := environmentLock critical: [ environmentBindings at: key ifAbsent: [ nil ] ].
+	entry ifNotNil: [
+		( entry isExpiredFor: self catalogTtlMilliseconds ) ifTrue: [ self prefetchEnvironmentBindingsFor: aFacade ].
+		^ entry ].
+	^ self loadEnvironmentBindingsFor: aFacade
 ]
 
 { #category : 'Protocol (private) - 22 selector(s)' }
@@ -398,7 +419,7 @@ PRCConnection >> handlersInteractive: interactive bulk: bulk queued: queued nest
 	scheduler interactive: interactive bulk: bulk queued: queued nested: nested
 ]
 
-{ #category : 'Protocol (Protocol (Protocol (nitialization\') - 1 selector(s)) - 1 selector(s)) - 1 selector(s)' }
+{ #category : 'Protocol (Protocol (Protocol (Protocol (Protocol (nitialization\') - 1 selector(s)) - 1 selector(s)) - 1 selector(s)) - 1 selector(s)) - 1 selector(s)' }
 PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [  
 
 	socket := aSocket.
@@ -421,20 +442,43 @@ PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
 	heldFailures := Dictionary new.
 	failureOrder := OrderedCollection new.
 	failureCounter := 0. 
-	remoteClasses := Dictionary new. prefetchEnabled := true. prefetching := Set new. prefetchLock := Mutex new. catalogTtlMilliseconds := 60000.
+	remoteClasses := Dictionary new. prefetchEnabled := true. prefetching := Set new. prefetchLock := Mutex new. catalogTtlMilliseconds := 60000. environmentBindings := Dictionary new. environmentLock := Mutex new. catalogCacheLock := Mutex new.
 	PRCObjectService installOn: dispatcher.
 	PRCCollectionService installOn: dispatcher. 
 	PRCBlockService installOn: dispatcher. 
-	PRCClassService installOn: dispatcher.
-	dispatcher register: 'RPC.diagnostics' withSessionDo: [ :ignored :session | session diagnostics ].
+	PRCClassService installOn: dispatcher. PRCEnvironmentService installOn: dispatcher. PRCClassChangeService installOn: dispatcher.
+	dispatcher register: 'RPC.diagnostics' withSessionDo: [ :ignored :session | session diagnostics ]. dispatcher register: 'Methods.changed' do: [ :payload | self remoteMethodChanged: payload ]. dispatcher register: 'Classes.changed' do: [ :payload | self remoteClassChanged: payload ].
 	running := false
+]
+
+{ #category : 'accessing' }
+PRCConnection >> invalidateAllClassCatalogs [
+	| facades |
+	facades := catalogCacheLock critical: [ remoteClasses values asArray ].
+	facades do: [ :facade |
+		( PRCRemoteObject localClassOf: facade ) == PRCRemoteClass
+			ifTrue: [ facade invalidateCatalog ] ]
+]
+
+{ #category : 'accessing' }
+PRCConnection >> invalidateEnvironmentBindings [
+	environmentLock critical: [ environmentBindings removeAll ]
+]
+
+{ #category : 'accessing' }
+PRCConnection >> invalidateEnvironmentBindingsForKey: aKey [
+	environmentLock critical: [ environmentBindings removeKey: aKey ifAbsent: [ ] ]
 ]
 
 { #category : 'accessing' }
 PRCConnection >> invalidateRemoteClassNamed: aName [
 	"Drop cached class data for aName, instance and class side."
-	{ aName asString . aName asString , ' class' } do: [ :each |
-		( remoteClasses at: each ifAbsent: [ nil ] ) ifNotNil: [ :facade |
+	| facades |
+	facades := catalogCacheLock critical: [
+		{ aName asString . aName asString , ' class' } collect: [ :each |
+			remoteClasses at: each ifAbsent: [ nil ] ] ].
+	facades do: [ :facade |
+		facade ifNotNil: [
 			( PRCRemoteObject localClassOf: facade ) == PRCRemoteClass
 				ifTrue: [ facade invalidateCatalog ] ] ]
 ]
@@ -489,6 +533,19 @@ PRCConnection >> leaseClock: aBlock [
 PRCConnection >> leaseMilliseconds: anInteger [
 	"Opt into a finite owner-side lease for compatibility experiments. Normal sessions retain live references without a time limit, so long pauses do not invalidate them."
 	objectRegistry leaseMilliseconds: anInteger
+]
+
+{ #category : 'accessing' }
+PRCConnection >> loadEnvironmentBindingsFor: aFacade [
+	| chunks entry |
+	chunks := [ self
+		call: 'Environment.bindings'
+		with: ( Dictionary newFrom: { 'receiver' -> aFacade prcReference } )
+		timeoutMilliseconds: 5000 ]
+		on: Error do: [ :error | #() ].
+	entry := PRCEnvironmentBindings fromChunks: chunks.
+	environmentLock critical: [ environmentBindings at: aFacade environmentKey put: entry ].
+	^ entry
 ]
 
 { #category : 'accessing' }
@@ -613,7 +670,7 @@ PRCConnection >> prefetchCatalogFor: aFacade [
 		( prefetching includes: name ) or: [ aFacade hasCatalog ] ] )
 		ifTrue: [ ^ self ].
 	prefetchLock critical: [ prefetching add: name ].
-	[ [ [ aFacade catalog ] on: Error do: [ :error | nil ] ]
+	[ [ [ aFacade catalog. self prefetchEnvironmentBindingsFor: aFacade ] on: Error do: [ :error | nil ] ]
 		ensure: [ prefetchLock critical: [ prefetching remove: name ifAbsent: [ ] ] ] ]
 		forkAt: Processor userBackgroundPriority
 ]
@@ -626,6 +683,18 @@ PRCConnection >> prefetchEnabled [
 { #category : 'accessing' }
 PRCConnection >> prefetchEnabled: aBoolean [
 	prefetchEnabled := aBoolean == true
+]
+
+{ #category : 'accessing' }
+PRCConnection >> prefetchEnvironmentBindingsFor: aFacade [
+	| key |
+	( prefetchEnabled and: [ self isRunning ] ) ifFalse: [ ^ self ].
+	key := 'env:' , aFacade environmentKey.
+	( prefetchLock critical: [ prefetching includes: key ] ) ifTrue: [ ^ self ].
+	prefetchLock critical: [ prefetching add: key ].
+	[ [ [ self loadEnvironmentBindingsFor: aFacade ] on: Error do: [ :error | nil ] ]
+		ensure: [ prefetchLock critical: [ prefetching remove: key ifAbsent: [ ] ] ] ]
+		forkAt: Processor userBackgroundPriority
 ]
 
 { #category : 'private' }
@@ -777,7 +846,7 @@ PRCConnection >> referenceFor: anObject [
 PRCConnection >> refreshRemoteClassNamed: aName [
 	"Explicit refresh for tooling and tests; answers the new catalog or nil when the class was never seen."
 	| facade |
-	facade := remoteClasses at: aName asString ifAbsent: [ nil ].
+	facade := catalogCacheLock critical: [ remoteClasses at: aName asString ifAbsent: [ nil ] ].
 	^ facade ifNil: [ nil ] ifNotNil: [ facade refreshCatalog ]
 ]
 
@@ -845,21 +914,54 @@ PRCConnection >> releaseHeldFailure: anId [
 	^ hold notNil and: [ hold release ]
 ]
 
+{ #category : 'announcements' }
+PRCConnection >> remoteClassChanged: payload [
+	| change className oldName kind |
+	( payload isKindOf: Dictionary ) ifFalse: [ ^ self ].
+	kind := payload at: 'kind' ifAbsent: [ 'class' ].
+	change := payload at: 'change' ifAbsent: [ 'modified' ].
+	className := payload at: 'className' ifAbsent: [ nil ].
+	kind = 'method' ifTrue: [
+		className ifNotNil: [ self invalidateRemoteClassNamed: className ].
+		^ self ].
+	self invalidateEnvironmentBindings.
+	change = 'added' ifTrue: [ ^ self ].
+	change = 'renamed' ifTrue: [
+		oldName := payload at: 'oldName' ifAbsent: [ nil ].
+		oldName ifNotNil: [ self dropRemoteClassNamed: oldName ] ].
+	change = 'removed' ifTrue: [
+		className ifNotNil: [ self dropRemoteClassNamed: className ] ].
+	className ifNotNil: [ self invalidateRemoteClassNamed: className ].
+	change = 'modified' ifTrue: [ self invalidateAllClassCatalogs ]
+]
+
 { #category : 'accessing' }
 PRCConnection >> remoteClassNamed: aName ifAbsent: aBlock [
-	"Answer the canonical local facade for the peer class named aName. The class is asked once, on a miss; afterwards both the requested name and the facade's own name resolve to the same facade."
+	"Answer the canonical local facade for the peer class named aName. The class is asked once, on a miss; afterwards both the requested name and the facade's own name resolve to the same facade. The cache is mutex guarded because invalidation notifications run on worker processes."
 	| facade |
-	facade := remoteClasses at: aName ifAbsent: [ nil ].
+	facade := catalogCacheLock critical: [ remoteClasses at: aName ifAbsent: [ nil ] ].
 	facade ifNotNil: [ ^ facade ].
 	facade := aBlock value.
-	facade ifNil: [ ^ nil ]. facade := self facadeForProxy: facade.
-	remoteClasses at: aName put: facade.
-	remoteClasses at: facade prcRemoteClassName put: facade. self prefetchCatalogFor: facade.
+	facade ifNil: [ ^ nil ].
+	facade := self facadeForProxy: facade.
+	catalogCacheLock critical: [
+		remoteClasses at: aName put: facade.
+		remoteClasses at: facade prcRemoteClassName put: facade ].
+	self prefetchCatalogFor: facade.
 	^ facade
 ]
 
 { #category : 'accessing' }
 PRCConnection >> remoteEndpointId [ ^ remoteEndpointId
+]
+
+{ #category : 'announcements' }
+PRCConnection >> remoteMethodChanged: payload [
+	| className |
+	( payload isKindOf: Dictionary ) ifFalse: [ ^ self ].
+	className := payload at: 'className' ifAbsent: [ nil ].
+	className ifNil: [ ^ self ].
+	self invalidateRemoteClassNamed: className
 ]
 
 { #category : 'receiving' }
@@ -1034,7 +1136,7 @@ PRCConnection >> snapshotSignalerContextOf: anError [
 	^ context copyTo: boundary
 ]
 
-{ #category : 'Protocol (initialization) - 1 selector(s)' }
+{ #category : 'Protocol (Protocol (initialization) - 1 selector(s)) - 1 selector(s)' }
 PRCConnection >> start [
 	"Both peers write hello before reading it. Sorted endpoint IDs form the same session ID at both ends; a version mismatch closes the socket before any application request."
 	| hello |
@@ -1060,11 +1162,17 @@ PRCConnection >> start [
 		running := true.
 		scheduler start.
 		readerProcess := [ self readLoop ] forkAt: Processor userBackgroundPriority.
-		maintenanceProcess := [ self maintenanceLoop ] forkAt: Processor userBackgroundPriority.
+		maintenanceProcess := [ self maintenanceLoop ] forkAt: Processor userBackgroundPriority. self subscribeToRemoteClassChanges.
 		^ self ] on: Error do: [ :error |
 			scheduler stop.
 			socket destroy.
 			error pass ]
+]
+
+{ #category : 'announcements' }
+PRCConnection >> subscribeToRemoteClassChanges [
+	[ self call: 'Classes.subscribe' with: nil timeoutMilliseconds: 3000 ]
+		on: Error do: [ :error | nil ]
 ]
 
 { #category : 'maintenance' }

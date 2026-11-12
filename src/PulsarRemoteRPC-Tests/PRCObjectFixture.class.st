@@ -12,6 +12,21 @@ Class {
 	#package : 'PulsarRemoteRPC-Tests'
 }
 
+{ #category : 'examples' }
+PRCObjectFixture class >> createProbeClassNamed: aString [
+	| builder |
+	builder := Object << aString asSymbol.
+	builder package: 'PulsarRemoteRPC-Tests'.
+	builder install.
+	^ Smalltalk at: aString asSymbol
+]
+
+{ #category : 'examples' }
+PRCObjectFixture class >> removeProbeClassNamed: aString [
+	( Smalltalk at: aString asSymbol ifAbsent: [ nil ] ) ifNotNil: [ :cls | cls removeFromSystem ].
+	^ true
+]
+
 { #category : 'private' }
 PRCObjectFixture >> adder [
 ^ [ :number | number + 1 ]

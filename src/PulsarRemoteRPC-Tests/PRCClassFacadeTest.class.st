@@ -63,6 +63,33 @@ PRCClassFacadeTest >> testCatalogFailureDegradesToEmptyCatalog [
 ]
 
 { #category : 'tests' }
+PRCClassFacadeTest >> testClassChangesInvalidateTheEnvironmentMirror [
+	| fixture created |
+	fixture := client environment at: #PRCObjectFixture.
+	fixture selectors.
+	self deny: ( fixture hasBindingThatBeginsWith: 'PRCEnvProbe' ).
+	[ created := fixture createProbeClassNamed: 'PRCEnvProbeClass'.
+	  self assert: ( self waitUntil: [ fixture hasBindingThatBeginsWith: 'PRCEnvProbe' ] ) ]
+		ensure: [ [ fixture removeProbeClassNamed: 'PRCEnvProbeClass' ] on: Error do: [ :error | nil ] ].
+	self assert: ( self waitUntil: [ ( fixture hasBindingThatBeginsWith: 'PRCEnvProbe' ) not ] )
+]
+
+{ #category : 'tests' }
+PRCClassFacadeTest >> testEnvironmentMirrorStaysLocalAfterWarmUp [
+	| facade before after bindings |
+	facade := client environment at: #OrderedCollection.
+	facade selectors.
+	facade hasBindingThatBeginsWith: 'Obje'.
+	bindings := facade environmentBindings.
+	before := server sessions first exportedCount.
+	self assert: ( facade hasBindingThatBeginsWith: 'Obje' ).
+	self deny: ( facade hasBindingThatBeginsWith: 'ZZZ' ).
+	after := server sessions first exportedCount.
+	self assert: after equals: before.
+	self assert: ( facade environmentBindings ) identicalTo: bindings
+]
+
+{ #category : 'tests' }
 PRCClassFacadeTest >> testExplicitRefreshSeesARemoteMethodChange [
 	"The peer class stays authoritative: an explicit refresh picks up a method compiled after the catalog was cached."
 	| classProxy facade |
@@ -76,6 +103,55 @@ PRCClassFacadeTest >> testExplicitRefreshSeesARemoteMethodChange [
 	  self assert: ( facade selectors includes: #prcRefreshProbe ) ]
 		ensure: [ classProxy removeSelector: #prcRefreshProbe. facade refreshCatalog ].
 	self deny: ( facade selectors includes: #prcRefreshProbe )
+]
+
+{ #category : 'tests' }
+PRCClassFacadeTest >> testHasBindingThatBeginsWithFindsClassAndPoolBindings [
+	| facade classVarPrefix poolPrefix |
+	facade := client environment at: #AbstractWorldRenderer.
+	classVarPrefix := ( AbstractWorldRenderer classVarNames first asString copyFrom: 1 to: 3 ).
+	self assert: ( facade hasBindingThatBeginsWith: classVarPrefix ).
+	self assert: ( facade hasBindingThatBeginsWith: classVarPrefix )
+		equals: ( AbstractWorldRenderer hasBindingThatBeginsWith: classVarPrefix ).
+	facade := client environment at: #AeHbBuffer.
+	poolPrefix := ( AeHbBuffer sharedPools first classVarNames first asString copyFrom: 1 to: 3 ).
+	self assert: ( facade hasBindingThatBeginsWith: poolPrefix ).
+	self assert: ( facade hasBindingThatBeginsWith: poolPrefix )
+		equals: ( AeHbBuffer hasBindingThatBeginsWith: poolPrefix )
+]
+
+{ #category : 'tests' }
+PRCClassFacadeTest >> testHasBindingThatBeginsWithMatchesTheLocalClass [
+	"The remote class is the same image in loopback: the facade must answer exactly like the real class."
+	| facade prefixes |
+	facade := client environment at: #OrderedCollection.
+	facade selectors.
+	prefixes := #( '' 'arr' 'fir' 'sele' 'Obje' 'sel' 'sup' 'ZZZ' 'Smal' ).
+	prefixes do: [ :prefix |
+		self assert: ( facade hasBindingThatBeginsWith: prefix )
+			equals: ( OrderedCollection hasBindingThatBeginsWith: prefix ) ]
+]
+
+{ #category : 'tests' }
+PRCClassFacadeTest >> testMetaclassBindingLookupMatchesInstanceSide [
+	| classFacade metaFacade |
+	classFacade := client environment at: #OrderedCollection.
+	metaFacade := classFacade class.
+	#( 'arr' 'sel' 'Obje' 'ZZZ' ) do: [ :prefix |
+		self assert: ( metaFacade hasBindingThatBeginsWith: prefix )
+			equals: ( classFacade hasBindingThatBeginsWith: prefix ) ]
+]
+
+{ #category : 'tests' }
+PRCClassFacadeTest >> testMethodChangesInvalidateTheClassCatalog [
+	"A method compiled at the peer is visible without an explicit refresh."
+	| fixture |
+	fixture := client environment at: #PRCObjectFixture.
+	fixture selectors.
+	self deny: ( fixture selectors includes: #prcPushProbe ).
+	[ fixture compile: 'prcPushProbe ^ 1' classified: 'accessing'.
+	  self assert: ( self waitUntil: [ fixture selectors includes: #prcPushProbe ] ) ]
+		ensure: [ [ fixture removeSelector: #prcPushProbe ] on: Error do: [ :error | nil ] ]
 ]
 
 { #category : 'tests' }
@@ -162,4 +238,12 @@ PRCClassFacadeTest >> testRemoteClassUnknownSelectorStillForwards [
 	facade := self remoteCollectionInstance class.
 	comment := facade comment.
 	self assert: ( comment isNil or: [ comment isKindOf: String ] )
+]
+
+{ #category : 'private' }
+PRCClassFacadeTest >> waitUntil: aBlock [
+	40 timesRepeat: [
+		aBlock value ifTrue: [ ^ true ].
+		( Delay forMilliseconds: 50 ) wait ].
+	^ aBlock value
 ]
