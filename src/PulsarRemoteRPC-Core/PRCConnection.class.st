@@ -50,7 +50,8 @@ Class {
 		'failureOrder',
 		'failureCounter',
 		'failureContexts',
-		'heldFailures'
+		'heldFailures',
+		'remoteClasses'
 	],
 	#classVars : [
 		'TimeoutMilliseconds'
@@ -206,6 +207,17 @@ PRCConnection >> cancelRequest: aCall [
 	^ true
 ]
 
+{ #category : 'accessing' }
+PRCConnection >> canonicalFacadeFor: aProxy [
+	"One facade per class name and connection: a class reached through different references must answer identically."
+	
+	( PRCRemoteObject localClassOf: aProxy ) == PRCRemoteClass ifFalse: [ ^ aProxy ].
+	
+	^ remoteClasses
+		at: aProxy prcRemoteClassName
+		ifAbsentPut: [ aProxy ]
+]
+
 { #category : 'lifecycle' }
 PRCConnection >> close [
 	"Close the session, revoke its exported roots, fail outstanding callers, and run close callbacks. Server stop and socket loss also lead to this cleanup."
@@ -357,7 +369,7 @@ PRCConnection >> handlersInteractive: interactive bulk: bulk queued: queued nest
 	scheduler interactive: interactive bulk: bulk queued: queued nested: nested
 ]
 
-{ #category : 'Protocol (nitialization\') - 1 selector(s)' }
+{ #category : 'Protocol (Protocol (nitialization\') - 1 selector(s)) - 1 selector(s)' }
 PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [  
 
 	socket := aSocket.
@@ -379,15 +391,17 @@ PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
 	failureContexts := Dictionary new.
 	heldFailures := Dictionary new.
 	failureOrder := OrderedCollection new.
-	failureCounter := 0.
+	failureCounter := 0. 
+	remoteClasses := Dictionary new.
 	PRCObjectService installOn: dispatcher.
-	PRCCollectionService installOn: dispatcher. PRCBlockService installOn: dispatcher.
+	PRCCollectionService installOn: dispatcher. 
+	PRCBlockService installOn: dispatcher. 
+	PRCClassService installOn: dispatcher.
 	dispatcher register: 'RPC.diagnostics' withSessionDo: [ :ignored :session | session diagnostics ].
-	running := false.
-	^ self
+	running := false
 ]
 
-{ #category : 'private' }
+{ #category : 'Protocol (Protocol (private) - 21 selector(s)) - 1 selector(s)' }
 PRCConnection >> invoke: anObject selector: selector arguments: arguments [
 	"Wrap each application argument individually. The argument array and request map are 
 	 structural. An argument may copy a literal-closed container, which is what lets the 
@@ -647,11 +661,14 @@ PRCConnection >> processScheduled: job [
 		hold: (job at: 'hold' ifAbsent: [ nil ])
 ]
 
-{ #category : 'Protocol (accessing) - 20 selector(s)' }
+{ #category : 'accessing' }
 PRCConnection >> proxyClassFor: aReference [
-	"Collection targets decode to PRCRemoteCollection so iteration and block-based operations execute in this image instead of forwarding closures; block targets decode to PRCRemoteBlockClosure so their value protocol evaluates in the owning image through the typed block service; everything else keeps the plain proxy identity. The class name is recorded in the reference metadata at export."
-	| className |
+	"Class and metaclass targets decode to PRCRemoteClass so their data can be read once and used locally by completion and styling; collection targets decode to PRCRemoteCollection so iteration executes in this image; block targets decode to PRCRemoteBlockClosure so their value protocol evaluates in the owning image; everything else keeps the plain proxy identity. The kind and class name are recorded in the reference metadata at export."
+	| className kind |
 	className := aReference metadata at: 'className' ifAbsent: [ '' ].
+	kind := aReference metadata at: 'kind' ifAbsent: [ '' ].
+	( kind = 'class' or: [ kind = 'metaclass' ] )
+		ifTrue: [ ^ PRCRemoteClass ].
 	( PRCRemoteBlockClosure isBlockClassNamed: className )
 		ifTrue: [ ^ PRCRemoteBlockClosure ].
 	^ ( PRCRemoteCollection isPagingClassNamed: className )
@@ -661,7 +678,7 @@ PRCConnection >> proxyClassFor: aReference [
 
 { #category : 'accessing' }
 PRCConnection >> proxyFor: aReference [
-	"Track each descriptor even when a canonical proxy already exists: every new publication may advance the generation. A one-slot WeakArray holds the cached proxy weakly while the registry operation remains synchronized. The class of the proxy follows the exported class name: ordered collection targets become paging proxies."
+	"Track each descriptor even when a canonical proxy already exists: every new publication may advance the generation. A one-slot WeakArray holds the cached proxy weakly while the registry operation remains synchronized. The class of the proxy follows the exported class name: ordered collection targets become paging proxies and class targets become canonical facades."
 	| descriptor |
 	descriptor := self referenceFor: aReference.
 	self validateRemoteReference: descriptor.
@@ -672,7 +689,8 @@ PRCConnection >> proxyFor: aReference [
 		slot := proxiesById at: descriptor identifier ifAbsentPut: [ WeakArray new: 1 ].
 		proxy := slot at: 1.
 		proxy ifNil: [
-			proxy := (self proxyClassFor: descriptor) on: self reference: descriptor.
+			proxy := ( self proxyClassFor: descriptor ) on: self reference: descriptor.
+			proxy := self canonicalFacadeFor: proxy.
 			slot at: 1 put: proxy ].
 		proxy ]
 ]
@@ -755,6 +773,19 @@ PRCConnection >> releaseHeldFailure: anId [
 ]
 
 { #category : 'accessing' }
+PRCConnection >> remoteClassNamed: aName ifAbsent: aBlock [
+	"Answer the canonical local facade for the peer class named aName. The class is asked once, on a miss; afterwards both the requested name and the facade's own name resolve to the same facade."
+	| facade |
+	facade := remoteClasses at: aName ifAbsent: [ nil ].
+	facade ifNotNil: [ ^ facade ].
+	facade := aBlock value.
+	facade ifNil: [ ^ nil ].
+	remoteClasses at: aName put: facade.
+	remoteClasses at: facade prcRemoteClassName put: facade.
+	^ facade
+]
+
+{ #category : 'accessing' }
 PRCConnection >> remoteEndpointId [ ^ remoteEndpointId
 ]
 
@@ -808,7 +839,7 @@ PRCConnection >> request: methodName with: parameters lane: lane [
 	^ self request: methodName with: parameters lane: lane hold: nil
 ]
 
-{ #category : 'sending' }
+{ #category : 'Protocol (Protocol (sending) - 5 selector(s)) - 1 selector(s)' }
 PRCConnection >> request: methodName with: parameters lane: lane hold: holdMilliseconds [
 	"Wire version 5 keeps this frame additive: the hold key is nil unless the
 	caller asked the answering image to park its worker on failure."

@@ -77,13 +77,15 @@ PRCRemoteObject >> becomeForward: anObject copyHash: otherObject [
 			  otherObject }
 ]
 
-{ #category : 'inherited forwarding' }
+{ #category : 'accessing' }
 PRCRemoteObject >> class [
-
-	^ connection invoke: self selector: #class arguments: #(  )
+	"Answer the local facade for the receiver's class. Completion and styling use the answer as a compile context, so it must stay in this image; the peer class is asked once, when its facade is first needed."
+	^ connection
+		remoteClassNamed: self prcRemoteClassName
+		ifAbsent: [ connection invoke: self selector: #class arguments: #() ]
 ]
 
-{ #category : 'private' }
+{ #category : 'error handling' }
 PRCRemoteObject >> doesNotUnderstand: aMessage [
 	"Forward ordinary selectors. Explicit inherited forwarding methods handle selectors 
 	 that would otherwise be implemented by ProtoObject."

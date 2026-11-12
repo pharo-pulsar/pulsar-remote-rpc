@@ -20,24 +20,27 @@ Class {
 PRCCompletionProxyTest >> completionEntriesOn: anObject source: aString [
 	"Build the completion pipeline the inspector evaluator installs: a code interaction
 	 model over the inspected object, a GtkCodeCompletionEngine fed from its behavior,
-	 and the GTK source completion provider. The provider computation is pure model
-	 code, so it runs headless."
-	| model provider |
+	 and the GTK source completion provider. The provider is a GTK object, so creation
+	 and use happen on the GTK main loop thread."
+	| model word |
+	word := aString copyAfterLast: Character space.
 	model := SpCodeObjectInteractionModel on: anObject.
-	provider := GtkPharoSourceCompletionProvider new.
-	provider completionEngine: ( GtkCodeCompletionEngine new
-		scripting: model isScripting;
-		doItRequestor: model;
-		doItContext: model doItContext;
-		completionClass: model selectedClassOrMetaClass;
-		yourself ).
-	^ provider completionEntriesFor: 'sele' in: aString position: aString size
+	^ self withGtkThread: [
+		| provider |
+		provider := GtkPharoSourceCompletionProvider new.
+		provider completionEngine: ( GtkCodeCompletionEngine new
+			scripting: model isScripting;
+			doItRequestor: model;
+			doItContext: model doItContext;
+			completionClass: model selectedClassOrMetaClass;
+			yourself ).
+		provider completionEntriesFor: word in: aString position: aString size ]
 ]
 
 { #category : 'private' }
-PRCCompletionProxyTest >> remoteFixtureInstance [
-	"Answer a fresh proxy for an instance of the fixture class living in the peer image."
-	^ ( client environment at: #PRCObjectFixture ) new
+PRCCompletionProxyTest >> remoteCollectionInstance [
+	"Answer a fresh proxy for an OrderedCollection owned by the peer image."
+	^ ( client environment at: #OrderedCollection ) new
 ]
 
 { #category : 'running' }
@@ -66,20 +69,41 @@ PRCCompletionProxyTest >> testCompletionOnLocalClassProducesEntries [
 
 { #category : 'tests' }
 PRCCompletionProxyTest >> testCompletionOnRemoteClassStaysLocal [
-	"Autocomplete inside a remote inspector must not drive the peer.
+	"Autocomplete inside a remote inspector must use the peer class data but run in this
+	 image. The class facade answers selectors and variables from one catalog, and the
+	 heuristics then iterate local data only.
 
-	 Today the interaction model answers 'self object class', which forwards to the
-	 home image; HeuristicCompletion then parses with the proxied compiler and
-	 iterates remote collections with local blocks, which the collection guard
-	 refuses with a PRCRemoteError ('blocks cannot cross the wire'). Inside the GTK
-	 completion callback that failure never completes the GTask, so the completion
-	 popup stalls.
-
-	 Expected after the fix: local completion fallback and no new exports."
-	| entries before after |
+	 Warm the facade first: the first answer to class and the catalog fetch are the only
+	 wire calls; every later completion must add no export at all."
+	| object facade entries before after |
+	object := self remoteCollectionInstance.
+	facade := object class.
+	facade selectors.
+	facade allSuperclasses.
+	facade package.
+	facade isTestCase.
 	before := server sessions first exportedCount.
-	entries := self completionEntriesOn: self remoteFixtureInstance source: 'self sele'.
+	entries := self completionEntriesOn: object source: 'self addLas'.
 	after := server sessions first exportedCount.
 	self deny: entries isEmpty.
+	self assert: ( entries anySatisfy: [ :each | each contents asString = 'addLast:' ] ).
 	self assert: after equals: before
+]
+
+{ #category : 'private' }
+PRCCompletionProxyTest >> withGtkThread: aBlock [
+	"GTK objects must be created and used on the GTK main loop thread. Delegate through GRunLoop so the work runs there, and wait with a bound so a broken interaction fails the test instead of hanging it. Headless images without a run loop execute the block directly."
+	| runLoop done result failure |
+	runLoop := [ GRunLoop current ] on: Exception do: [ :error | nil ].
+	runLoop ifNil: [ ^ aBlock value ].
+	done := Semaphore new.
+	result := nil.
+	failure := nil.
+	[ [ [ result := GRunLoop defer: [ aBlock value ] ]
+		on: Exception do: [ :error | failure := error ] ]
+		ensure: [ done signal ] ] fork.
+	( done waitTimeoutMilliseconds: 15000 ) ifTrue: [
+		self error: 'GTK completion did not finish within 15 seconds' ].
+	failure ifNotNil: [ :error | error signal ].
+	^ result
 ]

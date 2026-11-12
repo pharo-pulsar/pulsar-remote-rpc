@@ -115,15 +115,13 @@ PRCRemoteCollection >> do: aBlock separatedBy: separationBlock [
 
 { #category : 'iterating' }
 PRCRemoteCollection >> doWithIndex: aBlock [
-	"Enumerate elements paired with their one-based index. Elements stream in pages and the block runs in this image."
-	| index |
-	index := 0.
-	self do: [ :each |
-		index := index + 1.
-		aBlock value: each value: index ]
+	"Enumerate elements paired with their one-based index. 
+	 Elements stream in pages and the block runs in this image."
+	
+	^ self withIndexDo: aBlock
 ]
 
-{ #category : 'proxy' }
+{ #category : 'Protocol (Protocol (Protocol (Protocol (proxy) - 4 selector(s)) - 1 selector(s)) - 1 selector(s)) - 1 selector(s)' }
 PRCRemoteCollection >> doesNotUnderstand: aMessage [
 	"Domain and mutation messages still run on the peer through the inherited proxy machinery. Messages carrying a block stay in this image: the peer cannot run a local closure and its non-local return would fail far from its home frame. Iterate with do:, collect:, select:, detect: or inject:into: here instead."
 	(aMessage arguments anySatisfy: [ :each | each isKindOf: BlockClosure ]) ifTrue: [
@@ -260,4 +258,15 @@ PRCRemoteCollection >> size [
 	"Answer how many items the target collection currently holds. One round trip; a concurrent mutation may change it afterwards."
 
 	^ self prcConnection invoke: self selector: #size arguments: #(  )
+]
+
+{ #category : 'iterating' }
+PRCRemoteCollection >> withIndexDo: aBlock [
+	"Enumerate elements paired with their one-based index. 
+	 Elements stream in pages and the block runs in this image."
+	| index |
+	index := 0.
+	self do: [ :each |
+		index := index + 1.
+		aBlock value: each value: index ]
 ]

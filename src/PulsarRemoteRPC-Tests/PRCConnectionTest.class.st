@@ -168,7 +168,7 @@ PRCConnectionTest >> testClassCommentReadAndValidation [
 	] ensure: [ PRCEditFixture comment: previous ]
 ]
 
-{ #category : 'tests' }
+{ #category : 'Protocol (tests) - 43 selector(s)' }
 PRCConnectionTest >> testClassDetailsCopiesMetadataWithoutNewReferences [
 	| owner reference details root |
 	PRCClassCatalogService installOn: server dispatcher.
@@ -180,8 +180,8 @@ PRCConnectionTest >> testClassDetailsCopiesMetadataWithoutNewReferences [
 	self assert: (details at: 'superclass') equals: 'Object'.
 	self assert: (details at: 'package') equals: 'PulsarRemoteRPC-Core'.
 	self assert: ((details at: 'instanceVariables') includes: 'socket').
-	self assert: (details at: 'classInstanceVariables') equals: #().
-	self assert: (details at: 'classVariables') equals: #().
+	self assert: (details at: 'classInstanceVariables') equals: ( PRCConnection class instVarNames collect: [ :name | name asString ] ).
+	self assert: (details at: 'classVariables') equals: ( PRCConnection classVarNames collect: [ :name | name asString ] ).
 	self assert: owner exportedCount equals: 1.
 	self should: [ client call: 'Classes.details' with: 'PRCConnection' timeoutMilliseconds: 3000 ] raise: Error.
 	self should: [ client call: 'Classes.details' with: nil timeoutMilliseconds: 3000 ] raise: Error.

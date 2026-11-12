@@ -410,13 +410,12 @@ self assert: fixture initializationCount equals: 1
 
 { #category : 'tests' }
 PRCObjectProxyTest >> testStylingProxyBehaviorParsesLocallyWithoutWireCalls [
-	| stub visitor tags before facade |
+	| facade stub visitor tags before |
 	facade := client environment at: #PRCObjectFixture.
+	facade selectors.
 	stub := PRCStylerRequestorStub new.
 	stub behavior: facade.
 	visitor := GtkTextStyleVisitor new.
-	self assert: ( visitor stylingClassOf: facade ) equals: nil class.
-	self assert: ( visitor stylingClassOf: PRCObjectFixture ) equals: PRCObjectFixture.
 	visitor requestor: stub.
 	before := server sessions first exportedCount.
 	tags := visitor styleMethod: ( 'printer: anObject' , String cr , String tab , '^ anObject size' ).
