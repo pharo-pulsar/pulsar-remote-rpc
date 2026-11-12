@@ -260,6 +260,19 @@ PRCRemoteCollection >> size [
 	^ self prcConnection invoke: self selector: #size arguments: #(  )
 ]
 
+{ #category : 'enumerating' }
+PRCRemoteCollection >> with: otherCollection do: twoArgBlock [
+	"Evaluate twoArgBlock with corresponding elements from this collection and otherCollection."
+
+	"(Array streamContents: [:stream | #(1 2 3) with: #(4 5 6) do: [:a :b | stream nextPut: (a + b)]]) >>> #(5 7 9)"
+
+	otherCollection size = self size ifFalse: [ SizeMismatch signal ].
+	1 to: self size do: [ :index |
+		twoArgBlock 
+			value: (self at: index)
+			value: (otherCollection at: index) ]
+]
+
 { #category : 'iterating' }
 PRCRemoteCollection >> withIndexDo: aBlock [
 	"Enumerate elements paired with their one-based index. 

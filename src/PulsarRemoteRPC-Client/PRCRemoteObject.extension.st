@@ -10,7 +10,7 @@ PRCRemoteObject >> allInspectorNodes [
 { #category : '*PulsarRemoteRPC-Client' }
 PRCRemoteObject >> allModelInspectorNodes [
 
-	^ connection invoke: self selector: #allModelInspectorNodes arguments: #(  )
+	^ super allModelInspectorNodes
 ]
 
 { #category : '*PulsarRemoteRPC-Client' }
