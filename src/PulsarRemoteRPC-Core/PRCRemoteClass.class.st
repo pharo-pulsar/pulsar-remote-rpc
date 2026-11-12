@@ -9,7 +9,11 @@ Class {
 	#name : 'PRCRemoteClass',
 	#superclass : 'PRCRemoteObject',
 	#instVars : [
-		'catalog'
+		'catalog',
+		'catalogFetchedAt',
+		'catalogLoading',
+		'catalogWait',
+		'catalogMutex'
 	],
 	#category : 'PulsarRemoteRPC-Core',
 	#package : 'PulsarRemoteRPC-Core'
@@ -31,12 +35,15 @@ PRCRemoteClass >> allSuperclasses [
 	^ result asArray
 ]
 
-{ #category : 'private' }
+{ #category : 'accessing' }
 PRCRemoteClass >> catalog [
-	"Fetch the plain catalog once per class and connection lifetime. Catalog results are copied values, never references."
-	^ catalog ifNil: [ catalog := self prcConnection call: 'Class.catalog'
-		with: ( Dictionary newFrom: { 'receiver' -> self prcReference } )
-		timeoutMilliseconds: 3000 ]
+	"Answer the cached class catalog. A catalog older than the connection TTL is served as is, and a background refresh is scheduled so latency stays out of the keystroke path."
+	| value |
+	self ensureCatalogCache.
+	value := catalogMutex critical: [ catalog ].
+	value ifNil: [ ^ self loadCatalog ].
+	self isCatalogExpired ifTrue: [ self prcConnection prefetchCatalogFor: self ].
+	^ value
 ]
 
 { #category : 'private' }
@@ -45,13 +52,20 @@ PRCRemoteClass >> catalogSymbolsAt: aKey [
 ]
 
 { #category : 'accessing' }
+PRCRemoteClass >> catalogTtlMilliseconds [
+	^ self prcConnection catalogTtlMilliseconds
+]
+
+{ #category : 'accessing' }
 PRCRemoteClass >> class [
-	"Answer the metaclass facade; a metaclass facade answers the local Metaclass."
-	^ self isMeta
-		ifTrue: [ Metaclass ]
-		ifFalse: [ self prcConnection
-			remoteClassNamed: ( self name , ' class' )
-			ifAbsent: [ self prcConnection invoke: self selector: #class arguments: #() ] ]
+	"Answer the metaclass facade; a metaclass facade answers the local Metaclass. Warm the facade catalog in the background."
+	| facade |
+	self isMeta ifTrue: [ ^ Metaclass ].
+	facade := self prcConnection
+		remoteClassNamed: ( self name , ' class' )
+		ifAbsent: [ self prcConnection invoke: self selector: #class arguments: #() ].
+	self prcConnection prefetchCatalogFor: facade.
+	^ facade
 ]
 
 { #category : 'accessing' }
@@ -75,9 +89,58 @@ PRCRemoteClass >> displayString [
 	^ self name asString
 ]
 
+{ #category : 'private' }
+PRCRemoteClass >> emptyCatalog [
+	"Degraded catalog for peers that cannot answer Class.catalog: completion then runs locally with no remote suggestions instead of forwarding class messages into the peer."
+	^ Dictionary newFrom: {
+		'name' -> self name asString.
+		'isMeta' -> ( self isMeta ifTrue: [ 1 ] ifFalse: [ 0 ] ).
+		'superclassName' -> ''.
+		'instVarNames' -> #().
+		'allInstVarNames' -> #().
+		'classVarNames' -> #().
+		'sharedPoolNames' -> #().
+		'selectors' -> #().
+		'packageName' -> '' }
+]
+
+{ #category : 'private' }
+PRCRemoteClass >> ensureCatalogCache [
+	catalogMutex ifNotNil: [ ^ self ].
+	self initializeCatalogCache
+]
+
+{ #category : 'private' }
+PRCRemoteClass >> fetchCatalogNow [
+	"Fetch the catalog. A peer that cannot answer (older image, missing service) degrades to an empty catalog instead of faulting the caller; the TTL retries later."
+	| value |
+	value := [ self prcConnection
+		call: 'Class.catalog'
+		with: ( Dictionary newFrom: { 'receiver' -> self prcReference } )
+		timeoutMilliseconds: 3000 ]
+		on: Error do: [ :error | self emptyCatalog ].
+	catalogMutex critical: [
+		catalog := value.
+		catalogFetchedAt := Time millisecondClockValue ].
+	^ value
+]
+
+{ #category : 'testing' }
+PRCRemoteClass >> hasCatalog [
+	self ensureCatalogCache.
+	^ catalogMutex critical: [ catalog notNil ]
+]
+
 { #category : 'testing' }
 PRCRemoteClass >> inheritsFrom: aBehavior [
 	^ self allSuperclasses includes: aBehavior
+]
+
+{ #category : 'initializing' }
+PRCRemoteClass >> initializeCatalogCache [
+	catalogMutex := Mutex new.
+	catalogWait := Semaphore new.
+	catalogLoading := false
 ]
 
 { #category : 'accessing' }
@@ -90,9 +153,22 @@ PRCRemoteClass >> instanceSide [
 	^ self isMeta ifTrue: [ super instanceSide ] ifFalse: [ self ]
 ]
 
+{ #category : 'accessing' }
+PRCRemoteClass >> invalidateCatalog [
+	"Drop the cached catalog; the next use loads a fresh one."
+	self ensureCatalogCache.
+	catalogMutex critical: [ catalog := nil. catalogFetchedAt := nil ]
+]
+
 { #category : 'testing' }
 PRCRemoteClass >> isBehavior [
 	^ true
+]
+
+{ #category : 'testing' }
+PRCRemoteClass >> isCatalogExpired [
+	catalogFetchedAt ifNil: [ ^ true ].
+	^ ( Time millisecondClockValue - catalogFetchedAt ) > self catalogTtlMilliseconds
 ]
 
 { #category : 'testing' }
@@ -105,6 +181,25 @@ PRCRemoteClass >> isMeta [
 PRCRemoteClass >> isTestCase [
 	"Type inference looks up setUp on test classes only; remote method ASTs are never fetched, so the answer stays uniformly false."
 	^ false
+]
+
+{ #category : 'private' }
+PRCRemoteClass >> loadCatalog [
+	"Single-flight: one fetch per facade at a time; concurrent callers wait for it and reuse the same answer."
+	| mine wait |
+	self ensureCatalogCache.
+	mine := false.
+	wait := catalogMutex critical: [
+		catalog ifNotNil: [ ^ catalog ].
+		catalogLoading
+			ifTrue: [ catalogWait ]
+			ifFalse: [ catalogLoading := true. mine := true. nil ] ].
+	mine ifFalse: [
+		( catalogWait waitTimeoutMilliseconds: 5000 ).
+		^ catalogMutex critical: [ catalog ] ].
+	[ self fetchCatalogNow ] ensure: [
+		catalogMutex critical: [ catalogLoading := false. catalogWait signal ] ].
+	^ catalogMutex critical: [ catalog ]
 ]
 
 { #category : 'accessing' }
@@ -137,6 +232,18 @@ PRCRemoteClass >> package [
 	^ PRCRemotePackage named: packageName asString
 ]
 
+{ #category : 'initializing' }
+PRCRemoteClass >> prcInitializeOn: aConnection reference: aReference [
+	super prcInitializeOn: aConnection reference: aReference.
+	self initializeCatalogCache.
+	^ self
+]
+
+{ #category : 'accessing' }
+PRCRemoteClass >> prefetchCompletionData [
+	self prcConnection prefetchCatalogFor: self
+]
+
 { #category : 'printing' }
 PRCRemoteClass >> printOn: aStream [
 	aStream nextPutAll: self name
@@ -145,6 +252,13 @@ PRCRemoteClass >> printOn: aStream [
 { #category : 'printing' }
 PRCRemoteClass >> printString [
 	^ self name asString
+]
+
+{ #category : 'accessing' }
+PRCRemoteClass >> refreshCatalog [
+	"Force a new fetch now and answer the new catalog."
+	self invalidateCatalog.
+	^ self loadCatalog
 ]
 
 { #category : 'accessing' }

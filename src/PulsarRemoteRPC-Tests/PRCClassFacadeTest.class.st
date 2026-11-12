@@ -24,7 +24,8 @@ PRCClassFacadeTest >> setUp [
 	super setUp.
 	server := PRCServer new.
 	server startOnPort: 0.
-	client := PRCConnection connectTo: '127.0.0.1' port: server port dispatcher: PRCDispatcher new
+	client := PRCConnection connectTo: '127.0.0.1' port: server port dispatcher: PRCDispatcher new.
+	client prefetchEnabled: false
 ]
 
 { #category : 'running' }
@@ -32,6 +33,79 @@ PRCClassFacadeTest >> tearDown [
 	[ client ifNotNil: [ client close ] ] on: Error do: [ :error | nil ].
 	[ server ifNotNil: [ server stop ] ] on: Error do: [ :error | nil ].
 	super tearDown
+]
+
+{ #category : 'tests' }
+PRCClassFacadeTest >> testCatalogCacheLifecycleServesStaleAndRefreshes [
+	| object facade |
+	object := self remoteCollectionInstance.
+	facade := object class.
+	self deny: facade hasCatalog.
+	facade catalog.
+	self assert: facade hasCatalog.
+	self deny: facade isCatalogExpired.
+	client catalogTtlMilliseconds: -1.
+	self assert: facade isCatalogExpired.
+	facade refreshCatalog.
+	self assert: facade hasCatalog
+]
+
+{ #category : 'tests' }
+PRCClassFacadeTest >> testCatalogFailureDegradesToEmptyCatalog [
+	"A peer that cannot answer Class.catalog leaves completion local and empty instead of faulting."
+	| object facade |
+	object := self remoteCollectionInstance.
+	facade := object class.
+	facade catalog.
+	client close.
+	self shouldnt: [ facade refreshCatalog ] raise: Error.
+	self assert: facade selectors isEmpty
+]
+
+{ #category : 'tests' }
+PRCClassFacadeTest >> testExplicitRefreshSeesARemoteMethodChange [
+	"The peer class stays authoritative: an explicit refresh picks up a method compiled after the catalog was cached."
+	| classProxy facade |
+	classProxy := client environment at: #PRCObjectFixture.
+	facade := classProxy.
+	self assert: ( PRCRemoteObject localClassOf: facade ) equals: PRCRemoteClass.
+	facade selectors.
+	self deny: ( facade selectors includes: #prcRefreshProbe ).
+	[ classProxy compile: 'prcRefreshProbe ^ 1' classified: 'accessing'.
+	  facade refreshCatalog.
+	  self assert: ( facade selectors includes: #prcRefreshProbe ) ]
+		ensure: [ classProxy removeSelector: #prcRefreshProbe. facade refreshCatalog ].
+	self deny: ( facade selectors includes: #prcRefreshProbe )
+]
+
+{ #category : 'tests' }
+PRCClassFacadeTest >> testPlainClassProxyIsUpgradedToFacade [
+	"A peer that does not tag class references still yields a usable local facade."
+	| facade plain upgraded |
+	facade := client environment at: #OrderedCollection.
+	plain := PRCRemoteObject on: client reference: facade prcReference.
+	self assert: ( PRCRemoteObject localClassOf: plain ) equals: PRCRemoteObject.
+	upgraded := client facadeForProxy: plain.
+	self assert: ( PRCRemoteObject localClassOf: upgraded ) equals: PRCRemoteClass.
+	self assert: upgraded name equals: #OrderedCollection
+]
+
+{ #category : 'tests' }
+PRCClassFacadeTest >> testPrefetchIgnoresObjectsThatAreNotClassFacades [
+	"Prefetch must never send catalog messages to a forwarded proxy: only local class facades have that protocol."
+	client prefetchEnabled: true.
+	self shouldnt: [ client prefetchCatalogFor: 42 ] raise: Error
+]
+
+{ #category : 'tests' }
+PRCClassFacadeTest >> testPrefetchWarmsTheClassCatalogInBackground [
+	"A facade created for tooling warms its catalog off the keystroke path."
+	| object facade |
+	client prefetchEnabled: true.
+	object := self remoteCollectionInstance.
+	facade := object class.
+	40 timesRepeat: [ facade hasCatalog ifFalse: [ ( Delay forMilliseconds: 25 ) wait ] ].
+	self assert: facade hasCatalog
 ]
 
 { #category : 'tests' }

@@ -51,7 +51,11 @@ Class {
 		'failureCounter',
 		'failureContexts',
 		'heldFailures',
-		'remoteClasses'
+		'remoteClasses',
+		'prefetchEnabled',
+		'prefetchLock',
+		'prefetching',
+		'catalogTtlMilliseconds'
 	],
 	#classVars : [
 		'TimeoutMilliseconds'
@@ -98,6 +102,14 @@ PRCConnection class >> initialize [
 PRCConnection class >> onSocket: aSocket dispatcher: aDispatcher [
 	"Construct one session around an already accepted socket. PRCServer starts it after arranging close cleanup; direct clients normally use connectTo:port:dispatcher:."
 	^ self new initializeOnSocket: aSocket dispatcher: aDispatcher
+]
+
+{ #category : 'accessing' }
+PRCConnection class >> protocolVersion [
+	"Exact wire protocol version. Pulsar images are expected to run the same
+	 protocol; a feature that adds services or reference metadata bumps this value
+	 so a mixed-version peer fails at hello instead of degrading silently."
+	^ 6
 ]
 
 { #category : 'accessing' }
@@ -218,6 +230,16 @@ PRCConnection >> canonicalFacadeFor: aProxy [
 		ifAbsentPut: [ aProxy ]
 ]
 
+{ #category : 'accessing' }
+PRCConnection >> catalogTtlMilliseconds [
+	^ catalogTtlMilliseconds ifNil: [ catalogTtlMilliseconds := 60000 ]
+]
+
+{ #category : 'accessing' }
+PRCConnection >> catalogTtlMilliseconds: anInteger [
+	catalogTtlMilliseconds := anInteger
+]
+
 { #category : 'lifecycle' }
 PRCConnection >> close [
 	"Close the session, revoke its exported roots, fail outstanding callers, and run close callbacks. Server stop and socket loss also lead to this cleanup."
@@ -305,6 +327,13 @@ PRCConnection >> exportedCount [
 ]
 
 { #category : 'accessing' }
+PRCConnection >> facadeForProxy: aProxy [
+	"Answer a local class facade for a proxy that represents a class. Peers from an older image may not tag class references, so the decoded value can be a plain PRCRemoteObject; upgrade it here once, so completion and styling always receive a facade."
+	( PRCRemoteObject localClassOf: aProxy ) == PRCRemoteClass ifTrue: [ ^ aProxy ].
+	^ PRCRemoteClass on: self reference: aProxy prcReference
+]
+
+{ #category : 'accessing' }
 PRCConnection >> failureAt: anId [
 	"Answer the locally kept handler failure for this connection's failure ID,
 	or nil when it was evicted. Object.error serves this to the peer."
@@ -369,7 +398,7 @@ PRCConnection >> handlersInteractive: interactive bulk: bulk queued: queued nest
 	scheduler interactive: interactive bulk: bulk queued: queued nested: nested
 ]
 
-{ #category : 'Protocol (Protocol (nitialization\') - 1 selector(s)) - 1 selector(s)' }
+{ #category : 'Protocol (Protocol (Protocol (nitialization\') - 1 selector(s)) - 1 selector(s)) - 1 selector(s)' }
 PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [  
 
 	socket := aSocket.
@@ -392,13 +421,22 @@ PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
 	heldFailures := Dictionary new.
 	failureOrder := OrderedCollection new.
 	failureCounter := 0. 
-	remoteClasses := Dictionary new.
+	remoteClasses := Dictionary new. prefetchEnabled := true. prefetching := Set new. prefetchLock := Mutex new. catalogTtlMilliseconds := 60000.
 	PRCObjectService installOn: dispatcher.
 	PRCCollectionService installOn: dispatcher. 
 	PRCBlockService installOn: dispatcher. 
 	PRCClassService installOn: dispatcher.
 	dispatcher register: 'RPC.diagnostics' withSessionDo: [ :ignored :session | session diagnostics ].
 	running := false
+]
+
+{ #category : 'accessing' }
+PRCConnection >> invalidateRemoteClassNamed: aName [
+	"Drop cached class data for aName, instance and class side."
+	{ aName asString . aName asString , ' class' } do: [ :each |
+		( remoteClasses at: each ifAbsent: [ nil ] ) ifNotNil: [ :facade |
+			( PRCRemoteObject localClassOf: facade ) == PRCRemoteClass
+				ifTrue: [ facade invalidateCatalog ] ] ]
 ]
 
 { #category : 'Protocol (Protocol (private) - 21 selector(s)) - 1 selector(s)' }
@@ -563,6 +601,33 @@ PRCConnection >> pendingCount [
 	^ stateLock critical: [ pending size ]
 ]
 
+{ #category : 'accessing' }
+PRCConnection >> prefetchCatalogFor: aFacade [
+	"Warm a class catalog in the background. Only local class facades have the catalog protocol; anything else is ignored so nothing is forwarded. One in-flight prefetch per class per connection; failures stay silent."
+	| name |
+	prefetchEnabled ifFalse: [ ^ self ].
+	self isRunning ifFalse: [ ^ self ].
+	( PRCRemoteObject localClassOf: aFacade ) == PRCRemoteClass ifFalse: [ ^ self ].
+	name := aFacade prcRemoteClassName.
+	( prefetchLock critical: [
+		( prefetching includes: name ) or: [ aFacade hasCatalog ] ] )
+		ifTrue: [ ^ self ].
+	prefetchLock critical: [ prefetching add: name ].
+	[ [ [ aFacade catalog ] on: Error do: [ :error | nil ] ]
+		ensure: [ prefetchLock critical: [ prefetching remove: name ifAbsent: [ ] ] ] ]
+		forkAt: Processor userBackgroundPriority
+]
+
+{ #category : 'accessing' }
+PRCConnection >> prefetchEnabled [
+	^ prefetchEnabled == true
+]
+
+{ #category : 'accessing' }
+PRCConnection >> prefetchEnabled: aBoolean [
+	prefetchEnabled := aBoolean == true
+]
+
 { #category : 'private' }
 PRCConnection >> processMessage: message [
 	"Decode on the reader to pin receivers and observe late replies. Admit
@@ -708,6 +773,14 @@ PRCConnection >> referenceFor: anObject [
     ifTrue: [ anObject prcReference ] ifFalse: [ anObject ]
 ]
 
+{ #category : 'accessing' }
+PRCConnection >> refreshRemoteClassNamed: aName [
+	"Explicit refresh for tooling and tests; answers the new catalog or nil when the class was never seen."
+	| facade |
+	facade := remoteClasses at: aName asString ifAbsent: [ nil ].
+	^ facade ifNil: [ nil ] ifNotNil: [ facade refreshCatalog ]
+]
+
 { #category : 'rivate\'' }
 PRCConnection >> registerFailure: anError [  
 	"Keep a bounded tail of recent handler failures so the peer can resolve
@@ -779,9 +852,9 @@ PRCConnection >> remoteClassNamed: aName ifAbsent: aBlock [
 	facade := remoteClasses at: aName ifAbsent: [ nil ].
 	facade ifNotNil: [ ^ facade ].
 	facade := aBlock value.
-	facade ifNil: [ ^ nil ].
+	facade ifNil: [ ^ nil ]. facade := self facadeForProxy: facade.
 	remoteClasses at: aName put: facade.
-	remoteClasses at: facade prcRemoteClassName put: facade.
+	remoteClasses at: facade prcRemoteClassName put: facade. self prefetchCatalogFor: facade.
 	^ facade
 ]
 
@@ -839,9 +912,9 @@ PRCConnection >> request: methodName with: parameters lane: lane [
 	^ self request: methodName with: parameters lane: lane hold: nil
 ]
 
-{ #category : 'Protocol (Protocol (sending) - 5 selector(s)) - 1 selector(s)' }
+{ #category : 'Protocol (Protocol (Protocol (sending) - 5 selector(s)) - 1 selector(s)) - 1 selector(s)' }
 PRCConnection >> request: methodName with: parameters lane: lane hold: holdMilliseconds [
-	"Wire version 5 keeps this frame additive: the hold key is nil unless the
+	"The frame stays additive: the hold key is nil unless the
 	caller asked the answering image to park its worker on failure."
 
 | call identifier message |
@@ -961,18 +1034,19 @@ PRCConnection >> snapshotSignalerContextOf: anError [
 	^ context copyTo: boundary
 ]
 
-{ #category : 'initialization' }
+{ #category : 'Protocol (initialization) - 1 selector(s)' }
 PRCConnection >> start [
-	"Both peers write hello before reading it. Sorted endpoint IDs form the same session ID at both ends; version mismatch closes the socket before any application request."
+	"Both peers write hello before reading it. Sorted endpoint IDs form the same session ID at both ends; a version mismatch closes the socket before any application request."
 	| hello |
 	"Both peers write first, then read; neither peer waits for an application request."
 	hello := Dictionary newFrom: {
-		'kind' -> 'hello'. 'version' -> 5. 'endpoint' -> localEndpointId }.
+		'kind' -> 'hello'. 'version' -> self class protocolVersion. 'endpoint' -> localEndpointId }.
 	[ frame write: hello to: socket.
 		hello := frame readFrom: socket timeoutSeconds: 5.
-		((hello isKindOf: Dictionary) and: [ (hello at: 'kind' ifAbsent: [ nil ]) = 'hello'
-			and: [ (hello at: 'version' ifAbsent: [ nil ]) = 5 ] ])
-			ifFalse: [ self error: 'Incompatible RPC protocol version' ].
+		( self validateHelloVersion: hello )
+			ifFalse: [ self error: 'Incompatible RPC protocol version '
+				, ( [ ( hello at: 'version' ifAbsent: [ '?' ] ) printString ] on: Exception do: [ :e | '?' ] )
+				, ' (expected ' , self class protocolVersion printString , ')' ].
 		remoteEndpointId := hello at: 'endpoint' ifAbsent: [ self error: 'Missing RPC endpoint identity' ].
 		(remoteEndpointId isString and: [ remoteEndpointId isEmpty not
 			and: [ remoteEndpointId ~= localEndpointId ] ])
@@ -1005,6 +1079,14 @@ PRCConnection >> sweepProxyCache [
     dead := proxiesById keys select: [ :identifier | ((proxiesById at: identifier) at: 1) isNil ].
     dead do: [ :identifier | proxiesById removeKey: identifier ].
     dead size ]
+]
+
+{ #category : 'private' }
+PRCConnection >> validateHelloVersion: hello [
+	"Answer whether hello announces a hello envelope for this image's protocol version."
+	^ ( hello isKindOf: Dictionary )
+		and: [ ( hello at: 'kind' ifAbsent: [ nil ] ) = 'hello'
+		and: [ ( hello at: 'version' ifAbsent: [ nil ] ) = self class protocolVersion ] ]
 ]
 
 { #category : 'references' }

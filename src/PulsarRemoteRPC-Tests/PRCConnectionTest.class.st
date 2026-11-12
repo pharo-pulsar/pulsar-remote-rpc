@@ -555,6 +555,18 @@ PRCConnectionTest >> testHandlerFailureHoldKeepsWorkerParkedUntilClientResumes [
 ]
 
 { #category : 'tests' }
+PRCConnectionTest >> testHelloVersionMustMatchTheProtocolVersion [
+	"A mixed-version peer must fail at hello instead of degrading later."
+	| current |
+	current := Dictionary newFrom: { 'kind' -> 'hello'. 'version' -> PRCConnection protocolVersion }.
+	self assert: ( client validateHelloVersion: current ).
+	self deny: ( client validateHelloVersion: ( Dictionary newFrom: { 'kind' -> 'hello'. 'version' -> ( PRCConnection protocolVersion - 1 ) } ) ).
+	self deny: ( client validateHelloVersion: ( Dictionary newFrom: { 'kind' -> 'hello' } ) ).
+	self deny: ( client validateHelloVersion: ( Dictionary newFrom: { 'kind' -> 'other'. 'version' -> PRCConnection protocolVersion } ) ).
+	self deny: ( client validateHelloVersion: nil )
+]
+
+{ #category : 'tests' }
 PRCConnectionTest >> testInvocationFailureAndBidirectionalCallback [
 
 	| localObject remoteObject reference proxy |

@@ -79,10 +79,13 @@ PRCRemoteObject >> becomeForward: anObject copyHash: otherObject [
 
 { #category : 'accessing' }
 PRCRemoteObject >> class [
-	"Answer the local facade for the receiver's class. Completion and styling use the answer as a compile context, so it must stay in this image; the peer class is asked once, when its facade is first needed."
-	^ connection
+	"Answer the local facade for the receiver's class. Completion and styling use the answer as a compile context, so it must stay in this image; the peer class is asked once, when its facade is first needed, and its catalog is warmed in the background."
+	| facade |
+	facade := connection
 		remoteClassNamed: self prcRemoteClassName
-		ifAbsent: [ connection invoke: self selector: #class arguments: #() ]
+		ifAbsent: [ connection invoke: self selector: #class arguments: #() ].
+	connection prefetchCatalogFor: facade.
+	^ facade
 ]
 
 { #category : 'error handling' }

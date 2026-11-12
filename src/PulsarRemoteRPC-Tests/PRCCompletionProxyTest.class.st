@@ -48,7 +48,8 @@ PRCCompletionProxyTest >> setUp [
 	super setUp.
 	server := PRCServer new.
 	server startOnPort: 0.
-	client := PRCConnection connectTo: '127.0.0.1' port: server port dispatcher: PRCDispatcher new
+	client := PRCConnection connectTo: '127.0.0.1' port: server port dispatcher: PRCDispatcher new.
+	client prefetchEnabled: false
 ]
 
 { #category : 'running' }
@@ -56,6 +57,30 @@ PRCCompletionProxyTest >> tearDown [
 	[ client ifNotNil: [ client close ] ] on: Error do: [ :error | nil ].
 	[ server ifNotNil: [ server stop ] ] on: Error do: [ :error | nil ].
 	super tearDown
+]
+
+{ #category : 'tests' }
+PRCCompletionProxyTest >> testCompletionContextIsReusedForGrowingPrefixes [
+	"The provider builds once for a growing token and only refilters afterwards."
+	| built sizes |
+	built := nil.
+	sizes := self withGtkThread: [ | model engine provider a b c |
+		model := SpCodeObjectInteractionModel on: ( OrderedCollection with: 1 ).
+		engine := GtkCodeCompletionEngine new
+			scripting: model isScripting;
+			doItRequestor: model;
+			doItContext: model doItContext;
+			completionClass: model selectedClassOrMetaClass;
+			yourself.
+		provider := GtkPharoSourceCompletionProvider new.
+		provider completionEngine: engine.
+		a := ( provider completionEntriesFor: 'se' in: 'self se' position: 7 ) size.
+		b := ( provider completionEntriesFor: 'sel' in: 'self sel' position: 8 ) size.
+		c := ( provider completionEntriesFor: 'sele' in: 'self sele' position: 9 ) size.
+		built := provider completionBuildCount.
+		{ a . b . c } ].
+	self assert: built equals: 1.
+	self assert: ( sizes allSatisfy: [ :each | each > 0 ] )
 ]
 
 { #category : 'tests' }
