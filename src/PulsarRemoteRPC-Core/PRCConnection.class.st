@@ -112,7 +112,7 @@ PRCConnection class >> protocolVersion [
 	"Exact wire protocol version. Pulsar images are expected to run the same
 	 protocol; a feature that adds services or reference metadata bumps this value
 	 so a mixed-version peer fails at hello instead of degrading silently."
-	^ 8
+	^ 9
 ]
 
 { #category : 'accessing' }
@@ -326,7 +326,7 @@ PRCConnection >> environmentBindingsFor: aFacade [
 	^ self loadEnvironmentBindingsFor: aFacade
 ]
 
-{ #category : 'Protocol (private) - 22 selector(s)' }
+{ #category : 'private' }
 PRCConnection >> export: anObject [
 	"Explicitly give anObject a stable ID in this session and answer its
         PRCReference descriptor. The registry roots this object immediately,
@@ -419,7 +419,7 @@ PRCConnection >> handlersInteractive: interactive bulk: bulk queued: queued nest
 	scheduler interactive: interactive bulk: bulk queued: queued nested: nested
 ]
 
-{ #category : 'Protocol (Protocol (Protocol (Protocol (Protocol (Protocol (nitialization\') - 1 selector(s)) - 1 selector(s)) - 1 selector(s)) - 1 selector(s)) - 1 selector(s)) - 1 selector(s)' }
+{ #category : 'initialization' }
 PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [  
 
 	socket := aSocket.
@@ -483,7 +483,7 @@ PRCConnection >> invalidateRemoteClassNamed: aName [
 				ifTrue: [ facade invalidateCatalog ] ] ]
 ]
 
-{ #category : 'Protocol (Protocol (private) - 21 selector(s)) - 1 selector(s)' }
+{ #category : 'private' }
 PRCConnection >> invoke: anObject selector: selector arguments: arguments [
 	"Wrap each application argument individually. The argument array and request map are 
 	 structural. An argument may copy a literal-closed container, which is what lets the 
@@ -1029,7 +1029,7 @@ PRCConnection >> request: methodName with: parameters lane: lane [
 	^ self request: methodName with: parameters lane: lane hold: nil
 ]
 
-{ #category : 'Protocol (Protocol (Protocol (sending) - 5 selector(s)) - 1 selector(s)) - 1 selector(s)' }
+{ #category : 'sending' }
 PRCConnection >> request: methodName with: parameters lane: lane hold: holdMilliseconds [
 	"The frame stays additive: the hold key is nil unless the
 	caller asked the answering image to park its worker on failure."
@@ -1151,7 +1151,7 @@ PRCConnection >> snapshotSignalerContextOf: anError [
 	^ context copyTo: boundary
 ]
 
-{ #category : 'Protocol (Protocol (initialization) - 1 selector(s)) - 1 selector(s)' }
+{ #category : 'initialization' }
 PRCConnection >> start [
 	"Both peers write hello before reading it. Sorted endpoint IDs form the same session ID at both ends; a version mismatch closes the socket before any application request."
 	| hello |
