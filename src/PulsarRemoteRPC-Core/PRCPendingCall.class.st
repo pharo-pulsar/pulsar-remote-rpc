@@ -11,7 +11,8 @@ Class {
 		'failure',
 		'lock',
 		'identifier',
-		'description'
+		'description',
+		'debug'
 	],
 	#category : 'PulsarRemoteRPC-Core',
 	#package : 'PulsarRemoteRPC-Core'
@@ -24,6 +25,11 @@ PRCPendingCall >> completeWith: aValue [
 			value := aValue.
 			completed := true.
 			semaphore signal ] ]
+]
+
+{ #category : 'accessing' }
+PRCPendingCall >> debug: aBoolean [
+	debug := aBoolean == true
 ]
 
 { #category : 'completion' }
@@ -50,7 +56,14 @@ PRCPendingCall >> initialize [
 	super initialize.
 	semaphore := Semaphore new.
 	lock := Mutex new.
-	completed := false
+	completed := false.
+	debug := false
+]
+
+{ #category : 'accessing' }
+PRCPendingCall >> isDebug [
+	"Answer whether this call asked the peer for a live debug session."
+	^ debug == true
 ]
 
 { #category : 'waiting' }

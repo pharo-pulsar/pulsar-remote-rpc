@@ -101,6 +101,26 @@ PRCDebugSessionTest >> testClosingTheConnectionEndsTheLiveSession [
 ]
 
 { #category : 'tests' }
+PRCDebugSessionTest >> testDebugCallIgnoresTheTimeout [
+	| session |
+	client autoDebugFailures: true.
+	[ [ callResult at: 1 put: ( client call: 'Object.invoke'
+			with: ( Dictionary newFrom: {
+				'receiver' -> ( client environment at: #Object ).
+				'selector' -> 'doesNotExist'.
+				'arguments' -> #() } )
+			timeoutMilliseconds: 100 ) ]
+			on: Error do: [ :error | callResult at: 2 put: error ].
+		callSemaphore signal ] forkAt: Processor userBackgroundPriority.
+	session := self waitForSession.
+	( Delay forMilliseconds: 500 ) wait.
+	self assert: ( callResult at: 2 ) isNil.
+	session terminate.
+	self deny: ( callSemaphore waitTimeoutMilliseconds: 5000 ).
+	self assert: ( callResult at: 2 ) code equals: 'DebugTerminated'
+]
+
+{ #category : 'tests' }
 PRCDebugSessionTest >> testDebugSessionLeavesWorkersAvailable [
 	| session |
 	self startDebugCall.

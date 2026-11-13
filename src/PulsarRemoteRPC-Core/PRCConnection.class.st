@@ -197,16 +197,17 @@ PRCConnection >> call: methodName with: parameters debug: debug [
 { #category : 'sending' }
 PRCConnection >> call: methodName with: parameters timeoutMilliseconds: milliseconds [
 	"Send a named RPC operation to the peer and wait for its reply.
-        The peer must register that name on its dispatcher. A timeout cancels
-        queued work when possible; it does not interrupt a handler already running
-        in the other image. Explicit service results keep reference descriptors;
-        ordinary proxy sends use invoke:selector:arguments:
-        to convert an application result to its local proxy.
+	 A debuggable call waits without a deadline: a live session holds the
+	 handler suspended until the peer proceeds or terminates. Other calls keep
+	 the timeout and cancel queued work. Connection close still fails every
+	 pending call.
 
-        remote call: 'ping' with: nil timeoutMilliseconds: 3000."
+	 remote call: 'ping' with: nil timeoutMilliseconds: 3000."
 	| call |
 	call := self request: methodName with: parameters.
-	^ [ call waitForMilliseconds: milliseconds ]
+	^ [ call isDebug
+		  ifTrue: [ call wait ]
+		  ifFalse: [ call waitForMilliseconds: milliseconds ] ]
 		  on: Error
 		  do: [ :error |
 				  (self removePending: call) ifTrue: [ self sendCancellationFor: call identifier ].
@@ -215,11 +216,17 @@ PRCConnection >> call: methodName with: parameters timeoutMilliseconds: millisec
 
 { #category : 'sending' }
 PRCConnection >> call: methodName with: parameters timeoutMilliseconds: milliseconds debug: debug [
+	"Send a named request with an explicit debug flag. A debug call waits
+	 without a deadline while a live session keeps the handler suspended."
 	| call |
 	call := self request: methodName with: parameters lane: (self laneFor: methodName) hold: nil debug: debug.
-	^ [ call waitForMilliseconds: milliseconds ] on: Error do: [ :error |
-		(self removePending: call) ifTrue: [ self sendCancellationFor: call identifier ].
-		error pass ]
+	^ [ call isDebug
+		  ifTrue: [ call wait ]
+		  ifFalse: [ call waitForMilliseconds: milliseconds ] ]
+		  on: Error
+		  do: [ :error |
+				  (self removePending: call) ifTrue: [ self sendCancellationFor: call identifier ].
+				  error pass ]
 ]
 
 { #category : 'sending' }
@@ -1239,6 +1246,7 @@ PRCConnection >> request: methodName with: parameters lane: lane hold: holdMilli
 		pending at: nextId put: call.
 		nextId ].
 	call identifier: identifier.
+	call debug: effectiveDebug.
 	message := Dictionary newFrom: {
 		't' -> 0. 'id' -> identifier. 'm' -> methodName. 'p' -> parameters.
 		'lane' -> lane. 'depth' -> scheduler outgoingDepth.
