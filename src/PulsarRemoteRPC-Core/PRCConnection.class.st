@@ -542,7 +542,7 @@ PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
 	failureOrder := OrderedCollection new.
 	failureCounter := 0. 
 	debugSessions := Dictionary new.
-	autoDebugFailures := false.
+	autoDebugFailures := true.
 	remoteClasses := Dictionary new. prefetchEnabled := true. prefetching := Set new. prefetchLock := Mutex new. catalogTtlMilliseconds := 60000. environmentBindings := Dictionary new. environmentLock := Mutex new. catalogCacheLock := Mutex new.
 	PRCObjectService installOn: dispatcher.
 	PRCCollectionService installOn: dispatcher. 
