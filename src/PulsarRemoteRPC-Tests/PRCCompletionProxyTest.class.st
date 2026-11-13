@@ -49,6 +49,7 @@ PRCCompletionProxyTest >> setUp [
 	server := PRCServer new.
 	server startOnPort: 0.
 	client := PRCConnection connectTo: '127.0.0.1' port: server port dispatcher: PRCDispatcher new.
+	client autoDebugFailures: false.
 	client prefetchEnabled: false
 ]
 

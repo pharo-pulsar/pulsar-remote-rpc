@@ -33,13 +33,14 @@ count - 1 timesRepeat: [ inner := Array with: inner ].
 ^ inner
 ]
 
-{ #category : 'private' }
+{ #category : 'running' }
 PRCObjectProxyTest >> setUp [
-super setUp.
-server := PRCServer new.
-server startOnPort: 0.
-clientDispatcher := PRCDispatcher new.
-client := PRCConnection connectTo: '127.0.0.1' port: server port dispatcher: clientDispatcher
+	super setUp.
+	server := PRCServer new.
+	server startOnPort: 0.
+	clientDispatcher := PRCDispatcher new.
+	client := PRCConnection connectTo: '127.0.0.1' port: server port dispatcher: clientDispatcher.
+	client autoDebugFailures: false
 ]
 
 { #category : 'private' }

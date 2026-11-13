@@ -1,5 +1,5 @@
 Class {
-	#name : 'PRCDebugSessionHandle',
+	#name : 'PRCDebugSession',
 	#superclass : 'Object',
 	#instVars : [
 		'identifier',
@@ -22,7 +22,7 @@ Class {
 }
 
 { #category : 'accessing' }
-PRCDebugSessionHandle class >> on: aConnection request: anIdentifier process: aProcess context: aContext exception: anException boundary: aBoundary [
+PRCDebugSession class >> on: aConnection request: anIdentifier process: aProcess context: aContext exception: anException boundary: aBoundary [
 	^ self new
 		initializeOn: aConnection request: anIdentifier process: aProcess context: aContext
 		exception: anException boundary: aBoundary;
@@ -30,29 +30,42 @@ PRCDebugSessionHandle class >> on: aConnection request: anIdentifier process: aP
 ]
 
 { #category : 'test' }
-PRCDebugSessionHandle class >> probe: anObject [
+PRCDebugSession class >> probe: anObject [
 	^ anObject
 ]
 
+{ #category : 'lifecycle' }
+PRCDebugSession >> abandon [
+	"Drop this session without touching the execution process: a restarted
+	 frame re-signaled and a fresh session supersedes this one."
+	| wasLive |
+	wasLive := lock critical: [
+		state = #live
+			ifTrue: [ state := #abandoned. true ]
+			ifFalse: [ false ] ].
+	wasLive ifTrue: [ self unregister ].
+	^ wasLive
+]
+
 { #category : 'accessing' }
-PRCDebugSessionHandle >> capabilities [
+PRCDebugSession >> capabilities [
 	^ #( #inspect #proceed #terminate #stepOver #stepInto #stepThrough #restart #return )
 ]
 
 { #category : 'accessing' }
-PRCDebugSessionHandle >> connection [
+PRCDebugSession >> connection [
 	^ connection
 ]
 
 { #category : 'accessing' }
-PRCDebugSessionHandle >> contextAt: aFrameId [
+PRCDebugSession >> contextAt: aFrameId [
 	(aFrameId isInteger and: [ aFrameId > 0 ])
 		ifFalse: [ self error: 'Invalid debug frame identifier' ].
 	^ frames at: aFrameId ifAbsent: [ self error: 'Unknown or stale debug frame' ]
 ]
 
 { #category : 'accessing' }
-PRCDebugSessionHandle >> contextsUpToBoundary [
+PRCDebugSession >> contextsUpToBoundary [
 	| current contexts |
 	current := self topContext.
 	contexts := OrderedCollection new.
@@ -65,12 +78,31 @@ PRCDebugSessionHandle >> contextsUpToBoundary [
 ]
 
 { #category : 'accessing' }
-PRCDebugSessionHandle >> exception [
+PRCDebugSession >> exception [
 	^ exception
 ]
 
+{ #category : 'lifecycle' }
+PRCDebugSession >> finishWithValue: aValue [
+	"Answer the pending request with aValue and end the session. The execution
+	 process is terminated: its handler will not send a failure reply."
+	| shouldFinish |
+	shouldFinish := lock critical: [
+		state = #live
+			ifTrue: [ state := #returned. true ]
+			ifFalse: [ false ] ].
+	shouldFinish ifFalse: [ self error: 'Remote debug session is no longer live' ].
+	[ requestId ifNotNil: [
+		connection send: (Dictionary newFrom: {
+				't' -> 1. 'id' -> requestId. 'ok' -> true. 'r' -> aValue }) ] ]
+		on: Error do: [ :ignored | nil ].
+	self unregister.
+	[ process terminate ] on: Error do: [ :ignored | nil ].
+	^ true
+]
+
 { #category : 'accessing' }
-PRCDebugSessionHandle >> frameDescriptorFor: aContext index: anIndex [
+PRCDebugSession >> frameDescriptorFor: aContext index: anIndex [
 	| id frame |
 	id := frameIds at: aContext ifAbsent: [ self error: 'Unknown debug frame' ].
 	frame := debugService frameFor: aContext index: anIndex.
@@ -81,7 +113,7 @@ PRCDebugSessionHandle >> frameDescriptorFor: aContext index: anIndex [
 ]
 
 { #category : 'accessing' }
-PRCDebugSessionHandle >> frameValuesAt: aFrameId in: aConnection [
+PRCDebugSession >> frameValuesAt: aFrameId in: aConnection [
 	| context index values method source |
 	context := self contextAt: aFrameId.
 	index := self indexOfContext: context.
@@ -100,17 +132,17 @@ PRCDebugSessionHandle >> frameValuesAt: aFrameId in: aConnection [
 ]
 
 { #category : 'accessing' }
-PRCDebugSessionHandle >> identifier [
+PRCDebugSession >> identifier [
 	^ identifier
 ]
 
 { #category : 'accessing' }
-PRCDebugSessionHandle >> indexOfContext: aContext [
+PRCDebugSession >> indexOfContext: aContext [
 	^ self contextsUpToBoundary detectIndex: [ :each | each == aContext ] ifNone: [ nil ]
 ]
 
 { #category : 'accessing' }
-PRCDebugSessionHandle >> initializeOn: aConnection request: anIdentifier process: aProcess context: aContext exception: anException boundary: aBoundary [
+PRCDebugSession >> initializeOn: aConnection request: anIdentifier process: aProcess context: aContext exception: anException boundary: aBoundary [
 	identifier := UUID new asString.
 	connection := aConnection.
 	requestId := anIdentifier.
@@ -124,15 +156,11 @@ PRCDebugSessionHandle >> initializeOn: aConnection request: anIdentifier process
 	lock := Mutex new.
 	state := #live.
 	debugService := PRCDebugService new.
-	session := DebugSession named: 'Remote ' , anException class name
-		on: aProcess
-		startedAt: aContext.
-	session exception: anException.
 	^ self
 ]
 
 { #category : 'accessing' }
-PRCDebugSessionHandle >> isInternalFrame: aContext [
+PRCDebugSession >> isInternalFrame: aContext [
 	| method package |
 	method := [ aContext method ] on: Error do: [ :ignored | nil ].
 	method ifNil: [ ^ false ].
@@ -141,27 +169,28 @@ PRCDebugSessionHandle >> isInternalFrame: aContext [
 ]
 
 { #category : 'accessing' }
-PRCDebugSessionHandle >> isLive [
+PRCDebugSession >> isLive [
 	^ state = #live
 ]
 
 { #category : 'Protocol (accessing) - 32 selector(s)' }
-PRCDebugSessionHandle >> maxStackFrames [
+PRCDebugSession >> maxStackFrames [
 	^ PRCDebugService maxStackFrames
 ]
 
-{ #category : 'Protocol (accessing) - 31 selector(s)' }
-PRCDebugSessionHandle >> performStep: aBlock frame: aFrameId [
+{ #category : 'accessing' }
+PRCDebugSession >> performStep: aBlock frame: aFrameId [
 	^ lock critical: [
-		| context |
+		| frameContext newContext |
 		self requireLive.
-		context := self contextAt: aFrameId.
-		aBlock value: context.
+		frameContext := self contextAt: aFrameId.
+		newContext := aBlock value: frameContext.
+		newContext ifNotNil: [ context := newContext ].
 		self stackPageFrom: 1 count: PRCDebugService maxStackPageItems ]
 ]
 
 { #category : 'accessing' }
-PRCDebugSessionHandle >> proceed [
+PRCDebugSession >> proceed [
 	| shouldResume |
 	shouldResume := lock critical: [
 		state = #live
@@ -169,22 +198,22 @@ PRCDebugSessionHandle >> proceed [
 			ifFalse: [ false ] ].
 	shouldResume ifFalse: [ self error: 'Remote debug session is no longer live' ].
 	self unregister.
-	session resume.
+	process resume.
 	^ true
 ]
 
 { #category : 'accessing' }
-PRCDebugSessionHandle >> process [
+PRCDebugSession >> process [
 	^ process
 ]
 
 { #category : 'accessing' }
-PRCDebugSessionHandle >> protocolNameOf: aContext [
+PRCDebugSession >> protocolNameOf: aContext [
 	^ [ aContext method protocolName asString ] on: Error do: [ :ignored | nil ]
 ]
 
 { #category : 'accessing' }
-PRCDebugSessionHandle >> rebuildFrameMaps: aCollection [
+PRCDebugSession >> rebuildFrameMaps: aCollection [
 	| identities |
 	identities := IdentityDictionary new.
 	frames := Dictionary new.
@@ -197,54 +226,63 @@ PRCDebugSessionHandle >> rebuildFrameMaps: aCollection [
 ]
 
 { #category : 'accessing' }
-PRCDebugSessionHandle >> requestId [
+PRCDebugSession >> requestId [
 	^ requestId
 ]
 
 { #category : 'accessing' }
-PRCDebugSessionHandle >> requireLive [
+PRCDebugSession >> requireLive [
 	state = #live ifFalse: [ self error: 'Remote debug session is no longer live' ]
 ]
 
-{ #category : 'accessing' }
-PRCDebugSessionHandle >> restartFrame: aFrameId [
-	^ self performStep: [ :context | session restart: context ] frame: aFrameId
+{ #category : 'stepping' }
+PRCDebugSession >> restartFrame: aFrameId [
+	"Unwind to the selected context and reset it to its initial bytecode. The
+	 frame stays paused; the next step or proceed re-executes it (and may
+	 re-signal into a fresh session)."
+	^ self performStep: [ :frame |
+		process popTo: frame.
+		process restartTop.
+		frame ] frame: aFrameId
 ]
 
-{ #category : 'Protocol (accessing) - 30 selector(s)' }
-PRCDebugSessionHandle >> returnExpression: aString frame: aFrameId [
-	^ lock critical: [
-		| context value |
+{ #category : 'stepping' }
+PRCDebugSession >> returnExpression: aString frame: aFrameId [
+	"Evaluate the expression in the selected remote frame and answer the
+	 pending request with that value. This is a forced return: the execution
+	 process is terminated and the client call completes with the value."
+	| value |
+	value := lock critical: [
+		| frameContext |
 		self requireLive.
 		(aString isString and: [ aString isEmpty not ])
 			ifFalse: [ self error: 'Expected a return value expression' ].
-		context := self contextAt: aFrameId.
-		value := session class compiler
-			source: aString;
-			context: context;
-			evaluate.
-		session returnValue: value from: context.
-		self stackPageFrom: 1 count: PRCDebugService maxStackPageItems ]
+		frameContext := self contextAt: aFrameId.
+		OpalEvaluator new
+			context: frameContext;
+			evaluate: aString ].
+	self finishWithValue: value.
+	^ true
 ]
 
 { #category : 'accessing' }
-PRCDebugSessionHandle >> session [
+PRCDebugSession >> session [
 	^ session
 ]
 
 { #category : 'accessing' }
-PRCDebugSessionHandle >> shutdown [
+PRCDebugSession >> shutdown [
 	| wasLive |
 	wasLive := lock critical: [
 		state = #live
 			ifTrue: [ state := #terminated. true ]
 			ifFalse: [ false ] ].
-	wasLive ifTrue: [ [ session terminate ] on: Error do: [ :ignored | nil ] ].
+	wasLive ifTrue: [ [ process terminate ] on: Error do: [ :ignored | nil ] ].
 	^ wasLive
 ]
 
 { #category : 'accessing' }
-PRCDebugSessionHandle >> stackPageFrom: start count: count [
+PRCDebugSession >> stackPageFrom: start count: count [
 	| contexts page index |
 	self requireLive.
 	(start isInteger and: [ start >= 1 ])
@@ -269,7 +307,7 @@ PRCDebugSessionHandle >> stackPageFrom: start count: count [
 ]
 
 { #category : 'accessing' }
-PRCDebugSessionHandle >> startedParameters [
+PRCDebugSession >> startedParameters [
 	| method |
 	method := [ context method ] on: Error do: [ :ignored | nil ].
 	^ Dictionary newFrom: {
@@ -281,27 +319,33 @@ PRCDebugSessionHandle >> startedParameters [
 		'capabilities' -> self capabilities }
 ]
 
-{ #category : 'stepping' }
-PRCDebugSessionHandle >> stepInto: aFrameId [
-	"Match the local debugger: enter quick methods so the step lands on the first visible bytecode."
-	^ self performStep: [ :context |
-		context stepIntoQuickMethod: true.
-		[ session stepInto: context ] ensure: [ context stepIntoQuickMethod: false ] ]
-		frame: aFrameId
+{ #category : 'accessing' }
+PRCDebugSession >> stepInto: aFrameId [
+	"Enter the selected message, matching the local debugger quick-method handling."
+	^ self performStep: [ :frame |
+		frame stepIntoQuickMethod: true.
+		[ process step: frame ] ensure: [ frame stepIntoQuickMethod: false ].
+		process suspendedContext ] frame: aFrameId
 ]
 
 { #category : 'accessing' }
-PRCDebugSessionHandle >> stepOver: aFrameId [
-	^ self performStep: [ :context | session stepOver: context ] frame: aFrameId
+PRCDebugSession >> stepOver: aFrameId [
+	"Complete the selected message and stop after the invoked method returns."
+	^ self performStep: [ :frame |
+		frame stepIntoQuickMethod: false.
+		process completeStep: frame ] frame: aFrameId
 ]
 
 { #category : 'accessing' }
-PRCDebugSessionHandle >> stepThrough: aFrameId [
-	^ self performStep: [ :context | session stepThrough: context ] frame: aFrameId
+PRCDebugSession >> stepThrough: aFrameId [
+	"Run to the home context of the selected block, as the local debugger does."
+	^ self performStep: [ :frame |
+		frame stepIntoQuickMethod: false.
+		process stepToHome: frame ] frame: aFrameId
 ]
 
 { #category : 'accessing' }
-PRCDebugSessionHandle >> terminate [
+PRCDebugSession >> terminate [
 	| request |
 	request := lock critical: [
 		state = #live
@@ -309,7 +353,7 @@ PRCDebugSessionHandle >> terminate [
 			ifFalse: [ nil ] ].
 	request ifNil: [ ^ false ].
 	self unregister.
-	[ session terminate ] on: Error do: [ :ignored | nil ].
+	[ process terminate ] on: Error do: [ :ignored | nil ].
 	[ request ifNotNil: [
 		connection
 			sendError: 'Remote debug session terminated'
@@ -319,11 +363,11 @@ PRCDebugSessionHandle >> terminate [
 ]
 
 { #category : 'accessing' }
-PRCDebugSessionHandle >> topContext [
-	^ session interruptedContext
+PRCDebugSession >> topContext [
+	^ context
 ]
 
 { #category : 'accessing' }
-PRCDebugSessionHandle >> unregister [
+PRCDebugSession >> unregister [
 	connection ifNotNil: [ connection removeDebugSession: self ]
 ]

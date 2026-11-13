@@ -17,7 +17,7 @@ Failures requested with a hold park the answering image's failed handler without
 Sessions come from `PRCRemoteError>>#debugSession` or are built from the peer's held notification; see `PRCRemoteError` for the failure model and `PRCConnection` for hold-aware calls and `Failure.held` subscriptions. Despite the similar name, PRCDebugService is a separate feature: it inspects a stopped SUnit test, not a failed RPC handler.
 "
 Class {
-	#name : 'PRCDebugSession',
+	#name : 'PRCHeldDebugSession',
 	#superclass : 'Object',
 	#instVars : [
 		'error'
@@ -27,7 +27,7 @@ Class {
 }
 
 { #category : 'instance creation' }
-PRCDebugSession class >> forHeldNotification: parameters connection: aConnection [
+PRCHeldDebugSession class >> forHeldNotification: parameters connection: aConnection [
 	"Build the session for the peer's Failure.held notification. The failure
 	belongs to the peer, so resolution goes through Object.error over this very
 	connection; only failures the peer raised itself are notified."
@@ -41,7 +41,7 @@ PRCDebugSession class >> forHeldNotification: parameters connection: aConnection
 ]
 
 { #category : 'instance creation' }
-PRCDebugSession class >> on: aPRCRemoteError [
+PRCHeldDebugSession class >> on: aPRCRemoteError [
 
 	^ self new
 		error: aPRCRemoteError;
@@ -49,31 +49,31 @@ PRCDebugSession class >> on: aPRCRemoteError [
 ]
 
 { #category : 'accessing' }
-PRCDebugSession >> error [
+PRCHeldDebugSession >> error [
 
 	^ error
 ]
 
 { #category : 'accessing' }
-PRCDebugSession >> error: aPRCRemoteError [
+PRCHeldDebugSession >> error: aPRCRemoteError [
 
 	error := aPRCRemoteError
 ]
 
 { #category : 'accessing' }
-PRCDebugSession >> failureId [
+PRCHeldDebugSession >> failureId [
 
 	^ error failureId
 ]
 
 { #category : 'controlling' }
-PRCDebugSession >> isHeld [
+PRCHeldDebugSession >> isHeld [
 
 	^ error isHeld
 ]
 
 { #category : 'accessing' }
-PRCDebugSession >> maxStackFrames [
+PRCHeldDebugSession >> maxStackFrames [
 	"Frames reported by stack, deepest first. Matches the answering image's
 	failure context depth limit; deeper frames were never kept."
 
@@ -81,7 +81,7 @@ PRCDebugSession >> maxStackFrames [
 ]
 
 { #category : 'printing' }
-PRCDebugSession >> printOn: aStream [
+PRCHeldDebugSession >> printOn: aStream [
 
 	aStream
 		nextPutAll: self class name;
@@ -91,25 +91,25 @@ PRCDebugSession >> printOn: aStream [
 ]
 
 { #category : 'accessing' }
-PRCDebugSession >> remoteContext [
+PRCHeldDebugSession >> remoteContext [
 
 	^ error remoteContext
 ]
 
 { #category : 'accessing' }
-PRCDebugSession >> remoteError [
+PRCHeldDebugSession >> remoteError [
 
 	^ error remoteError
 ]
 
 { #category : 'controlling' }
-PRCDebugSession >> resume [
+PRCHeldDebugSession >> resume [
 
 	^ error resume
 ]
 
 { #category : 'accessing' }
-PRCDebugSession >> stack [
+PRCHeldDebugSession >> stack [
 	"Answer one Dictionary per frame of the frozen failure stack, deepest
 	first: index, class and selector names. Each hop is a remote message to
 	the owning image, bounded by maxStackFrames; a frame that cannot be read
@@ -130,7 +130,7 @@ PRCDebugSession >> stack [
 ]
 
 { #category : 'private' }
-PRCDebugSession >> valueSafely: aBlock [
+PRCHeldDebugSession >> valueSafely: aBlock [
 
 	^ [ aBlock value ]
 		on: Error

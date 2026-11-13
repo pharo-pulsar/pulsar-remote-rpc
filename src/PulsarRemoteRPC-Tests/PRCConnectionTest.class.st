@@ -41,7 +41,8 @@ PRCConnectionTest >> setUp [
 	server dispatcher register: 'echo' do: [ :value | value ].
 	server startOnPort: 0.
 	clientDispatcher := PRCDispatcher new.
-	client := PRCConnection connectTo: '127.0.0.1' port: server port dispatcher: clientDispatcher
+	client := PRCConnection connectTo: '127.0.0.1' port: server port dispatcher: clientDispatcher.
+	client autoDebugFailures: false
 ]
 
 { #category : 'running' }

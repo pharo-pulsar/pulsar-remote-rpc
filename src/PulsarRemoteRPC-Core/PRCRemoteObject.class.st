@@ -95,11 +95,10 @@ PRCRemoteObject >> class [
 	^ facade
 ]
 
-{ #category : 'error handling' }
+{ #category : 'message forwarding' }
 PRCRemoteObject >> doesNotUnderstand: aMessage [
 	"Forward ordinary selectors. Explicit inherited forwarding methods handle selectors 
 	 that would otherwise be implemented by ProtoObject."
-
 	^ connection invoke: self selector: aMessage selector arguments: aMessage arguments
 ]
 

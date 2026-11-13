@@ -69,19 +69,29 @@ Class {
 	#package : 'PulsarRemoteRPC-Core'
 }
 
+{ #category : 'defaults' }
+PRCConnection class >> autoDebuggableMethods [
+	"Only user-facing proxy sends are auto-debugged. Service calls (evaluator,
+	 catalogs, diagnostics) stay synchronous: auto-debugging those can recurse
+	 through diagnostic queries and multiply live sessions."
+	^ #( 'Object.invoke' 'Block.invoke' )
+]
+
 { #category : 'instance creation' }
 PRCConnection class >> connectTo: host port: port dispatcher: aDispatcher [
 	"Create and start the client-side connection to a loopback listener. The
         supplied dispatcher handles requests and notifications that arrive in
         this image, including callbacks. It need not register the built-in
         object operations; initialization installs those on both sides.
+        Outbound connections auto-debug user-facing proxy failures and open one
+        debugger window per failure by default.
 
         remote := PRCConnection 
         	connectTo: '127.0.0.1' 
         	port: 9000
             dispatcher: PRCDispatcher new."
 	| socket connection |
-	
+
 	(#('127.0.0.1' 'localhost') includes: host) ifFalse: [ self error: 'RPC permits loopback connections only' ].
 	
 	socket := Socket newTCP: SocketAddressInformation addressFamilyINET4.
@@ -89,12 +99,26 @@ PRCConnection class >> connectTo: host port: port dispatcher: aDispatcher [
 	^ [ socket connectTo: (NetNameResolver addressForName: host) port: port.
 		connection := self onSocket: socket dispatcher: aDispatcher.
 		connection start.
+		connection autoDebugFailures: self defaultAutoDebugFailures.
+		self defaultAutoOpenRemoteDebugger ifTrue: [ connection openDebuggerOnDebugStarted ].
 		connection 
 	] 
 	on: Error 
 	do: [ :error | 
 		socket destroy. 
 		error pass ]
+]
+
+{ #category : 'defaults' }
+PRCConnection class >> defaultAutoDebugFailures [
+	"Mark user-facing proxy sends as debuggable for new outbound connections."
+	^ true
+]
+
+{ #category : 'defaults' }
+PRCConnection class >> defaultAutoOpenRemoteDebugger [
+	"Open a debugger window for every live session started by a new outbound connection."
+	^ true
 ]
 
 { #category : 'class initialization' }
@@ -180,7 +204,6 @@ PRCConnection >> call: methodName with: parameters timeoutMilliseconds: millisec
         to convert an application result to its local proxy.
 
         remote call: 'ping' with: nil timeoutMilliseconds: 3000."
-
 	| call |
 	call := self request: methodName with: parameters.
 	^ [ call waitForMilliseconds: milliseconds ]
@@ -296,6 +319,11 @@ PRCConnection >> collectionFor: aReference [
 { #category : 'private' }
 PRCConnection >> debugSessionAt: anIdentifier [
 	^ self debugSessions at: anIdentifier ifAbsent: [ nil ]
+]
+
+{ #category : 'debug sessions' }
+PRCConnection >> debugSessionForRequest: identifier [
+	^ self debugSessions detect: [ :each | each requestId = identifier ] ifNone: [ nil ]
 ]
 
 { #category : 'private' }
@@ -543,12 +571,33 @@ PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
 	failureCounter := 0. 
 	debugSessions := Dictionary new.
 	autoDebugFailures := true.
-	remoteClasses := Dictionary new. prefetchEnabled := true. prefetching := Set new. prefetchLock := Mutex new. catalogTtlMilliseconds := 60000. environmentBindings := Dictionary new. environmentLock := Mutex new. catalogCacheLock := Mutex new.
+	remoteClasses := Dictionary new. 
+	prefetchEnabled := true. 
+	prefetching := Set new. 
+	prefetchLock := Mutex new. 
+	catalogTtlMilliseconds := 60000. 
+	environmentBindings := Dictionary new. 
+	environmentLock := Mutex new. 
+	catalogCacheLock := Mutex new.
 	PRCObjectService installOn: dispatcher.
 	PRCCollectionService installOn: dispatcher. 
 	PRCBlockService installOn: dispatcher. 
-	PRCClassService installOn: dispatcher. PRCEnvironmentService installOn: dispatcher. PRCClassChangeService installOn: dispatcher. PRCEvaluatorService installOn: dispatcher. PRCDebugSessionService installOn: dispatcher.
-	dispatcher register: 'RPC.diagnostics' withSessionDo: [ :ignored :session | session diagnostics ]. dispatcher register: 'Methods.changed' do: [ :payload | self remoteMethodChanged: payload ]. dispatcher register: 'Classes.changed' do: [ :payload | self remoteClassChanged: payload ].
+	PRCClassService installOn: dispatcher. 
+	PRCEnvironmentService installOn: dispatcher. 
+	PRCClassChangeService installOn: dispatcher. 
+	PRCEvaluatorService installOn: dispatcher. 
+	PRCDebugSessionService installOn: dispatcher.
+	
+	dispatcher 
+		register: 'RPC.diagnostics' 
+		withSessionDo: [ :ignored :session | session diagnostics ]. 
+	dispatcher 
+		register: 'Classes.changed' 
+		do: [ :payload | self remoteClassChanged: payload ].
+	dispatcher 
+		register: 'Methods.changed' 
+		do: [ :payload | self remoteMethodChanged: payload ]. 
+	
 	running := false
 ]
 
@@ -584,13 +633,12 @@ PRCConnection >> invalidateRemoteClassNamed: aName [
 				ifTrue: [ facade prcInvalidateCatalog ] ] ]
 ]
 
-{ #category : 'private' }
+{ #category : 'invoking' }
 PRCConnection >> invoke: anObject selector: selector arguments: arguments [
 	"Wrap each application argument individually. The argument array and request map are 
 	 structural. An argument may copy a literal-closed container, which is what lets the 
 	 peer iterate a small client collection with its own blocks; anything aliased, larger, 
 	 or holding objects stays one reference."
-
 	| descriptor parameters |
 	descriptor := self referenceFor: anObject.
 	self validateRemoteReference: descriptor.
@@ -679,6 +727,12 @@ lastRenewal := Time millisecondClockValue.
             lastRenewal := now ] ] ]
 ]
 
+{ #category : 'debug sessions' }
+PRCConnection >> maxDebugSessions [
+	"Bound live sessions so a runaway failure cannot exhaust the image."
+	^ 4
+]
+
 { #category : 'accessing' }
 PRCConnection >> maxHoldMilliseconds [
 	"Longest a failed worker may stay parked, clamping any requested hold.
@@ -718,22 +772,21 @@ PRCConnection >> onClose: aBlock [
 
 { #category : 'debug sessions' }
 PRCConnection >> onDebugStarted: aBlock [
-	"Run aBlock with a PRCLiveDebugSession every time the peer starts a live debug session on this connection."
+	"Run aBlock with a PRCRemoteDebugSession every time the peer starts a live debug session on this connection."
 	dispatcher register: 'Debug.started' withSessionDo: [ :parameters :session |
-		aBlock value: (PRCLiveDebugSession on: parameters connection: session) ]
+		aBlock value: (PRCRemoteDebugSession on: parameters connection: session) ]
 ]
 
-{ #category : 'receiving' }
+{ #category : 'failure handling' }
 PRCConnection >> onFailureHeld: aBlock [
-	"Run aBlock with a PRCDebugSession every time the peer parks one of its
-	failed handlers on this connection (call:with:timeoutMilliseconds:hold:).
-	The Failure.held notification precedes the failure answer, so the observer
-	holds a working session while the remote worker is parked, possibly before
-	the requesting process has even seen the PRCRemoteError. Only failures the
-	peer raised itself are notified; re-registering replaces the observer."
-
+	"Run aBlock with a PRCHeldDebugSession every time the peer parks one of its
+	 failed handlers on this connection (call:with:timeoutMilliseconds:hold:).
+	 The Failure.held notification precedes the failure answer, so the observer
+	 holds a working session while the remote worker is parked, possibly before
+	 the requesting process has even seen the PRCRemoteError. Only failures the
+	 peer raised itself are notified; re-registering replaces the observer."
 	dispatcher register: 'Failure.held' withSessionDo: [ :parameters :session |
-		aBlock value: (PRCDebugSession forHeldNotification: parameters connection: session) ]
+		aBlock value: (PRCHeldDebugSession forHeldNotification: parameters connection: session) ]
 ]
 
 { #category : 'debug sessions' }
@@ -1280,11 +1333,12 @@ PRCConnection >> sessionId [ ^ sessionId
 
 { #category : 'debug sessions' }
 PRCConnection >> shouldAutoDebugMethod: methodName lane: lane [
-	"Only top-level interactive calls are auto-debugged: bulk traffic, nested
-	 callbacks and debugger commands must keep their normal synchronous behavior."
+	"Only top-level user-facing proxy sends are auto-debugged: bulk traffic,
+	 nested callbacks, debugger commands and internal service calls must keep
+	 their normal synchronous behavior."
 	self autoDebugFailures ifFalse: [ ^ false ].
 	lane = 'interactive' ifFalse: [ ^ false ].
-	(methodName beginsWith: 'Debug.') ifTrue: [ ^ false ].
+	(self class autoDebuggableMethods includes: methodName) ifFalse: [ ^ false ].
 	^ scheduler outgoingDepth = 0
 ]
 
@@ -1339,10 +1393,16 @@ PRCConnection >> start [
 
 { #category : 'private' }
 PRCConnection >> startDebugSessionFor: anException request: identifier boundary: aBoundary [
-	"Keep the failing worker alive inside a live DebugSession so the peer can inspect, step, restart, return and proceed the real stack. The handler resumes and answers normally after a proceed; terminating the session answers the pending request instead."
+	"Keep the failing execution process alive inside a live session so the peer
+	 can inspect, step, restart, return and proceed the real stack. If the same
+	 request already has a session (a restarted frame re-signaled), abandon the
+	 stale one without killing the process and register a fresh session. Refuse
+	 new sessions when the connection already holds the maximum."
 	| process handle |
-	process := Processor realActiveProcess.
-	handle := PRCDebugSessionHandle
+	self debugSessions size >= self maxDebugSessions ifTrue: [ ^ nil ].
+	( self debugSessionForRequest: identifier ) ifNotNil: [ :old | old abandon ].
+	process := Processor activeProcess.
+	handle := PRCDebugSession
 		on: self
 		request: identifier
 		process: process

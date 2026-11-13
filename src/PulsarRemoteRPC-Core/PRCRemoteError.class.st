@@ -72,13 +72,12 @@ PRCRemoteError >> connection: aConnection [
 
 { #category : 'accessing' }
 PRCRemoteError >> debugSession [
-	"Answer a PRCDebugSession handle for this failure: the real remote
-	exception, the frozen stack descriptors, and isHeld/resume when the
-	answering image parked its handler. nil when there is no failure locator
-	(timeouts, overloads and decoding errors carry none)."
-
+	"Answer a PRCHeldDebugSession facade for a held failure: the real remote
+	 exception, the frozen stack descriptors, and isHeld/resume when the
+	 answering image parked its handler. nil when there is no failure locator
+	 (timeouts, overloads and decoding errors carry none)."
 	failureId ifNil: [ ^ nil ].
-	^ PRCDebugSession on: self
+	^ PRCHeldDebugSession on: self
 ]
 
 { #category : 'rivate\'' }

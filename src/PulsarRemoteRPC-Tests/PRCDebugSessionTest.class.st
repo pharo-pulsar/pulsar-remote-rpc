@@ -23,6 +23,7 @@ PRCDebugSessionTest >> setUp [
 	server startOnPort: 0.
 	clientDispatcher := PRCDispatcher new.
 	client := PRCConnection connectTo: '127.0.0.1' port: server port dispatcher: clientDispatcher.
+	client autoDebugFailures: false.
 	client prefetchEnabled: false.
 	sessionSemaphore := Semaphore new.
 	startedSession := nil.
@@ -36,7 +37,12 @@ PRCDebugSessionTest >> setUp [
 { #category : 'running' }
 PRCDebugSessionTest >> startAutoDebugCall [
 	[
-		[ callResult at: 1 put: ( client call: 'debugBoom' with: nil timeoutMilliseconds: 30000 ) ]
+		[ callResult at: 1 put: ( client call: 'Object.invoke'
+			with: ( Dictionary newFrom: {
+				'receiver' -> ( client environment at: #Object ).
+				'selector' -> 'doesNotExist'.
+				'arguments' -> #() } )
+			timeoutMilliseconds: 30000 ) ]
 			on: Error do: [ :error | callResult at: 2 put: error ].
 		callSemaphore signal ] forkAt: Processor userBackgroundPriority
 ]
@@ -77,7 +83,9 @@ PRCDebugSessionTest >> testAutoDebugSelection [
 	client autoDebugFailures: true.
 	self assert: ( client shouldAutoDebugMethod: 'Object.invoke' lane: 'interactive' ).
 	self deny: ( client shouldAutoDebugMethod: 'Object.invoke' lane: 'bulk' ).
-	self deny: ( client shouldAutoDebugMethod: 'Debug.sessionStack' lane: 'interactive' )
+	self deny: ( client shouldAutoDebugMethod: 'Evaluator.evaluate' lane: 'interactive' ).
+	self deny: ( client shouldAutoDebugMethod: 'Debug.sessionStack' lane: 'interactive' ).
+	self deny: ( client shouldAutoDebugMethod: 'echo' lane: 'interactive' )
 ]
 
 { #category : 'tests' }
@@ -137,6 +145,34 @@ PRCDebugSessionTest >> testProceedResumesTheHandlerAndFailsTheCall [
 	error := callResult at: 2.
 	self assert: ( error isKindOf: PRCRemoteError ).
 	self assert: error code equals: 'HandlerError'
+]
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> testRestartReSignalsIntoAFreshSession [
+	| first second |
+	self startDebugCall.
+	first := self waitForSession.
+	first restart: first frames first.
+	first proceed.
+	self deny: ( sessionSemaphore waitTimeoutMilliseconds: 5000 ).
+	second := startedSession.
+	self deny: second == first.
+	self assert: second isLive.
+	second terminate.
+	self deny: ( callSemaphore waitTimeoutMilliseconds: 5000 ).
+	self assert: ( callResult at: 2 ) code equals: 'DebugTerminated'
+]
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> testReturnValueAnswersThePendingCall [
+	| session |
+	self startDebugCall.
+	session := self waitForSession.
+	session returnExpression: '42' from: session frames first.
+	self deny: ( callSemaphore waitTimeoutMilliseconds: 5000 ).
+	self assert: ( callResult at: 1 ) equals: 42.
+	self deny: session isLive.
+	self assert: session frames isEmpty
 ]
 
 { #category : 'tests' }

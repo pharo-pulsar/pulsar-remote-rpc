@@ -1,5 +1,5 @@
 Class {
-	#name : 'PRCLiveDebugSession',
+	#name : 'PRCRemoteDebugSession',
 	#superclass : 'Object',
 	#instVars : [
 		'identifier',
@@ -18,14 +18,14 @@ Class {
 }
 
 { #category : 'instance creation' }
-PRCLiveDebugSession class >> on: parameters connection: aConnection [
+PRCRemoteDebugSession class >> on: parameters connection: aConnection [
 	^ self new
 		initializeOn: parameters connection: aConnection;
 		yourself
 ]
 
 { #category : 'accessing' }
-PRCLiveDebugSession >> buildFramesFrom: aCollection [
+PRCRemoteDebugSession >> buildFramesFrom: aCollection [
 	| built |
 	built := aCollection collect: [ :each | PRCRemoteContext on: self descriptor: each ].
 	built doWithIndex: [ :each :position |
@@ -34,29 +34,27 @@ PRCLiveDebugSession >> buildFramesFrom: aCollection [
 ]
 
 { #category : 'accessing' }
-PRCLiveDebugSession >> capabilities [
+PRCRemoteDebugSession >> capabilities [
 	^ capabilities
 ]
 
 { #category : 'accessing' }
-PRCLiveDebugSession >> className [
+PRCRemoteDebugSession >> className [
 	^ className
 ]
 
-{ #category : 'accessing' }
-PRCLiveDebugSession >> clear [
-	frames := nil.
-	ended := true.
-	^ self
+{ #category : 'operations' }
+PRCRemoteDebugSession >> clear [
+	self markEnded
 ]
 
 { #category : 'accessing' }
-PRCLiveDebugSession >> connection [
+PRCRemoteDebugSession >> connection [
 	^ connection
 ]
 
 { #category : 'accessing' }
-PRCLiveDebugSession >> fetchFrames [
+PRCRemoteDebugSession >> fetchFrames [
 	| result items all start done |
 	all := OrderedCollection new.
 	start := 1.
@@ -72,28 +70,30 @@ PRCLiveDebugSession >> fetchFrames [
 ]
 
 { #category : 'accessing' }
-PRCLiveDebugSession >> frameValuesAt: aFrameId [
+PRCRemoteDebugSession >> frameValuesAt: aFrameId [
 	^ self sessionCall: 'Debug.sessionFrame'
 		with: (Dictionary newFrom: { 'frameId' -> aFrameId })
 ]
 
 { #category : 'accessing' }
-PRCLiveDebugSession >> frames [
-	^ frames ifNil: [ frames := self fetchFrames ]
+PRCRemoteDebugSession >> frames [
+	^ ended
+		ifTrue: [ frames ifNil: [ #() ] ]
+		ifFalse: [ frames ifNil: [ frames := self fetchFrames ] ]
 ]
 
 { #category : 'accessing' }
-PRCLiveDebugSession >> identifier [
+PRCRemoteDebugSession >> identifier [
 	^ identifier
 ]
 
 { #category : 'accessing' }
-PRCLiveDebugSession >> includesCapability: aSymbol [
+PRCRemoteDebugSession >> includesCapability: aSymbol [
 	^ capabilities includes: aSymbol
 ]
 
 { #category : 'accessing' }
-PRCLiveDebugSession >> initializeOn: parameters connection: aConnection [
+PRCRemoteDebugSession >> initializeOn: parameters connection: aConnection [
 	connection := aConnection.
 	identifier := parameters at: 'sessionId' ifAbsent: [ nil ].
 	requestId := parameters at: 'requestId' ifAbsent: [ nil ].
@@ -108,32 +108,39 @@ PRCLiveDebugSession >> initializeOn: parameters connection: aConnection [
 ]
 
 { #category : 'accessing' }
-PRCLiveDebugSession >> interruptedContext [
+PRCRemoteDebugSession >> interruptedContext [
 	^ self frames ifEmpty: [ nil ] ifNotEmpty: [ :each | each first ]
 ]
 
 { #category : 'accessing' }
-PRCLiveDebugSession >> isContextPostMortem: aContext [
+PRCRemoteDebugSession >> isContextPostMortem: aContext [
 	^ false
 ]
 
 { #category : 'accessing' }
-PRCLiveDebugSession >> isLive [
+PRCRemoteDebugSession >> isLive [
 	^ ended not
 ]
 
+{ #category : 'lifecycle' }
+PRCRemoteDebugSession >> markEnded [
+	ended := true.
+	frames := #().
+	^ self
+]
+
 { #category : 'accessing' }
-PRCLiveDebugSession >> message [
+PRCRemoteDebugSession >> message [
 	^ message
 ]
 
 { #category : 'accessing' }
-PRCLiveDebugSession >> name [
+PRCRemoteDebugSession >> name [
 	^ label
 ]
 
 { #category : 'accessing' }
-PRCLiveDebugSession >> openDebugger [
+PRCRemoteDebugSession >> openDebugger [
 	"Open the Pulsar debugger on this live remote session. Callers on a non-UI process should defer."
 	| application |
 	application := PulsarApplication running ifNil: [ PulsarApplication new ].
@@ -144,47 +151,47 @@ PRCLiveDebugSession >> openDebugger [
 ]
 
 { #category : 'accessing' }
-PRCLiveDebugSession >> printOn: aStream [
+PRCRemoteDebugSession >> printOn: aStream [
 	aStream nextPutAll: 'PRCLiveDebugSession(' , identifier printString , ')'
 ]
 
-{ #category : 'accessing' }
-PRCLiveDebugSession >> proceed [
+{ #category : 'operations' }
+PRCRemoteDebugSession >> proceed [
 	[ self sessionCall: 'Debug.sessionProceed' with: #() ]
 		on: Error do: [ :ignored | nil ].
-	ended := true.
+	self markEnded.
+]
+
+{ #category : 'accessing' }
+PRCRemoteDebugSession >> refreshFrames [
+	ended
+		ifTrue: [ frames := #() ]
+		ifFalse: [ frames := nil ].
 	^ self
 ]
 
 { #category : 'accessing' }
-PRCLiveDebugSession >> refreshFrames [
-	frames := nil.
-	^ self
-]
-
-{ #category : 'accessing' }
-PRCLiveDebugSession >> requestId [
+PRCRemoteDebugSession >> requestId [
 	^ requestId
 ]
 
 { #category : 'accessing' }
-PRCLiveDebugSession >> restart: aContext [
+PRCRemoteDebugSession >> restart: aContext [
 	self sessionCall: 'Debug.sessionRestart'
 		with: (Dictionary newFrom: { 'frameId' -> aContext frameId }).
 	self refreshFrames.
 	^ self
 ]
 
-{ #category : 'accessing' }
-PRCLiveDebugSession >> returnExpression: aString from: aContext [
+{ #category : 'operations' }
+PRCRemoteDebugSession >> returnExpression: aString from: aContext [
 	self sessionCall: 'Debug.sessionReturn'
-		with: (Dictionary newFrom: { 'frameId' -> aContext frameId. 'expression' -> aString }).
-	self refreshFrames.
-	^ self
+		with: ( Dictionary newFrom: { 'frameId' -> aContext frameId. 'expression' -> aString } ).
+	self markEnded
 ]
 
 { #category : 'accessing' }
-PRCLiveDebugSession >> selectedCodeRangeForContext: aContext [
+PRCRemoteDebugSession >> selectedCodeRangeForContext: aContext [
 	| start end |
 	start := aContext sourceStart.
 	end := aContext sourceEnd.
@@ -194,12 +201,12 @@ PRCLiveDebugSession >> selectedCodeRangeForContext: aContext [
 ]
 
 { #category : 'accessing' }
-PRCLiveDebugSession >> selector [
+PRCRemoteDebugSession >> selector [
 	^ selector
 ]
 
 { #category : 'accessing' }
-PRCLiveDebugSession >> sessionCall: aMethod with: aDictionary [
+PRCRemoteDebugSession >> sessionCall: aMethod with: aDictionary [
 	| parameters |
 	self isLive ifFalse: [ self error: 'Remote debug session is no longer live' ].
 	parameters := Dictionary new.
@@ -213,12 +220,12 @@ PRCLiveDebugSession >> sessionCall: aMethod with: aDictionary [
 ]
 
 { #category : 'accessing' }
-PRCLiveDebugSession >> stack [
+PRCRemoteDebugSession >> stack [
 	^ self frames
 ]
 
 { #category : 'accessing' }
-PRCLiveDebugSession >> stepInto: aContext [
+PRCRemoteDebugSession >> stepInto: aContext [
 	self sessionCall: 'Debug.sessionStepInto'
 		with: (Dictionary newFrom: { 'frameId' -> aContext frameId }).
 	self refreshFrames.
@@ -226,7 +233,7 @@ PRCLiveDebugSession >> stepInto: aContext [
 ]
 
 { #category : 'accessing' }
-PRCLiveDebugSession >> stepOver: aContext [
+PRCRemoteDebugSession >> stepOver: aContext [
 	self sessionCall: 'Debug.sessionStepOver'
 		with: (Dictionary newFrom: { 'frameId' -> aContext frameId }).
 	self refreshFrames.
@@ -234,7 +241,7 @@ PRCLiveDebugSession >> stepOver: aContext [
 ]
 
 { #category : 'accessing' }
-PRCLiveDebugSession >> stepThrough: aContext [
+PRCRemoteDebugSession >> stepThrough: aContext [
 	self sessionCall: 'Debug.sessionStepThrough'
 		with: (Dictionary newFrom: { 'frameId' -> aContext frameId }).
 	self refreshFrames.
@@ -242,15 +249,14 @@ PRCLiveDebugSession >> stepThrough: aContext [
 ]
 
 { #category : 'accessing' }
-PRCLiveDebugSession >> supportsStepping [
+PRCRemoteDebugSession >> supportsStepping [
 	^ self includesCapability: #stepOver
 ]
 
-{ #category : 'accessing' }
-PRCLiveDebugSession >> terminate [
-	(ended not and: [ connection notNil ]) ifTrue: [
+{ #category : 'operations' }
+PRCRemoteDebugSession >> terminate [
+	( ended not and: [ connection notNil ] ) ifTrue: [
 		[ self sessionCall: 'Debug.sessionTerminate' with: #() ]
 			on: Error do: [ :ignored | nil ] ].
-	ended := true.
-	^ self
+	self markEnded
 ]
