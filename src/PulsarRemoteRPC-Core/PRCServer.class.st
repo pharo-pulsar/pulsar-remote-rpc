@@ -116,7 +116,10 @@ PRCServer >> printOn: stream [
 
 	super printOn: stream.
 	socket 
-		ifNotNil: [ f'\[[socket port]: [socket statusString]]' ] 
+		ifNotNil: [ 
+			stream print: socket port. 
+			stream << ': '.
+			stream << socket statusString  ] 
 		ifNil: [ '[not initialized]' ]
 ]
 
