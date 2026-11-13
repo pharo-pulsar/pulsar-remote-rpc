@@ -35,6 +35,11 @@ PRCRemoteCollection class >> isPagingClassNamed: aString [
 	^ aString = 'Array' or: [ aString = 'OrderedCollection' ]
 ]
 
+{ #category : 'accessing' }
+PRCRemoteCollection class >> proxyProtocolSelectors [
+	^ super proxyProtocolSelectors , #(#allSatisfy: #anySatisfy: #at: #collect: #count: #detect: #detect:ifNone: #do: #do:separatedBy: #doWithIndex: #doesNotUnderstand: #first #ifEmpty: #ifEmpty:ifNotEmpty: #ifNotEmpty: #inject:into: #isEmpty #last #noneSatisfy: #notEmpty #reject: #reverseDo: #select: #size #with:do: #withIndexDo:)
+]
+
 { #category : 'testing' }
 PRCRemoteCollection >> allSatisfy: aBlock [
 	"Test elements in this image while streaming pages; answer false as soon as one fails."

@@ -179,6 +179,15 @@ ProtoObject selectors do: [ :selector |
 ]
 
 { #category : 'tests' }
+PRCObjectProxyTest >> testEveryProxySelectorHasAPolicy [
+	"Instance-side selectors are proxy protocol unless they are proxy infrastructure: infrastructure never shadows a message the proxied object could implement."
+	PRCRemoteObject withAllSubclasses do: [ :each |
+		each selectors do: [ :selector |
+			self assert: ( ( selector asString beginsWith: 'prc' )
+				or: [ each proxyProtocolSelectors includes: selector ] ) ] ]
+]
+
+{ #category : 'tests' }
 PRCObjectProxyTest >> testExplicitCallbackCancellationBreaksCycle [
 | fixture callback |
 fixture := self fixture.

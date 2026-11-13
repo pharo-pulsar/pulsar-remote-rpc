@@ -40,14 +40,14 @@ PRCClassFacadeTest >> testCatalogCacheLifecycleServesStaleAndRefreshes [
 	| object facade |
 	object := self remoteCollectionInstance.
 	facade := object class.
-	self deny: facade hasCatalog.
-	facade catalog.
-	self assert: facade hasCatalog.
-	self deny: facade isCatalogExpired.
+	self deny: facade prcHasCatalog.
+	facade prcCatalog.
+	self assert: facade prcHasCatalog.
+	self deny: facade prcIsCatalogExpired.
 	client catalogTtlMilliseconds: -1.
-	self assert: facade isCatalogExpired.
-	facade refreshCatalog.
-	self assert: facade hasCatalog
+	self assert: facade prcIsCatalogExpired.
+	facade prcRefreshCatalog.
+	self assert: facade prcHasCatalog
 ]
 
 { #category : 'tests' }
@@ -56,9 +56,9 @@ PRCClassFacadeTest >> testCatalogFailureDegradesToEmptyCatalog [
 	| object facade |
 	object := self remoteCollectionInstance.
 	facade := object class.
-	facade catalog.
+	facade prcCatalog.
 	client close.
-	self shouldnt: [ facade refreshCatalog ] raise: Error.
+	self shouldnt: [ facade prcRefreshCatalog ] raise: Error.
 	self assert: facade selectors isEmpty
 ]
 
@@ -80,13 +80,13 @@ PRCClassFacadeTest >> testEnvironmentMirrorStaysLocalAfterWarmUp [
 	facade := client environment at: #OrderedCollection.
 	facade selectors.
 	facade hasBindingThatBeginsWith: 'Obje'.
-	bindings := facade environmentBindings.
+	bindings := facade prcEnvironmentBindings.
 	before := server sessions first exportedCount.
 	self assert: ( facade hasBindingThatBeginsWith: 'Obje' ).
 	self deny: ( facade hasBindingThatBeginsWith: 'ZZZ' ).
 	after := server sessions first exportedCount.
 	self assert: after equals: before.
-	self assert: ( facade environmentBindings ) identicalTo: bindings
+	self assert: ( facade prcEnvironmentBindings ) identicalTo: bindings
 ]
 
 { #category : 'tests' }
@@ -99,9 +99,9 @@ PRCClassFacadeTest >> testExplicitRefreshSeesARemoteMethodChange [
 	facade selectors.
 	self deny: ( facade selectors includes: #prcRefreshProbe ).
 	[ classProxy compile: 'prcRefreshProbe ^ 1' classified: 'accessing'.
-	  facade refreshCatalog.
+	  facade prcRefreshCatalog.
 	  self assert: ( facade selectors includes: #prcRefreshProbe ) ]
-		ensure: [ classProxy removeSelector: #prcRefreshProbe. facade refreshCatalog ].
+		ensure: [ classProxy removeSelector: #prcRefreshProbe. facade prcRefreshCatalog ].
 	self deny: ( facade selectors includes: #prcRefreshProbe )
 ]
 
@@ -180,8 +180,8 @@ PRCClassFacadeTest >> testPrefetchWarmsTheClassCatalogInBackground [
 	client prefetchEnabled: true.
 	object := self remoteCollectionInstance.
 	facade := object class.
-	40 timesRepeat: [ facade hasCatalog ifFalse: [ ( Delay forMilliseconds: 25 ) wait ] ].
-	self assert: facade hasCatalog
+	40 timesRepeat: [ facade prcHasCatalog ifFalse: [ ( Delay forMilliseconds: 25 ) wait ] ].
+	self assert: facade prcHasCatalog
 ]
 
 { #category : 'tests' }

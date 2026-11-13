@@ -12,6 +12,7 @@ Client image:
     array class == (globals at: #OrderedCollection).
 
 Use remote referenceFor: array for its descriptor, remote release: array timeoutMilliseconds: 3000 for explicit revocation, and remote invoke: array selector: #size arguments: #() timeoutMilliseconds: 3000 for selector collisions. Do not use explicit release when closing a view that shares this proxy with other callers. The connection weakly caches canonical proxies and keeps no proxy alive just for identity.
+Instance-side selectors are part of the proxied object protocol unless prefixed with prc: forwarded messages, local emulations and guards keep the plain selector; prc selectors are proxy infrastructure (connection, reference, paging, catalog, mirrors) and must never shadow a message the proxied object could implement. Class>>proxyProtocolSelectors lists the plain ones and PRCObjectProxyTest enforces the policy.
 "
 Class {
 	#name : 'PRCRemoteObject',
@@ -49,6 +50,12 @@ PRCRemoteObject class >> localInheritedSelectors [
 { #category : 'private' }
 PRCRemoteObject class >> on: aConnection reference: aReference [
 ^ self basicNew prcInitializeOn: aConnection reference: aReference
+]
+
+{ #category : 'accessing' }
+PRCRemoteObject class >> proxyProtocolSelectors [
+	"Answer the selectors that intentionally belong to the proxy protocol: forwarded messages, local emulations of the proxied behavior, and guards required by local tools. Every other instance-side selector must be prc-prefixed so it never shadows a message the proxied object could implement."
+	^ #(#allInspectorNodes #allModelInspectorNodes #allSelectorsToTestInMethodFinder #become: #becomeForward: #becomeForward:copyHash: #class #doesNotUnderstand: #evaluatorInitialText: #executeMethod: #flag: #fuelPointsTo: #initialize #insIsEqual: #inspectionContexts #inspectionMeta: #inspectionRaw: #inspectorIconName #inspectorNodes #inspectorPerform: #inspectorPerform:with: #instVarNamed: #instVarsInclude: #isImmediateObject #metaLinkOptions #nextInstance #nextObject #nonAnonymousClass #pointersTo #pointersToAmong: #pointersToExcept: #pointersToExcept:among: #pointsTo: #printString #rFwithArgs:executeMethod: #rfIsEqual: #stDisplayString #tryPrimitive:withArgs: #withArgs:executeMethod:)
 ]
 
 { #category : 'inherited forwarding' }
@@ -148,14 +155,6 @@ PRCRemoteObject >> instVarsInclude: anObject [
 PRCRemoteObject >> isImmediateObject [
 
 	^ connection invoke: self selector: #isImmediateObject arguments: #(  )
-]
-
-{ #category : 'testing' }
-PRCRemoteObject >> isProxy: anObject [
-	"Answer whether anObject is a proxy of this class or of a specialization, without triggering message forwarding."
-	| class |
-	class := self localClassOf: anObject.
-	^ class == self or: [ class withAllSuperclasses includes: self ]
 ]
 
 { #category : 'inherited forwarding' }

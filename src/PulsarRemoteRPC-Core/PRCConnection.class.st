@@ -318,7 +318,7 @@ PRCConnection >> environment [
 { #category : 'accessing' }
 PRCConnection >> environmentBindingsFor: aFacade [
 	| key entry |
-	key := aFacade environmentKey.
+	key := aFacade prcEnvironmentKey.
 	entry := environmentLock critical: [ environmentBindings at: key ifAbsent: [ nil ] ].
 	entry ifNotNil: [
 		( entry isExpiredFor: self catalogTtlMilliseconds ) ifTrue: [ self prefetchEnvironmentBindingsFor: aFacade ].
@@ -457,7 +457,7 @@ PRCConnection >> invalidateAllClassCatalogs [
 	facades := catalogCacheLock critical: [ remoteClasses values asArray ].
 	facades do: [ :facade |
 		( PRCRemoteObject localClassOf: facade ) == PRCRemoteClass
-			ifTrue: [ facade invalidateCatalog ] ]
+			ifTrue: [ facade prcInvalidateCatalog ] ]
 ]
 
 { #category : 'accessing' }
@@ -480,7 +480,7 @@ PRCConnection >> invalidateRemoteClassNamed: aName [
 	facades do: [ :facade |
 		facade ifNotNil: [
 			( PRCRemoteObject localClassOf: facade ) == PRCRemoteClass
-				ifTrue: [ facade invalidateCatalog ] ] ]
+				ifTrue: [ facade prcInvalidateCatalog ] ] ]
 ]
 
 { #category : 'private' }
@@ -544,7 +544,7 @@ PRCConnection >> loadEnvironmentBindingsFor: aFacade [
 		timeoutMilliseconds: 5000 ]
 		on: Error do: [ :error | #() ].
 	entry := PRCEnvironmentBindings fromChunks: chunks.
-	environmentLock critical: [ environmentBindings at: aFacade environmentKey put: entry ].
+	environmentLock critical: [ environmentBindings at: aFacade prcEnvironmentKey put: entry ].
 	^ entry
 ]
 
@@ -667,10 +667,10 @@ PRCConnection >> prefetchCatalogFor: aFacade [
 	( PRCRemoteObject localClassOf: aFacade ) == PRCRemoteClass ifFalse: [ ^ self ].
 	name := aFacade prcRemoteClassName.
 	( prefetchLock critical: [
-		( prefetching includes: name ) or: [ aFacade hasCatalog ] ] )
+		( prefetching includes: name ) or: [ aFacade prcHasCatalog ] ] )
 		ifTrue: [ ^ self ].
 	prefetchLock critical: [ prefetching add: name ].
-	[ [ [ aFacade catalog. self prefetchEnvironmentBindingsFor: aFacade ] on: Error do: [ :error | nil ] ]
+	[ [ [ aFacade prcCatalog. self prefetchEnvironmentBindingsFor: aFacade ] on: Error do: [ :error | nil ] ]
 		ensure: [ prefetchLock critical: [ prefetching remove: name ifAbsent: [ ] ] ] ]
 		forkAt: Processor userBackgroundPriority
 ]
@@ -689,7 +689,7 @@ PRCConnection >> prefetchEnabled: aBoolean [
 PRCConnection >> prefetchEnvironmentBindingsFor: aFacade [
 	| key |
 	( prefetchEnabled and: [ self isRunning ] ) ifFalse: [ ^ self ].
-	key := 'env:' , aFacade environmentKey.
+	key := 'env:' , aFacade prcEnvironmentKey.
 	( prefetchLock critical: [ prefetching includes: key ] ) ifTrue: [ ^ self ].
 	prefetchLock critical: [ prefetching add: key ].
 	[ [ [ self loadEnvironmentBindingsFor: aFacade ] on: Error do: [ :error | nil ] ]
@@ -847,7 +847,7 @@ PRCConnection >> refreshRemoteClassNamed: aName [
 	"Explicit refresh for tooling and tests; answers the new catalog or nil when the class was never seen."
 	| facade |
 	facade := catalogCacheLock critical: [ remoteClasses at: aName asString ifAbsent: [ nil ] ].
-	^ facade ifNil: [ nil ] ifNotNil: [ facade refreshCatalog ]
+	^ facade ifNil: [ nil ] ifNotNil: [ facade prcRefreshCatalog ]
 ]
 
 { #category : 'rivate\'' }

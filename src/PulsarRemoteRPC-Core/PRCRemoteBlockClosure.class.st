@@ -34,6 +34,11 @@ PRCRemoteBlockClosure class >> isBlockClassNamed: aString [
 	^ aString = 'BlockClosure' or: [ aString = 'FullBlockClosure' or: [ aString = 'ClassBlockClosure' ] ]
 ]
 
+{ #category : 'accessing' }
+PRCRemoteBlockClosure class >> proxyProtocolSelectors [
+	^ super proxyProtocolSelectors , #(#cull: #cull:ifNone: #isBlock #numArgs #value #value: #value:value: #value:value:value: #valueWithArguments:)
+]
+
 { #category : 'evaluating' }
 PRCRemoteBlockClosure >> cull: anObject [
 	"Arity is answered locally from metadata, so this decision costs no round trip; only the eventual value: does."
