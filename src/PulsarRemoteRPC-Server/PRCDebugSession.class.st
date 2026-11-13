@@ -103,12 +103,19 @@ PRCDebugSession >> finishWithValue: aValue [
 
 { #category : 'accessing' }
 PRCDebugSession >> frameDescriptorFor: aContext index: anIndex [
-	| id frame |
+	| id frame homeId |
 	id := frameIds at: aContext ifAbsent: [ self error: 'Unknown debug frame' ].
+	homeId := nil.
+	aContext isBlockContext ifTrue: [
+		| home |
+		home := [ aContext activeHome ] on: Error do: [ :ignored | nil ].
+		home ifNil: [ home := [ aContext home ] on: Error do: [ :ignored | nil ] ].
+		home ifNotNil: [ homeId := frameIds at: home ifAbsent: [ nil ] ] ].
 	frame := debugService frameFor: aContext index: anIndex.
 	^ frame
 		at: 'frameId' put: id;
-		at: 'protocol' put: (self protocolNameOf: aContext);
+		at: 'homeFrameId' put: homeId;
+		at: 'protocol' put: ( self protocolNameOf: aContext );
 		yourself
 ]
 
@@ -125,6 +132,7 @@ PRCDebugSession >> frameValuesAt: aFrameId in: aConnection [
 	values removeKey: 'stopId' ifAbsent: [ nil ].
 	values at: 'frameId' put: aFrameId.
 	method := [ context method ] on: Error do: [ :ignored | nil ].
+	( method notNil and: [ method isKindOf: CompiledBlock ] ) ifTrue: [ method := method method ].
 	source := [ method sourceCode ] on: Error do: [ :ignored | nil ].
 	values at: 'source' put: source.
 	values at: 'protocol' put: (self protocolNameOf: context).
@@ -176,7 +184,7 @@ PRCDebugSession >> isInternalFrame: aContext [
 	method := [ aContext method ] on: Error do: [ :ignored | nil ].
 	method ifNil: [ ^ false ].
 	package := [ method methodClass package name asString ] on: Error do: [ :ignored | '' ].
-	^ package beginsWith: 'PulsarRemoteRPC'
+	^ #( 'PulsarRemoteRPC-Core' 'PulsarRemoteRPC-Server' 'PulsarRemoteRPC-Client' ) includes: package
 ]
 
 { #category : 'accessing' }
@@ -248,12 +256,25 @@ PRCDebugSession >> requireLive [
 
 { #category : 'stepping' }
 PRCDebugSession >> restartFrame: aFrameId [
-	"Unwind to the selected context and reset it to its initial bytecode. The
-	 frame stays paused; the next step or proceed re-executes it (and may
-	 re-signal into a fresh session)."
+	"Unwind to the selected context, replace its method with the current peer
+	 compiled method and reset it to the initial bytecode. Mark the request as
+	 restarted so a normal return answers success instead of the original
+	 failure."
 	^ self performStep: [ :frame |
+		| method behavior current |
+		method := [ frame method ] on: Error do: [ :ignored | nil ].
+		( method notNil and: [ method isKindOf: CompiledBlock ] ) ifTrue: [ method := method method ].
+		behavior := method ifNil: [ nil ] ifNotNil: [ :m | m methodClass ].
 		process popTo: frame.
-		process restartTop.
+		process suspendedContext: frame.
+		( method notNil and: [ behavior notNil ] )
+			ifTrue: [
+				current := [ behavior compiledMethodAt: method selector ] on: Error do: [ :ignored | method ].
+				( current notNil and: [ frame isBlockContext not ] )
+					ifTrue: [ process restartTopWith: current ]
+					ifFalse: [ process restartTop ] ]
+			ifFalse: [ process restartTop ].
+		connection markRequestRestarted: requestId.
 		frame ] frame: aFrameId
 ]
 

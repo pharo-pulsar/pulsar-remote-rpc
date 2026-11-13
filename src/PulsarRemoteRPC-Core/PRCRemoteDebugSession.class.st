@@ -53,7 +53,9 @@ PRCRemoteDebugSession >> buildFramesFrom: aCollection [
 	| built |
 	built := aCollection collect: [ :each | PRCRemoteContext on: self descriptor: each ].
 	built doWithIndex: [ :each :position |
-		position < built size ifTrue: [ each next: (built at: position + 1) ] ].
+		position < built size ifTrue: [ each next: ( built at: position + 1 ) ].
+		each homeFrameId ifNotNil: [ :id |
+			each activeHome: ( built detect: [ :candidate | candidate frameId = id ] ifNone: [ nil ] ) ] ].
 	^ built
 ]
 
@@ -209,6 +211,16 @@ PRCRemoteDebugSession >> name [
 	^ label
 ]
 
+{ #category : 'private' }
+PRCRemoteDebugSession >> notifyRemoteCompileError: aString notifying: anInteractionModel [
+	| message |
+	message := aString ifNil: [ 'Remote compile failed' ].
+	anInteractionModel ifNotNil: [
+		[ anInteractionModel notify: message asString at: 1 in: nil ]
+			on: Error do: [ :ignored | nil ] ].
+	^ false
+]
+
 { #category : 'accessing' }
 PRCRemoteDebugSession >> openDebugger [
 	"Open the Pulsar debugger on this live remote session. Callers on a non-UI process should defer."
@@ -236,8 +248,49 @@ PRCRemoteDebugSession >> proceed [
 
 { #category : 'operations' }
 PRCRemoteDebugSession >> recompileMethodTo: aString inContext: aContext notifying: anInteractionModel force: aBoolean [
-	"Remote frames are read-only in this debugger."
-	^ false
+	"Compile the method of the selected remote frame on the peer, preserving its
+	 selector and protocol. Answer true on success so the caller restarts the
+	 frame. A stale revision is re-read and retried once; compile errors are
+	 shown in the editor."
+	| class side selector baseSource expected parameters result message |
+	
+	self isLive ifFalse: [ ^ false ].
+	
+	baseSource := aContext sourceCode.
+	baseSource ifNil: [ ^ self notifyRemoteCompileError: 'The remote method source is unavailable' notifying: anInteractionModel ].
+	class := self remoteClassFor: aContext.
+	class ifNil: [ ^ self notifyRemoteCompileError: 'Unknown remote class: ' , aContext className notifying: anInteractionModel ].
+	side := aContext side asString.
+	selector := aContext selector asString.
+	expected := ( SHA256 hashMessage: baseSource utf8Encoded ) hex.
+	parameters := Dictionary newFrom: {
+		'class' -> class. 'side' -> side. 'selector' -> selector.
+		'source' -> aString. 'expectedRevision' -> expected }.
+	result := [ connection call: 'Methods.compile' with: parameters timeoutMilliseconds: 15000 ]
+		on: Error do: [ :error | ^ self notifyRemoteCompileError: error messageText notifying: anInteractionModel ].
+	( result isKindOf: Dictionary ) ifFalse: [
+		^ self notifyRemoteCompileError: 'Invalid remote compile result' notifying: anInteractionModel ].
+	( result at: 'ok' ifAbsent: [ false ] ) ifTrue: [ ^ true ].
+	( result at: 'code' ifAbsent: [ '' ] ) = 'Conflict' ifTrue: [
+		| read |
+		read := [ connection call: 'Methods.read' with: ( Dictionary newFrom: {
+			'class' -> class. 'side' -> side. 'selector' -> selector } ) timeoutMilliseconds: 15000 ]
+			on: Error do: [ :error | nil ].
+		read ifNotNil: [
+			parameters at: 'expectedRevision' put: ( read at: 'revision' ifAbsent: [ expected ] ).
+			result := [ connection call: 'Methods.compile' with: parameters timeoutMilliseconds: 15000 ]
+				on: Error do: [ :error | nil ].
+			( result isKindOf: Dictionary ) ifTrue: [
+				( result at: 'ok' ifAbsent: [ false ] ) ifTrue: [ ^ true ] ] ] ].
+	
+	message := ( result isKindOf: Dictionary )
+		ifTrue: [ 
+			(result 
+				at: 'message' 
+				ifAbsent: [ result at: 'code' ifAbsent: [ 'Remote compile failed' ] ] ) asString ]
+		ifFalse: [ 'Remote compile failed' ].
+		
+	^ self notifyRemoteCompileError: message notifying: anInteractionModel
 ]
 
 { #category : 'accessing' }
@@ -248,15 +301,30 @@ PRCRemoteDebugSession >> refreshFrames [
 	^ self
 ]
 
+{ #category : 'private' }
+PRCRemoteDebugSession >> remoteClassFor: aContext [
+	| name |
+	name := aContext className.
+	name ifNil: [ ^ nil ].
+	^ connection remoteClassNamed: name ifAbsent: [
+		connection objectFor: ( connection call: 'Classes.resolve' with: name timeoutMilliseconds: 5000 ) ]
+]
+
 { #category : 'accessing' }
 PRCRemoteDebugSession >> requestId [
 	^ requestId
 ]
 
-{ #category : 'accessing' }
+{ #category : 'operations' }
 PRCRemoteDebugSession >> restart: aContext [
+	"Edit/restart parity with the local debugger: a block frame restarts its
+	 home method activation, a method frame restarts itself."
+	| target |
+	target := ( aContext isBlockContext and: [ aContext activeHome notNil ] )
+		ifTrue: [ aContext activeHome ]
+		ifFalse: [ aContext ].
 	self sessionCall: 'Debug.sessionRestart'
-		with: (Dictionary newFrom: { 'frameId' -> aContext frameId }).
+		with: ( Dictionary newFrom: { 'frameId' -> target frameId } ).
 	self refreshFrames.
 	^ self
 ]

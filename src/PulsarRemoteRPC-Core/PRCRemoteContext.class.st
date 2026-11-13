@@ -31,7 +31,12 @@ PRCRemoteContext class >> on: aSession descriptor: aDictionary [
 
 { #category : 'accessing' }
 PRCRemoteContext >> activeHome [
-	^ nil
+	^ self metadata at: #activeHome ifAbsent: [ nil ]
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> activeHome: aContext [
+	self metadata at: #activeHome put: aContext
 ]
 
 { #category : 'accessing' }
@@ -56,12 +61,17 @@ PRCRemoteContext >> frameId [
 
 { #category : 'accessing' }
 PRCRemoteContext >> frameValues [
-	^ values ifNil: [ values := session frameValuesAt: frameId ]
+	^ self metadata at: #frameValues ifAbsentPut: [ session frameValuesAt: frameId ]
 ]
 
 { #category : 'accessing' }
 PRCRemoteContext >> home [
-	^ self
+	^ isBlock ifTrue: [ self activeHome ifNil: [ self ] ] ifFalse: [ self ]
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> homeFrameId [
+	^ self metadata at: #homeFrameId ifAbsent: [ nil ]
 ]
 
 { #category : 'accessing' }
@@ -69,7 +79,7 @@ PRCRemoteContext >> index [
 	^ index
 ]
 
-{ #category : 'accessing' }
+{ #category : 'initialization' }
 PRCRemoteContext >> initializeOn: aSession descriptor: aDictionary [
 	session := aSession.
 	frameId := aDictionary at: 'frameId' ifAbsent: [ nil ].
@@ -83,6 +93,8 @@ PRCRemoteContext >> initializeOn: aSession descriptor: aDictionary [
 	sourceEnd := aDictionary at: 'sourceEnd' ifAbsent: [ nil ].
 	line := aDictionary at: 'line' ifAbsent: [ nil ].
 	protocol := aDictionary at: 'protocol' ifAbsent: [ nil ].
+	values := Dictionary new.
+	values at: #homeFrameId put: ( aDictionary at: 'homeFrameId' ifAbsent: [ nil ] ).
 	^ self
 ]
 
@@ -99,6 +111,11 @@ PRCRemoteContext >> isDead [
 { #category : 'accessing' }
 PRCRemoteContext >> line [
 	^ line
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> metadata [
+	^ values ifNil: [ values := Dictionary new ]
 ]
 
 { #category : 'accessing' }

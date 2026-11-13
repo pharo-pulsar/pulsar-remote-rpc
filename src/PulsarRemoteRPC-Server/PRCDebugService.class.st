@@ -89,36 +89,38 @@ PRCDebugService >> contextAt: index for: stop [
 	^ context
 ]
 
-{ #category : 'paging' }
+{ #category : 'accessing' }
 PRCDebugService >> frameFor: context index: index [
-	"Map the executed PC to a source range when source and mapping are available; leave positions nil when unavailable instead of guessing a line."
-	| method methodClass pc source interval first last line |
-	method := context method.
+	"Map the executed PC to a source range when source and mapping are
+	 available; leave positions nil when unavailable instead of guessing a
+	 line. A block context reports the enclosing method identity so the
+	 debugger can edit it."
+	| frameMethod method methodClass pc source interval first last line |
+	frameMethod := context method.
+	method := frameMethod.
+	( method isKindOf: CompiledBlock ) ifTrue: [ method := method method ].
 	methodClass := method methodClass.
 	pc := context pc.
 	first := nil.
 	last := nil.
 	line := nil.
-	source := [ (method isKindOf: CompiledBlock)
-		ifTrue: [ method sourceCode ]
-		ifFalse: [ method sourceCodeOrNil ] ]
-		on: Error do: [ :ignored | nil ].
+	source := [ method sourceCodeOrNil ] on: Error do: [ :ignored | nil ].
 	source ifNotNil: [
-		interval := [ method rangeForPC: (context executedPC max: method initialPC) ]
+		interval := [ frameMethod rangeForPC: ( context executedPC max: frameMethod initialPC ) ]
 			on: Error do: [ :ignored | nil ].
-		(interval notNil and: [ interval first isInteger and: [
+		( interval notNil and: [ interval first isInteger and: [
 			interval last isInteger and: [
-				(interval first between: 1 and: source size) and: [
-					interval last >= interval first ] ] ] ]) ifTrue: [
+				( interval first between: 1 and: source size ) and: [
+					interval last >= interval first ] ] ] ] ) ifTrue: [
 			first := interval first.
 			last := interval last min: source size.
 			line := self lineAt: first in: source ] ].
 	^ Dictionary newFrom: {
 		'index' -> index.
-		'class' -> (methodClass isMeta
+		'class' -> ( methodClass isMeta
 			ifTrue: [ methodClass instanceSide name asString ]
-			ifFalse: [ methodClass name asString ]).
-		'side' -> (methodClass isMeta ifTrue: [ 'class' ] ifFalse: [ 'instance' ]).
+			ifFalse: [ methodClass name asString ] ).
+		'side' -> ( methodClass isMeta ifTrue: [ 'class' ] ifFalse: [ 'instance' ] ).
 		'selector' -> method selector asString.
 		'block' -> context isBlockContext.
 		'pc' -> pc.

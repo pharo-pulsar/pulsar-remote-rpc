@@ -323,6 +323,15 @@ PRCConnection >> collectionFor: aReference [
 	^ self proxyFor: aReference
 ]
 
+{ #category : 'debug sessions' }
+PRCConnection >> consumeRequestRestarted: identifier [
+	| key |
+	( Smalltalk includesKey: #PRCRestartedRequests ) ifFalse: [ ^ false ].
+	key := localEndpointId , ':' , identifier printString.
+	^ ( Smalltalk at: #PRCRestartedLock ) critical: [
+		( Smalltalk at: #PRCRestartedRequests ) removeKey: key ifAbsent: [ false ] ]
+]
+
 { #category : 'private' }
 PRCConnection >> debugSessionAt: anIdentifier [
 	^ self debugSessions at: anIdentifier ifAbsent: [ nil ]
@@ -413,14 +422,15 @@ PRCConnection >> environmentBindingsFor: aFacade [
 PRCConnection >> executeDebuggableRequest: identifier method: method parameters: parameters [
 	"Dispatch a debuggable request in the current (dedicated) process. On
 	 failure, create the live session while the signaler context is still valid,
-	 then suspend this process; after a proceed the handler continues and answers
-	 the pending call with the original failure."
+	 then suspend this process. A restarted request answers its eventual result
+	 instead of the original failure."
 	| result failure failureContext boundary |
 	[
 		boundary := thisContext.
 		result := dispatcher dispatch: method with: parameters in: self ]
 		on: Error
 		do: [ :error |
+			self consumeRequestRestarted: identifier.
 			failure := error.
 			failureContext := ( error isKindOf: PRCRemoteError )
 				                  ifTrue: [ nil ]
@@ -428,6 +438,7 @@ PRCConnection >> executeDebuggableRequest: identifier method: method parameters:
 			[ error signalerContext notNil
 				ifTrue: [ self startDebugSessionFor: error request: identifier boundary: boundary ] ]
 				on: Error do: [ :ignored | nil ] ].
+	( self consumeRequestRestarted: identifier ) ifTrue: [ failure := nil ].
 	(scheduler isCancelled: identifier) ifTrue: [ ^ self ].
 	[
 		failure ifNotNil: [
@@ -614,7 +625,7 @@ PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
 	PRCEnvironmentService installOn: dispatcher. 
 	PRCClassChangeService installOn: dispatcher. 
 	PRCEvaluatorService installOn: dispatcher. 
-	PRCDebugSessionService installOn: dispatcher.
+	PRCDebugSessionService installOn: dispatcher. PRCMethodCatalogService installOn: dispatcher. PRCClassCatalogService installOn: dispatcher.
 	
 	dispatcher 
 		register: 'RPC.diagnostics' 
@@ -753,6 +764,18 @@ lastRenewal := Time millisecondClockValue.
         (Time milliseconds: now since: lastRenewal) >= maintenanceIntervalMilliseconds ifTrue: [
             [ self renewTrackedReferences ] on: Error do: [ :ignored | ].
             lastRenewal := now ] ] ]
+]
+
+{ #category : 'debug sessions' }
+PRCConnection >> markRequestRestarted: identifier [
+	( Smalltalk includesKey: #PRCRestartedRequests ) ifFalse: [
+		Smalltalk at: #PRCRestartedRequests put: Dictionary new ].
+	( Smalltalk includesKey: #PRCRestartedLock ) ifFalse: [
+		Smalltalk at: #PRCRestartedLock put: Mutex new ].
+	^ ( Smalltalk at: #PRCRestartedLock ) critical: [
+		( Smalltalk at: #PRCRestartedRequests )
+			at: localEndpointId , ':' , identifier printString
+			put: true ]
 ]
 
 { #category : 'debug sessions' }

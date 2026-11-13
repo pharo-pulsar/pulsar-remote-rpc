@@ -7,12 +7,21 @@ Class {
 
 { #category : 'accessing' }
 PRCRemoteContextModel >> asClassModel [
-	^ PvClassModel newEnvironment: self environmentModel entity: self methodClass
+
+	^ PvClassModel 
+		newEnvironment: self environmentModel 
+		entity: self methodClass
 ]
 
 { #category : 'accessing' }
 PRCRemoteContextModel >> asMethodModel [
+
 	^ nil
+]
+
+{ #category : 'accessing' }
+PRCRemoteContextModel >> canBeCompiled [
+	^ self session isLive
 ]
 
 { #category : 'commands' }
@@ -23,7 +32,11 @@ PRCRemoteContextModel >> canExecuteCreateMissingMethodCommand [
 
 { #category : 'accessing' }
 PRCRemoteContextModel >> canNotBeCompiledReason [
-	^ 'Remote context is read-only'
+	"Live remote frames are not marked as uncompilable: the editor must keep
+	 its normal styling. Saving is refused by canBeCompiled/updateWith:."
+	^ self isPostMortem 
+		ifTrue: [ 'Remote context is read-only' ] 
+		ifFalse: [ nil ]
 ]
 
 { #category : 'accessing' }

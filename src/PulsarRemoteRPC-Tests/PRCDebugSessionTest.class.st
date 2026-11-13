@@ -19,6 +19,9 @@ PRCDebugSessionTest >> setUp [
 	super setUp.
 	server := PRCServer new.
 	server dispatcher register: 'debugBoom' do: [ :ignored | 1 / 0 ].
+	server dispatcher register: 'editBoom' do: [ :ignored | PRCEditFixture new value ].
+	server dispatcher register: 'editBlockBoom' do: [ :ignored | PRCEditFixture new valueBlock ].
+	server dispatcher register: 'editClassBoom' do: [ :ignored | PRCEditFixture answer ].
 	server dispatcher register: 'echo' do: [ :value | value ].
 	server startOnPort: 0.
 	clientDispatcher := PRCDispatcher new.
@@ -51,6 +54,22 @@ PRCDebugSessionTest >> startAutoDebugCall [
 PRCDebugSessionTest >> startDebugCall [
 	[
 		[ callResult at: 1 put: ( client call: 'debugBoom' with: nil debug: true ) ]
+			on: Error do: [ :error | callResult at: 2 put: error ].
+		callSemaphore signal ] forkAt: Processor userBackgroundPriority
+]
+
+{ #category : 'running' }
+PRCDebugSessionTest >> startEditDebugCall [
+	[
+		[ callResult at: 1 put: ( client call: 'editBoom' with: nil timeoutMilliseconds: 30000 debug: true ) ]
+			on: Error do: [ :error | callResult at: 2 put: error ].
+		callSemaphore signal ] forkAt: Processor userBackgroundPriority
+]
+
+{ #category : 'running' }
+PRCDebugSessionTest >> startEditDebugCallFor: aMethodName [
+	[
+		[ callResult at: 1 put: ( client call: aMethodName with: nil timeoutMilliseconds: 30000 debug: true ) ]
 			on: Error do: [ :error | callResult at: 2 put: error ].
 		callSemaphore signal ] forkAt: Processor userBackgroundPriority
 ]
@@ -147,6 +166,79 @@ PRCDebugSessionTest >> testDoesNotUnderstandDetection [
 ]
 
 { #category : 'tests' }
+PRCDebugSessionTest >> testEditCompilesAndRestartsABlockFrame [
+	| session blockFrame protocol |
+	protocol := ( PRCEditFixture protocolOfSelector: #value ) name.
+	[ PRCEditFixture compile: 'valueBlock
+	^ [ 1 / 0 ] value' classified: protocol.
+	  self startEditDebugCallFor: 'editBlockBoom'.
+	  session := self waitForSession.
+	  blockFrame := session frames detect: [ :each | each isBlockContext ].
+	  self assert: blockFrame activeHome notNil.
+	  self assert: ( session recompileMethodTo: 'valueBlock ^ 42' inContext: blockFrame notifying: nil force: false ).
+	  session restart: blockFrame.
+	  session proceed.
+	  self deny: ( callSemaphore waitTimeoutMilliseconds: 5000 ).
+	  self assert: ( callResult at: 1 ) equals: 42 ]
+		ensure: [ [ PRCEditFixture removeSelector: #valueBlock ] on: Error do: [ :e | nil ] ]
+]
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> testEditCompilesAndRestartsAClassSideMethod [
+	| session frame original protocol |
+	original := ( PRCEditFixture class >> #answer ) sourceCode.
+	protocol := ( PRCEditFixture class protocolOfSelector: #answer ) name.
+	[ PRCEditFixture class compile: 'answer
+	^ 1 / 0' classified: protocol.
+	  self startEditDebugCallFor: 'editClassBoom'.
+	  session := self waitForSession.
+	  frame := session frames detect: [ :each | each selector = 'answer' ].
+	  self assert: frame side equals: 'class'.
+	  self assert: ( session recompileMethodTo: 'answer ^ 42' inContext: frame notifying: nil force: false ).
+	  session restart: frame.
+	  session proceed.
+	  self deny: ( callSemaphore waitTimeoutMilliseconds: 5000 ).
+	  self assert: ( callResult at: 1 ) equals: 42 ]
+		ensure: [ PRCEditFixture class compile: original classified: protocol ]
+]
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> testEditCompilesAndRestartsTheRemoteMethod [
+	| session frame original protocol |
+	original := ( PRCEditFixture >> #value ) sourceCode.
+	protocol := ( PRCEditFixture protocolOfSelector: #value ) name.
+	[ PRCEditFixture compile: 'value
+	^ 1 / 0' classified: protocol.
+	  self startEditDebugCall.
+	  session := self waitForSession.
+	  frame := session frames detect: [ :each | each selector = 'value' ].
+	  self assert: ( session recompileMethodTo: 'value ^ 42' inContext: frame notifying: nil force: false ).
+	  session restart: frame.
+	  session proceed.
+	  self deny: ( callSemaphore waitTimeoutMilliseconds: 5000 ).
+	  self assert: ( callResult at: 1 ) equals: 42 ]
+		ensure: [ PRCEditFixture compile: original classified: protocol ]
+]
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> testEditReportsCompileErrors [
+	| session frame notifier original protocol |
+	original := ( PRCEditFixture >> #value ) sourceCode.
+	protocol := ( PRCEditFixture protocolOfSelector: #value ) name.
+	[ PRCEditFixture compile: 'value
+	^ 1 / 0' classified: protocol.
+	  self startEditDebugCall.
+	  session := self waitForSession.
+	  frame := session frames detect: [ :each | each selector = 'value' ].
+	  notifier := PRCDebugNotifierStub new.
+	  self deny: ( session recompileMethodTo: 'value ^ (' inContext: frame notifying: notifier force: false ).
+	  self assert: notifier message notNil.
+	  self should: [ PRCEditFixture new value ] raise: ZeroDivide.
+	  session terminate ]
+		ensure: [ PRCEditFixture compile: original classified: protocol ]
+]
+
+{ #category : 'tests' }
 PRCDebugSessionTest >> testErrorHandlerOpensTheRemoteSession [
 	| stub error |
 	stub := PRCDebugOpeningStub new.
@@ -203,6 +295,8 @@ PRCDebugSessionTest >> testRemoteSessionAnswersDebuggerProtocol [
 	self assert: session context == session interruptedContext.
 	self assert: session exception notNil.
 	self deny: ( session recompileMethodTo: '1' inContext: session context notifying: nil force: false ).
+	self assert: contextModel canNotBeCompiledReason isNil.
+	self assert: contextModel canBeCompiled.
 	self deny: contextModel canExecuteCreateMissingMethodCommand.
 	stream := WriteStream on: String new.
 	session context printStackTraceOn: stream.
