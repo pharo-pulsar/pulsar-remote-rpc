@@ -14,11 +14,12 @@ Class {
 	#package : 'PulsarRemoteRPC-Tests'
 }
 
-{ #category : 'tests' }
+{ #category : 'running' }
 PRCDebugSessionTest >> setUp [
 	super setUp.
 	server := PRCServer new.
 	server dispatcher register: 'debugBoom' do: [ :ignored | 1 / 0 ].
+	server dispatcher register: 'echo' do: [ :value | value ].
 	server startOnPort: 0.
 	clientDispatcher := PRCDispatcher new.
 	client := PRCConnection connectTo: '127.0.0.1' port: server port dispatcher: clientDispatcher.
@@ -30,6 +31,14 @@ PRCDebugSessionTest >> setUp [
 	client onDebugStarted: [ :session |
 		startedSession := session.
 		sessionSemaphore signal ]
+]
+
+{ #category : 'running' }
+PRCDebugSessionTest >> startAutoDebugCall [
+	[
+		[ callResult at: 1 put: ( client call: 'debugBoom' with: nil timeoutMilliseconds: 30000 ) ]
+			on: Error do: [ :error | callResult at: 2 put: error ].
+		callSemaphore signal ] forkAt: Processor userBackgroundPriority
 ]
 
 { #category : 'tests' }
@@ -50,6 +59,28 @@ PRCDebugSessionTest >> tearDown [
 ]
 
 { #category : 'tests' }
+PRCDebugSessionTest >> testAutoDebugMarksTopLevelInteractiveCalls [
+	| session |
+	client autoDebugFailures: true.
+	self startAutoDebugCall.
+	session := self waitForSession.
+	self assert: session isLive.
+	session terminate.
+	self deny: ( callSemaphore waitTimeoutMilliseconds: 5000 ).
+	self assert: ( callResult at: 2 ) code equals: 'DebugTerminated'
+]
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> testAutoDebugSelection [
+	client autoDebugFailures: false.
+	self deny: ( client shouldAutoDebugMethod: 'Object.invoke' lane: 'interactive' ).
+	client autoDebugFailures: true.
+	self assert: ( client shouldAutoDebugMethod: 'Object.invoke' lane: 'interactive' ).
+	self deny: ( client shouldAutoDebugMethod: 'Object.invoke' lane: 'bulk' ).
+	self deny: ( client shouldAutoDebugMethod: 'Debug.sessionStack' lane: 'interactive' )
+]
+
+{ #category : 'tests' }
 PRCDebugSessionTest >> testClosingTheConnectionEndsTheLiveSession [
 	| session |
 	self startDebugCall.
@@ -59,6 +90,16 @@ PRCDebugSessionTest >> testClosingTheConnectionEndsTheLiveSession [
 	self should: [ session frames ] raise: Error.
 	( Delay forMilliseconds: 300 ) wait.
 	server sessions do: [ :each | self assert: each debugSessions isEmpty ]
+]
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> testDebugSessionLeavesWorkersAvailable [
+	| session |
+	self startDebugCall.
+	session := self waitForSession.
+	self assert: ( client call: 'echo' with: 42 timeoutMilliseconds: 3000 ) equals: 42.
+	session terminate.
+	self deny: ( callSemaphore waitTimeoutMilliseconds: 5000 )
 ]
 
 { #category : 'tests' }
@@ -77,6 +118,12 @@ PRCDebugSessionTest >> testLiveSessionStartsWithStackAndFrameValues [
 	self assert: ( first temporaryVariableNames includes: 'aNumber' ).
 	self assert: first sourceCode notNil.
 	self assert: first receiver equals: 1
+]
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> testOpenDebuggerOnDebugStartedEnablesAutoDebug [
+	client openDebuggerOnDebugStarted.
+	self assert: client autoDebugFailures
 ]
 
 { #category : 'tests' }

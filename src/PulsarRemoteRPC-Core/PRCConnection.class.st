@@ -59,7 +59,8 @@ Class {
 		'environmentBindings',
 		'environmentLock',
 		'catalogCacheLock',
-		'debugSessions'
+		'debugSessions',
+		'autoDebugFailures'
 	],
 	#classVars : [
 		'TimeoutMilliseconds'
@@ -140,37 +141,23 @@ PRCConnection >> answerRequest: identifier method: method parameters: parameters
 
 { #category : 'private' }
 PRCConnection >> answerRequest: identifier method: method parameters: parameters hold: holdMilliseconds debug: debug [
-	"Dispatch one request, then answer success or sendFailure. A debug request
-	 that fails keeps its worker suspended inside a live DebugSession so the peer
-	 can drive the real stack; the session is created inside the handler because
-	 the signaler context is only live while the handler runs. The handler resumes
-	 and answers normally when the peer proceeds."
-	| result failure failureContext boundary |
-	[
-		boundary := thisContext.
-		result := dispatcher dispatch: method with: parameters in: self ]
-		on: Error
-		do: [ :error |
-			failure := error.
-			failureContext := ( error isKindOf: PRCRemoteError )
-				                  ifTrue: [ nil ]
-				                  ifFalse: [ self snapshotSignalerContextOf: error ].
-			( debug and: [ error signalerContext notNil ] )
-				ifTrue: [ self startDebugSessionFor: error request: identifier boundary: boundary ] ].
-	(scheduler isCancelled: identifier) ifTrue: [ ^ self ].
-	[
-		failure ifNotNil: [
-			self sendFailure: failure request: identifier context: failureContext hold: holdMilliseconds ] ifNil: [
-				[
-					self send: (Dictionary newFrom: {
-								 ('t' -> 1).
-								 ('id' -> identifier).
-								 ('ok' -> true).
-								 ('r' -> result) }) ]
-					on: Error
-					do: [ :error | self isRunning ifTrue: [ self sendError: error messageText code: 'ResultEncoding' request: identifier ] ] ] ]
-		on: Error
-		do: [ :ignored |  ]
+	"Dispatch one request. Normal requests run in this scheduler worker. A debug
+	 request runs in its own process so a suspended live session never consumes
+	 a worker; that process answers the pending call when it proceeds."
+	debug
+		ifTrue: [ ^ self forkDebuggableRequest: identifier method: method parameters: parameters ]
+		ifFalse: [ ^ self executeRequest: identifier method: method parameters: parameters hold: holdMilliseconds ]
+]
+
+{ #category : 'debug sessions' }
+PRCConnection >> autoDebugFailures [
+	"Answer whether top-level interactive calls are marked as debuggable automatically."
+	^ autoDebugFailures == true
+]
+
+{ #category : 'debug sessions' }
+PRCConnection >> autoDebugFailures: aBoolean [
+	autoDebugFailures := aBoolean == true
 ]
 
 { #category : 'sending' }
@@ -367,6 +354,68 @@ PRCConnection >> environmentBindingsFor: aFacade [
 ]
 
 { #category : 'private' }
+PRCConnection >> executeDebuggableRequest: identifier method: method parameters: parameters [
+	"Dispatch a debuggable request in the current (dedicated) process. On
+	 failure, create the live session while the signaler context is still valid,
+	 then suspend this process; after a proceed the handler continues and answers
+	 the pending call with the original failure."
+	| result failure failureContext boundary |
+	[
+		boundary := thisContext.
+		result := dispatcher dispatch: method with: parameters in: self ]
+		on: Error
+		do: [ :error |
+			failure := error.
+			failureContext := ( error isKindOf: PRCRemoteError )
+				                  ifTrue: [ nil ]
+				                  ifFalse: [ self snapshotSignalerContextOf: error ].
+			[ error signalerContext notNil
+				ifTrue: [ self startDebugSessionFor: error request: identifier boundary: boundary ] ]
+				on: Error do: [ :ignored | nil ] ].
+	(scheduler isCancelled: identifier) ifTrue: [ ^ self ].
+	[
+		failure ifNotNil: [
+			self sendFailure: failure request: identifier context: failureContext hold: nil ] ifNil: [
+				[
+					self send: (Dictionary newFrom: {
+								 ('t' -> 1).
+								 ('id' -> identifier).
+								 ('ok' -> true).
+								 ('r' -> result) }) ]
+					on: Error
+					do: [ :error | self isRunning ifTrue: [ self sendError: error messageText code: 'ResultEncoding' request: identifier ] ] ] ]
+		on: Error
+		do: [ :ignored |  ]
+]
+
+{ #category : 'private' }
+PRCConnection >> executeRequest: identifier method: method parameters: parameters hold: holdMilliseconds [
+	"Dispatch one normal request and answer success or sendFailure."
+	| result failure failureContext |
+	[ result := dispatcher dispatch: method with: parameters in: self ]
+		on: Error
+		do: [ :error |
+			failure := error.
+			failureContext := ( error isKindOf: PRCRemoteError )
+				                  ifTrue: [ nil ]
+				                  ifFalse: [ self snapshotSignalerContextOf: error ] ].
+	(scheduler isCancelled: identifier) ifTrue: [ ^ self ].
+	[
+		failure ifNotNil: [
+			self sendFailure: failure request: identifier context: failureContext hold: holdMilliseconds ] ifNil: [
+				[
+					self send: (Dictionary newFrom: {
+								 ('t' -> 1).
+								 ('id' -> identifier).
+								 ('ok' -> true).
+								 ('r' -> result) }) ]
+					on: Error
+					do: [ :error | self isRunning ifTrue: [ self sendError: error messageText code: 'ResultEncoding' request: identifier ] ] ] ]
+		on: Error
+		do: [ :ignored |  ]
+]
+
+{ #category : 'private' }
 PRCConnection >> export: anObject [
 	"Explicitly give anObject a stable ID in this session and answer its
         PRCReference descriptor. The registry roots this object immediately,
@@ -453,6 +502,16 @@ PRCConnection >> flushCollectedReferences [
     entries size ]
 ]
 
+{ #category : 'private' }
+PRCConnection >> forkDebuggableRequest: identifier method: method parameters: parameters [
+	"Run a debuggable request in its own process. The scheduler worker returns
+	 immediately; the execution process answers success, or suspends inside a
+	 live DebugSession until the peer proceeds or terminates."
+	[ self executeDebuggableRequest: identifier method: method parameters: parameters ]
+		forkAt: Processor userBackgroundPriority
+		named: 'PRC debugged request'
+]
+
 { #category : 'configuration' }
 PRCConnection >> handlersInteractive: interactive bulk: bulk queued: queued nested: nested [
 	"Configure bounded execution before start."
@@ -483,6 +542,7 @@ PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
 	failureOrder := OrderedCollection new.
 	failureCounter := 0. 
 	debugSessions := Dictionary new.
+	autoDebugFailures := false.
 	remoteClasses := Dictionary new. prefetchEnabled := true. prefetching := Set new. prefetchLock := Mutex new. catalogTtlMilliseconds := 60000. environmentBindings := Dictionary new. environmentLock := Mutex new. catalogCacheLock := Mutex new.
 	PRCObjectService installOn: dispatcher.
 	PRCCollectionService installOn: dispatcher. 
@@ -678,13 +738,14 @@ PRCConnection >> onFailureHeld: aBlock [
 
 { #category : 'debug sessions' }
 PRCConnection >> openDebuggerOnDebugStarted [
-	"Open the Pulsar debugger for every live debug session started on this connection. Opening runs on the application cycle, never on the reader process."
+	"Open a Pulsar debugger for every live debug session started on this
+	 connection, one window per failure, and mark top-level interactive calls as
+	 debuggable so failures automatically start a session. Opening runs in its own
+	 process: the caller of the failed request stays suspended until the session
+	 proceeds or terminates."
+	self autoDebugFailures: true.
 	self onDebugStarted: [ :session |
-		| application |
-		application := PulsarApplication running.
-		application
-			ifNil: [ session openDebugger ]
-			ifNotNil: [ :app | app deferToNextCycle: [ session openDebugger ] ] ]
+		[ session openDebugger ] forkAt: Processor userBackgroundPriority ]
 ]
 
 { #category : 'private' }
@@ -1112,11 +1173,12 @@ PRCConnection >> request: methodName with: parameters lane: lane hold: holdMilli
 PRCConnection >> request: methodName with: parameters lane: lane hold: holdMilliseconds debug: debug [
 	"The frame stays additive: the hold key is nil unless the caller asked the
 	 answering image to park its worker on failure. A debug request asks it to
-	 keep a live DebugSession instead, so a failure suspends the worker until the
-	 peer proceeds or terminates."
-	| call identifier message |
+	 keep a live DebugSession instead, so a failure starts a session in its own
+	 process. Auto-debug marks top-level interactive calls when enabled."
+	| call identifier message effectiveDebug |
 	(#('interactive' 'bulk') includes: lane) ifFalse: [ self error: 'Invalid RPC request lane' ].
 	(debug == true or: [ debug == false ]) ifFalse: [ self error: 'Invalid RPC debug flag' ].
+	effectiveDebug := debug or: [ self shouldAutoDebugMethod: methodName lane: lane ].
 	call := PRCPendingCall new.
 	identifier := stateLock critical: [
 		running ifFalse: [ self error: 'RPC connection closed' ].
@@ -1127,7 +1189,7 @@ PRCConnection >> request: methodName with: parameters lane: lane hold: holdMilli
 	message := Dictionary newFrom: {
 		't' -> 0. 'id' -> identifier. 'm' -> methodName. 'p' -> parameters.
 		'lane' -> lane. 'depth' -> scheduler outgoingDepth.
-		'hold' -> holdMilliseconds. 'debug' -> debug }.
+		'hold' -> holdMilliseconds. 'debug' -> effectiveDebug }.
 	[ self send: message ] on: Error do: [ :error |
 		self removePending: call.
 		call failWith: error messageText.
@@ -1214,6 +1276,16 @@ PRCConnection >> sendFailure: anError request: identifier context: aContext hold
 
 { #category : 'accessing' }
 PRCConnection >> sessionId [ ^ sessionId
+]
+
+{ #category : 'debug sessions' }
+PRCConnection >> shouldAutoDebugMethod: methodName lane: lane [
+	"Only top-level interactive calls are auto-debugged: bulk traffic, nested
+	 callbacks and debugger commands must keep their normal synchronous behavior."
+	self autoDebugFailures ifFalse: [ ^ false ].
+	lane = 'interactive' ifFalse: [ ^ false ].
+	(methodName beginsWith: 'Debug.') ifTrue: [ ^ false ].
+	^ scheduler outgoingDepth = 0
 ]
 
 { #category : 'ccessing\'' }
