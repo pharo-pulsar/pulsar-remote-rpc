@@ -12,11 +12,23 @@ Class {
 		'lock',
 		'identifier',
 		'description',
-		'debug'
+		'debug',
+		'autoDebug'
 	],
 	#category : 'PulsarRemoteRPC-Core',
 	#package : 'PulsarRemoteRPC-Core'
 }
+
+{ #category : 'accessing' }
+PRCPendingCall >> autoDebug [
+	"Answer whether this call was marked debuggable automatically by the connection."
+	^ autoDebug == true
+]
+
+{ #category : 'accessing' }
+PRCPendingCall >> autoDebug: aBoolean [
+	autoDebug := aBoolean == true
+]
 
 { #category : 'completion' }
 PRCPendingCall >> completeWith: aValue [
@@ -57,7 +69,8 @@ PRCPendingCall >> initialize [
 	semaphore := Semaphore new.
 	lock := Mutex new.
 	completed := false.
-	debug := false
+	debug := false.
+	autoDebug := false
 ]
 
 { #category : 'accessing' }

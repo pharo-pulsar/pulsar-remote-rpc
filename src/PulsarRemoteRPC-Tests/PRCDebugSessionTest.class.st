@@ -66,14 +66,17 @@ PRCDebugSessionTest >> tearDown [
 
 { #category : 'tests' }
 PRCDebugSessionTest >> testAutoDebugMarksTopLevelInteractiveCalls [
-	| session |
+	| session error |
 	client autoDebugFailures: true.
 	self startAutoDebugCall.
-	session := self waitForSession.
+	self deny: ( callSemaphore waitTimeoutMilliseconds: 5000 ).
+	error := callResult at: 2.
+	self assert: ( error isKindOf: PRCRemoteError ).
+	self assert: error code equals: 'RemoteDebugging'.
+	session := error remoteDebugSession.
+	self assert: session notNil.
 	self assert: session isLive.
 	session terminate.
-	self deny: ( callSemaphore waitTimeoutMilliseconds: 5000 ).
-	self assert: ( callResult at: 2 ) code equals: 'DebugTerminated'
 ]
 
 { #category : 'tests' }
@@ -103,13 +106,7 @@ PRCDebugSessionTest >> testClosingTheConnectionEndsTheLiveSession [
 { #category : 'tests' }
 PRCDebugSessionTest >> testDebugCallIgnoresTheTimeout [
 	| session |
-	client autoDebugFailures: true.
-	[ [ callResult at: 1 put: ( client call: 'Object.invoke'
-			with: ( Dictionary newFrom: {
-				'receiver' -> ( client environment at: #Object ).
-				'selector' -> 'doesNotExist'.
-				'arguments' -> #() } )
-			timeoutMilliseconds: 100 ) ]
+	[ [ callResult at: 1 put: ( client call: 'debugBoom' with: nil timeoutMilliseconds: 100 debug: true ) ]
 			on: Error do: [ :error | callResult at: 2 put: error ].
 		callSemaphore signal ] forkAt: Processor userBackgroundPriority.
 	session := self waitForSession.
@@ -128,6 +125,22 @@ PRCDebugSessionTest >> testDebugSessionLeavesWorkersAvailable [
 	self assert: ( client call: 'echo' with: 42 timeoutMilliseconds: 3000 ) equals: 42.
 	session terminate.
 	self deny: ( callSemaphore waitTimeoutMilliseconds: 5000 )
+]
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> testDefaultExceptionHasNoRemoteSession [
+	self assert: ( Error new remoteDebugSession ) isNil.
+	self assert: ( ( PRCRemoteError code: 'HandlerError' message: 'x' failureId: nil owner: nil connection: nil ) remoteDebugSession ) isNil
+]
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> testErrorHandlerOpensTheRemoteSession [
+	| stub error |
+	stub := PRCDebugOpeningStub new.
+	error := PRCRemoteError code: 'RemoteDebugging' message: 'remote' failureId: nil owner: nil connection: nil.
+	error remoteSession: stub.
+	PulsarErrorHandler new handleError: error log: false.
+	self assert: stub opened
 ]
 
 { #category : 'tests' }

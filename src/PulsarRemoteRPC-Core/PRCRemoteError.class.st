@@ -21,7 +21,8 @@ Class {
 		'remoteError',
 		'remoteContext',
 		'remoteResolved',
-		'remoteHeld'
+		'remoteHeld',
+		'remoteSession'
 	],
 	#category : 'PulsarRemoteRPC-Core',
 	#package : 'PulsarRemoteRPC-Core'
@@ -72,10 +73,9 @@ PRCRemoteError >> connection: aConnection [
 
 { #category : 'accessing' }
 PRCRemoteError >> debugSession [
-	"Answer a PRCHeldDebugSession facade for a held failure: the real remote
-	 exception, the frozen stack descriptors, and isHeld/resume when the
-	 answering image parked its handler. nil when there is no failure locator
-	 (timeouts, overloads and decoding errors carry none)."
+	"Answer the live remote session when the failure started one; otherwise
+	 answer the held-failure facade when a locator is available."
+	remoteSession ifNotNil: [ :session | ^ session ].
 	failureId ifNil: [ ^ nil ].
 	^ PRCHeldDebugSession on: self
 ]
@@ -156,6 +156,11 @@ PRCRemoteError >> remoteContext [
 	^ remoteContext
 ]
 
+{ #category : 'accessing' }
+PRCRemoteError >> remoteDebugSession [
+	^ remoteSession
+]
+
 { #category : 'ccessing\'' }
 PRCRemoteError >> remoteError [  
 	"Answer the real exception behind this failure, fetching it from the image
@@ -170,6 +175,16 @@ PRCRemoteError >> remoteError [
 PRCRemoteError >> remoteError: anError [
 
 	remoteError := anError
+]
+
+{ #category : 'accessing' }
+PRCRemoteError >> remoteSession [
+	^ remoteSession
+]
+
+{ #category : 'accessing' }
+PRCRemoteError >> remoteSession: aSession [
+	remoteSession := aSession
 ]
 
 { #category : 'accessing' }

@@ -338,6 +338,27 @@ PRCConnection >> debugSessions [
 	^ debugSessions ifNil: [ debugSessions := Dictionary new ]
 ]
 
+{ #category : 'debug sessions' }
+PRCConnection >> detachAutoDebugCallFor: parameters session: aSession [
+	"Unblock an automatically debugged caller: the live session owns the
+	 operation now, and the UI process must not stay blocked waiting for a reply
+	 that only arrives after the user proceeds or terminates. The error carries
+	 the remote session so the image's error handler can open it."
+	| identifier call error |
+	identifier := parameters at: 'requestId' ifAbsent: [ nil ].
+	identifier ifNil: [ ^ false ].
+	call := stateLock critical: [ pending at: identifier ifAbsent: [ nil ] ].
+	( call notNil and: [ call autoDebug ] ) ifFalse: [ ^ false ].
+	stateLock critical: [ pending removeKey: identifier ifAbsent: [ nil ] ].
+	error := PRCRemoteError
+		code: 'RemoteDebugging'
+		message: ( parameters at: 'message' ifAbsent: [ 'Remote failure' ] )
+		failureId: nil owner: nil connection: self.
+	error remoteSession: aSession.
+	call failWith: error.
+	^ true
+]
+
 { #category : 'diagnostics' }
 PRCConnection >> diagnostics [
 	"Answer per-session scheduler and reference counters. RPC.diagnostics
@@ -779,9 +800,16 @@ PRCConnection >> onClose: aBlock [
 
 { #category : 'debug sessions' }
 PRCConnection >> onDebugStarted: aBlock [
-	"Run aBlock with a PRCRemoteDebugSession every time the peer starts a live debug session on this connection."
+	"Run aBlock with a PRCRemoteDebugSession every time the peer starts a live
+	 debug session on this connection. Automatically debugged callers are
+	 detached first and the error carries the session, so the image's error
+	 handler opens it. Explicit debug calls open the window and keep waiting."
 	dispatcher register: 'Debug.started' withSessionDo: [ :parameters :session |
-		aBlock value: (PRCRemoteDebugSession on: parameters connection: session) ]
+		| remote detached |
+		remote := PRCRemoteDebugSession on: parameters connection: session.
+		detached := [ self detachAutoDebugCallFor: parameters session: remote ]
+			on: Error do: [ :ignored | false ].
+		detached ifFalse: [ aBlock value: remote ] ]
 ]
 
 { #category : 'failure handling' }
@@ -1247,6 +1275,7 @@ PRCConnection >> request: methodName with: parameters lane: lane hold: holdMilli
 		nextId ].
 	call identifier: identifier.
 	call debug: effectiveDebug.
+	call autoDebug: ( debug == false and: [ effectiveDebug ] ).
 	message := Dictionary newFrom: {
 		't' -> 0. 'id' -> identifier. 'm' -> methodName. 'p' -> parameters.
 		'lane' -> lane. 'depth' -> scheduler outgoingDepth.
