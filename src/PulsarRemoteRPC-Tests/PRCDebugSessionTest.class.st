@@ -1,0 +1,132 @@
+Class {
+	#name : 'PRCDebugSessionTest',
+	#superclass : 'TestCase',
+	#instVars : [
+		'server',
+		'client',
+		'clientDispatcher',
+		'sessionSemaphore',
+		'startedSession',
+		'callSemaphore',
+		'callResult'
+	],
+	#category : 'PulsarRemoteRPC-Tests',
+	#package : 'PulsarRemoteRPC-Tests'
+}
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> setUp [
+	super setUp.
+	server := PRCServer new.
+	server dispatcher register: 'debugBoom' do: [ :ignored | 1 / 0 ].
+	server startOnPort: 0.
+	clientDispatcher := PRCDispatcher new.
+	client := PRCConnection connectTo: '127.0.0.1' port: server port dispatcher: clientDispatcher.
+	client prefetchEnabled: false.
+	sessionSemaphore := Semaphore new.
+	startedSession := nil.
+	callSemaphore := Semaphore new.
+	callResult := Array new: 2.
+	client onDebugStarted: [ :session |
+		startedSession := session.
+		sessionSemaphore signal ]
+]
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> startDebugCall [
+	[
+		[ callResult at: 1 put: ( client call: 'debugBoom' with: nil debug: true ) ]
+			on: Error do: [ :error | callResult at: 2 put: error ].
+		callSemaphore signal ] forkAt: Processor userBackgroundPriority
+]
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> tearDown [
+	[ startedSession ifNotNil: [ :each | each isLive ifTrue: [ each terminate ] ] ]
+		on: Error do: [ :ignored | nil ].
+	client ifNotNil: [ [ client close ] on: Error do: [ :ignored | nil ] ].
+	server ifNotNil: [ [ server stop ] on: Error do: [ :ignored | nil ] ].
+	super tearDown
+]
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> testClosingTheConnectionEndsTheLiveSession [
+	| session |
+	self startDebugCall.
+	session := self waitForSession.
+	client close.
+	self deny: ( callSemaphore waitTimeoutMilliseconds: 5000 ).
+	self should: [ session frames ] raise: Error.
+	( Delay forMilliseconds: 300 ) wait.
+	server sessions do: [ :each | self assert: each debugSessions isEmpty ]
+]
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> testLiveSessionStartsWithStackAndFrameValues [
+	| session frames first |
+	self startDebugCall.
+	session := self waitForSession.
+	self assert: session isLive.
+	self assert: ( session capabilities includes: #stepOver ).
+	self assert: ( session capabilities includes: #restart ).
+	frames := session frames.
+	self assert: frames notEmpty.
+	first := frames first.
+	self assert: first className equals: 'SmallInteger'.
+	self assert: first selector asString equals: '/'.
+	self assert: ( first temporaryVariableNames includes: 'aNumber' ).
+	self assert: first sourceCode notNil.
+	self assert: first receiver equals: 1
+]
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> testProceedResumesTheHandlerAndFailsTheCall [
+	| session error |
+	self startDebugCall.
+	session := self waitForSession.
+	session proceed.
+	self deny: ( callSemaphore waitTimeoutMilliseconds: 5000 ).
+	self assert: ( callResult at: 1 ) isNil.
+	error := callResult at: 2.
+	self assert: ( error isKindOf: PRCRemoteError ).
+	self assert: error code equals: 'HandlerError'
+]
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> testStepOverKeepsTheSessionLive [
+	| session |
+	self startDebugCall.
+	session := self waitForSession.
+	session stepOver: session frames first.
+	self assert: session isLive
+]
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> testTerminateAnswersThePendingCall [
+	| session error |
+	self startDebugCall.
+	session := self waitForSession.
+	session terminate.
+	self deny: ( callSemaphore waitTimeoutMilliseconds: 5000 ).
+	error := callResult at: 2.
+	self assert: ( error isKindOf: PRCRemoteError ).
+	self assert: error code equals: 'DebugTerminated'.
+	self deny: session isLive
+]
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> testUnknownSessionIsRejected [
+	self should: [
+		client
+			call: 'Debug.sessionStack'
+			with: ( Dictionary newFrom: { 'sessionId' -> 'missing'. 'start' -> 1. 'count' -> 8 } )
+			timeoutMilliseconds: 3000 ]
+		raise: Error
+]
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> waitForSession [
+	self deny: ( sessionSemaphore waitTimeoutMilliseconds: 5000 ).
+	startedSession ifNil: [ self fail: 'No live debug session was delivered' ].
+	^ startedSession
+]

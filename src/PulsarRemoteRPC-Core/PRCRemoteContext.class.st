@@ -1,0 +1,228 @@
+Class {
+	#name : 'PRCRemoteContext',
+	#superclass : 'Object',
+	#instVars : [
+		'session',
+		'frameId',
+		'index',
+		'className',
+		'side',
+		'selector',
+		'isBlock',
+		'pc',
+		'sourceStart',
+		'sourceEnd',
+		'line',
+		'protocol',
+		'next',
+		'values',
+		'methodClass'
+	],
+	#category : 'PulsarRemoteRPC-Core',
+	#package : 'PulsarRemoteRPC-Core'
+}
+
+{ #category : 'instance creation' }
+PRCRemoteContext class >> on: aSession descriptor: aDictionary [
+	^ self new
+		initializeOn: aSession descriptor: aDictionary;
+		yourself
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> activeHome [
+	^ nil
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> argumentEntries [
+	^ self frameValues at: 'arguments' ifAbsent: [ #() ]
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> arguments [
+	^ self argumentEntries collect: [ :each | each at: 'value' ]
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> className [
+	^ className
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> frameId [
+	^ frameId
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> frameValues [
+	^ values ifNil: [ values := session frameValuesAt: frameId ]
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> home [
+	^ self
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> index [
+	^ index
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> initializeOn: aSession descriptor: aDictionary [
+	session := aSession.
+	frameId := aDictionary at: 'frameId' ifAbsent: [ nil ].
+	index := aDictionary at: 'index' ifAbsent: [ nil ].
+	className := aDictionary at: 'class' ifAbsent: [ '' ].
+	side := aDictionary at: 'side' ifAbsent: [ 'instance' ].
+	selector := aDictionary at: 'selector' ifAbsent: [ '' ].
+	isBlock := aDictionary at: 'block' ifAbsent: [ false ].
+	pc := aDictionary at: 'pc' ifAbsent: [ nil ].
+	sourceStart := aDictionary at: 'sourceStart' ifAbsent: [ nil ].
+	sourceEnd := aDictionary at: 'sourceEnd' ifAbsent: [ nil ].
+	line := aDictionary at: 'line' ifAbsent: [ nil ].
+	protocol := aDictionary at: 'protocol' ifAbsent: [ nil ].
+	^ self
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> isBlockContext [
+	^ isBlock
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> isDead [
+	^ true
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> line [
+	^ line
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> methodClass [
+	"Resolve the peer class facade lazily; the frame only carries the class name."
+	^ methodClass ifNil: [
+		methodClass := session connection
+			remoteClassNamed: className
+			ifAbsent: [
+				| globals |
+				globals := session connection call: 'Object.root' with: nil timeoutMilliseconds: 5000.
+				session connection invoke: globals selector: #at: arguments: (Array with: className) ] ]
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> next [
+	^ next
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> next: aContext [
+	next := aContext
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> pc [
+	^ pc
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> printOn: aStream [
+	aStream nextPutAll: self printString
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> printString [
+	| text |
+	text := className , '>>' , selector.
+	^ isBlock
+		ifTrue: [ '[] in ' , text ]
+		ifFalse: [ text ]
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> protocol [
+	^ protocol
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> receiver [
+	^ self frameValues at: 'receiver' ifAbsent: [ nil ]
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> selectedCodeRange [
+	| start end |
+	start := sourceStart.
+	end := sourceEnd.
+	(start isInteger and: [ end isInteger and: [ end >= start ] ])
+		ifFalse: [ ^ nil ].
+	^ start to: end
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> selector [
+	^ selector
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> sender [
+	^ next
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> side [
+	^ side
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> sourceCode [
+	^ self frameValues at: 'source' ifAbsent: [ nil ]
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> sourceEnd [
+	^ sourceEnd
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> sourceStart [
+	^ sourceStart
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> stack [
+	^ session frames
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> stackPtr [
+	^ 0
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> tempNamed: aName [
+	| entries |
+	entries := self argumentEntries , self temporaryEntries.
+	^ (entries detect: [ :each | (each at: 'name') asString = aName asString ] ifNone: [ nil ])
+		ifNil: [ self error: 'Unknown remote temporary: ' , aName asString ]
+		ifNotNil: [ :entry | entry at: 'value' ifAbsent: [ nil ] ]
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> temporaryEntries [
+	^ self frameValues at: 'temporaries' ifAbsent: [ #() ]
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> temporaryVariableNames [
+	^ (self argumentEntries collect: [ :each | each at: 'name' ])
+		, (self temporaryEntries collect: [ :each | each at: 'name' ])
+]
+
+{ #category : 'accessing' }
+PRCRemoteContext >> top [
+	^ nil
+]

@@ -58,7 +58,8 @@ Class {
 		'catalogTtlMilliseconds',
 		'environmentBindings',
 		'environmentLock',
-		'catalogCacheLock'
+		'catalogCacheLock',
+		'debugSessions'
 	],
 	#classVars : [
 		'TimeoutMilliseconds'
@@ -109,10 +110,8 @@ PRCConnection class >> onSocket: aSocket dispatcher: aDispatcher [
 
 { #category : 'accessing' }
 PRCConnection class >> protocolVersion [
-	"Exact wire protocol version. Pulsar images are expected to run the same
-	 protocol; a feature that adds services or reference metadata bumps this value
-	 so a mixed-version peer fails at hello instead of degrading silently."
-	^ 9
+	"Source and object protocol must match exactly: peers reject any other version at hello."
+	^ 10
 ]
 
 { #category : 'accessing' }
@@ -135,27 +134,33 @@ PRCConnection >> answerRequest: identifier method: method parameters: parameters
 ]
 
 { #category : 'private' }
-PRCConnection >> answerRequest: identifier method: method parameters: parameters hold: holdMilliseconds [  
-	"Dispatch one request, then answer success or sendFailure. Capture the
-	exception object itself: messageText alone drops the error class and can
-	be nil, which used to turn failing handlers into silent nil results.
-	Also copy the signaler stack here, while it is still intact, so the peer
-	can walk the failure later even after this handler has unwound. A positive
-	holdMilliseconds asks the failure path to park this worker inside the
-	handler instead of unwinding, so the peer can inspect the live failure and
-	resume the handler with Object.failureRelease."
+PRCConnection >> answerRequest: identifier method: method parameters: parameters hold: holdMilliseconds [
+	^ self answerRequest: identifier method: method parameters: parameters hold: holdMilliseconds debug: false
+]
 
-	| result failure failureContext |
-	[ result := dispatcher dispatch: method with: parameters in: self ]
+{ #category : 'private' }
+PRCConnection >> answerRequest: identifier method: method parameters: parameters hold: holdMilliseconds debug: debug [
+	"Dispatch one request, then answer success or sendFailure. A debug request
+	 that fails keeps its worker suspended inside a live DebugSession so the peer
+	 can drive the real stack; the session is created inside the handler because
+	 the signaler context is only live while the handler runs. The handler resumes
+	 and answers normally when the peer proceeds."
+	| result failure failureContext boundary |
+	[
+		boundary := thisContext.
+		result := dispatcher dispatch: method with: parameters in: self ]
 		on: Error
 		do: [ :error |
 			failure := error.
 			failureContext := ( error isKindOf: PRCRemoteError )
 				                  ifTrue: [ nil ]
-				                  ifFalse: [ self snapshotSignalerContextOf: error ] ].
+				                  ifFalse: [ self snapshotSignalerContextOf: error ].
+			( debug and: [ error signalerContext notNil ] )
+				ifTrue: [ self startDebugSessionFor: error request: identifier boundary: boundary ] ].
 	(scheduler isCancelled: identifier) ifTrue: [ ^ self ].
 	[
-		failure ifNotNil: [ self sendFailure: failure request: identifier context: failureContext hold: holdMilliseconds ] ifNil: [
+		failure ifNotNil: [
+			self sendFailure: failure request: identifier context: failureContext hold: holdMilliseconds ] ifNil: [
 				[
 					self send: (Dictionary newFrom: {
 								 ('t' -> 1).
@@ -166,6 +171,16 @@ PRCConnection >> answerRequest: identifier method: method parameters: parameters
 					do: [ :error | self isRunning ifTrue: [ self sendError: error messageText code: 'ResultEncoding' request: identifier ] ] ] ]
 		on: Error
 		do: [ :ignored |  ]
+]
+
+{ #category : 'sending' }
+PRCConnection >> call: methodName with: parameters debug: debug [
+	"Send a debuggable request and wait without a deadline: a live debug session may keep the handler suspended until the peer proceeds or terminates. Closing the connection still fails the pending call."
+	| call |
+	call := self request: methodName with: parameters lane: (self laneFor: methodName) hold: nil debug: debug.
+	^ [ call wait ] on: Error do: [ :error |
+		(self removePending: call) ifTrue: [ self sendCancellationFor: call identifier ].
+		error pass ]
 ]
 
 { #category : 'sending' }
@@ -186,6 +201,15 @@ PRCConnection >> call: methodName with: parameters timeoutMilliseconds: millisec
 		  do: [ :error |
 				  (self removePending: call) ifTrue: [ self sendCancellationFor: call identifier ].
 				  error pass ]
+]
+
+{ #category : 'sending' }
+PRCConnection >> call: methodName with: parameters timeoutMilliseconds: milliseconds debug: debug [
+	| call |
+	call := self request: methodName with: parameters lane: (self laneFor: methodName) hold: nil debug: debug.
+	^ [ call waitForMilliseconds: milliseconds ] on: Error do: [ :error |
+		(self removePending: call) ifTrue: [ self sendCancellationFor: call identifier ].
+		error pass ]
 ]
 
 { #category : 'sending' }
@@ -249,10 +273,15 @@ PRCConnection >> close [
 	self closeWithReason: 'RPC connection closed'
 ]
 
-{ #category : 'lifecycle' }
+{ #category : 'private' }
 PRCConnection >> closeWithReason: reason [
-	"Change state and clear every session-owned root exactly once; destroy the socket to unblock reads and fail all pending callers outside stateLock. Run close callbacks only for a previously open session."
-	| outstanding wasOpen |
+	"Change state and clear every session-owned root exactly once; destroy the socket to unblock reads and fail all pending callers outside stateLock. Live debug sessions are terminated so no debugged worker survives the connection. Run close callbacks only for a previously open session."
+	| outstanding wasOpen sessions |
+	sessions := stateLock critical: [
+		| values |
+		values := ( debugSessions ifNil: [ Dictionary new ] ) values asArray.
+		debugSessions := Dictionary new.
+		values ].
 	outstanding := stateLock critical: [
 		| values |
 		wasOpen := running.
@@ -266,6 +295,7 @@ PRCConnection >> closeWithReason: reason [
 	socket destroy.
 	scheduler stop.
 	maintenanceWakeup signal.
+	sessions do: [ :each | [ each shutdown ] on: Error do: [ :ignored | nil ] ].
 	outstanding do: [ :call | call failWith: reason ].
 	wasOpen ifTrue: [ onClose ifNotNil: [ onClose value ] ]
 ]
@@ -274,6 +304,16 @@ PRCConnection >> closeWithReason: reason [
 PRCConnection >> collectionFor: aReference [
 	"Answer the paging proxy for a remote ordered collection. proxyFor: already selects PRCRemoteCollection for Array and OrderedCollection targets; this method names the intent at explicit call sites and stays the documented entry point."
 	^ self proxyFor: aReference
+]
+
+{ #category : 'private' }
+PRCConnection >> debugSessionAt: anIdentifier [
+	^ self debugSessions at: anIdentifier ifAbsent: [ nil ]
+]
+
+{ #category : 'private' }
+PRCConnection >> debugSessions [
+	^ debugSessions ifNil: [ debugSessions := Dictionary new ]
 ]
 
 { #category : 'diagnostics' }
@@ -420,7 +460,7 @@ PRCConnection >> handlersInteractive: interactive bulk: bulk queued: queued nest
 ]
 
 { #category : 'initialization' }
-PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [  
+PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
 
 	socket := aSocket.
 	dispatcher := aDispatcher.
@@ -442,11 +482,12 @@ PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
 	heldFailures := Dictionary new.
 	failureOrder := OrderedCollection new.
 	failureCounter := 0. 
+	debugSessions := Dictionary new.
 	remoteClasses := Dictionary new. prefetchEnabled := true. prefetching := Set new. prefetchLock := Mutex new. catalogTtlMilliseconds := 60000. environmentBindings := Dictionary new. environmentLock := Mutex new. catalogCacheLock := Mutex new.
 	PRCObjectService installOn: dispatcher.
 	PRCCollectionService installOn: dispatcher. 
 	PRCBlockService installOn: dispatcher. 
-	PRCClassService installOn: dispatcher. PRCEnvironmentService installOn: dispatcher. PRCClassChangeService installOn: dispatcher. PRCEvaluatorService installOn: dispatcher.
+	PRCClassService installOn: dispatcher. PRCEnvironmentService installOn: dispatcher. PRCClassChangeService installOn: dispatcher. PRCEvaluatorService installOn: dispatcher. PRCDebugSessionService installOn: dispatcher.
 	dispatcher register: 'RPC.diagnostics' withSessionDo: [ :ignored :session | session diagnostics ]. dispatcher register: 'Methods.changed' do: [ :payload | self remoteMethodChanged: payload ]. dispatcher register: 'Classes.changed' do: [ :payload | self remoteClassChanged: payload ].
 	running := false
 ]
@@ -615,6 +656,13 @@ PRCConnection >> onClose: aBlock [
 	onClose := aBlock
 ]
 
+{ #category : 'debug sessions' }
+PRCConnection >> onDebugStarted: aBlock [
+	"Run aBlock with a PRCLiveDebugSession every time the peer starts a live debug session on this connection."
+	dispatcher register: 'Debug.started' withSessionDo: [ :parameters :session |
+		aBlock value: (PRCLiveDebugSession on: parameters connection: session) ]
+]
+
 { #category : 'receiving' }
 PRCConnection >> onFailureHeld: aBlock [
 	"Run aBlock with a PRCDebugSession every time the peer parks one of its
@@ -626,6 +674,17 @@ PRCConnection >> onFailureHeld: aBlock [
 
 	dispatcher register: 'Failure.held' withSessionDo: [ :parameters :session |
 		aBlock value: (PRCDebugSession forHeldNotification: parameters connection: session) ]
+]
+
+{ #category : 'debug sessions' }
+PRCConnection >> openDebuggerOnDebugStarted [
+	"Open the Pulsar debugger for every live debug session started on this connection. Opening runs on the application cycle, never on the reader process."
+	self onDebugStarted: [ :session |
+		| application |
+		application := PulsarApplication running.
+		application
+			ifNil: [ session openDebugger ]
+			ifNotNil: [ :app | app deferToNextCycle: [ session openDebugger ] ] ]
 ]
 
 { #category : 'private' }
@@ -700,9 +759,9 @@ PRCConnection >> prefetchEnvironmentBindingsFor: aFacade [
 { #category : 'private' }
 PRCConnection >> processMessage: message [
 	"Decode on the reader to pin receivers and observe late replies. Admit
-	requests to bounded workers; never run application code on this process."
+	 requests to bounded workers; never run application code on this process."
 
-	| kind identifier method parameters call error result decodingError depth lane status job hold |
+	| kind identifier method parameters call error result decodingError depth lane status job hold debug |
 	(message isKindOf: Dictionary) ifFalse: [ self error: 'Invalid RPC envelope' ].
 	kind := message at: 't' ifAbsent: [ self error: 'Missing RPC message type' ].
 	kind = 3 ifTrue: [
@@ -747,6 +806,9 @@ PRCConnection >> processMessage: message [
 	hold := message at: 'hold' ifAbsent: [ nil ].
 	(hold isNil or: [ hold isInteger and: [ hold > 0 ] ]) ifFalse: [
 		self error: 'Invalid RPC hold' ].
+	debug := message at: 'debug' ifAbsent: [ false ].
+	(debug == true or: [ debug == false ]) ifFalse: [
+		self error: 'Invalid RPC debug flag' ].
 	"Resolve owner references on the reader before a later drop can overtake this call."
 	[ parameters := referenceCodec decode: (message at: 'p' ifAbsent: [ nil ]) ]
 		on: Error
@@ -754,11 +816,11 @@ PRCConnection >> processMessage: message [
 	kind = 2 ifTrue: [
 			decodingError ifNil: [
 					scheduler submit: (Dictionary newFrom: {
-								 ('kind' -> kind).
-								 ('m' -> method).
-								 ('p' -> parameters).
-								 ('depth' -> depth).
-								 ('lane' -> lane) }) ].
+									 ('kind' -> kind).
+									 ('m' -> method).
+									 ('p' -> parameters).
+									 ('depth' -> depth).
+									 ('lane' -> lane) }) ].
 			^ self ].
 	identifier := message at: 'id'.
 	decodingError ifNotNil: [
@@ -774,7 +836,8 @@ PRCConnection >> processMessage: message [
 			       ('p' -> parameters).
 			       ('depth' -> depth).
 			       ('lane' -> lane).
-			       ('hold' -> hold) }.
+			       ('hold' -> hold).
+			       ('debug' -> debug) }.
 	status := scheduler submit: job.
 	status = #overloaded ifTrue: [ self sendError: 'RPC handler capacity exhausted' code: 'Overloaded' request: identifier ].
 	status = #depth ifTrue: [ self sendError: 'RPC callback depth exceeded' code: 'CallbackDepth' request: identifier ]
@@ -793,6 +856,7 @@ PRCConnection >> processScheduled: job [
 		method: (job at: 'm')
 		parameters: (job at: 'p')
 		hold: (job at: 'hold' ifAbsent: [ nil ])
+		debug: (job at: 'debug' ifAbsent: [ false ])
 ]
 
 { #category : 'accessing' }
@@ -848,6 +912,11 @@ PRCConnection >> refreshRemoteClassNamed: aName [
 	| facade |
 	facade := catalogCacheLock critical: [ remoteClasses at: aName asString ifAbsent: [ nil ] ].
 	^ facade ifNil: [ nil ] ifNotNil: [ facade prcRefreshCatalog ]
+]
+
+{ #category : 'private' }
+PRCConnection >> registerDebugSession: aHandle [
+	self debugSessions at: aHandle identifier put: aHandle
 ]
 
 { #category : 'rivate\'' }
@@ -979,6 +1048,11 @@ PRCConnection >> remoteMethodChanged: payload [
 	self invalidateRemoteClassNamed: className
 ]
 
+{ #category : 'private' }
+PRCConnection >> removeDebugSession: aHandle [
+	self debugSessions removeKey: aHandle identifier ifAbsent: [ nil ]
+]
+
 { #category : 'receiving' }
 PRCConnection >> removePending: aCall [
 	^ stateLock critical: [
@@ -1029,29 +1103,36 @@ PRCConnection >> request: methodName with: parameters lane: lane [
 	^ self request: methodName with: parameters lane: lane hold: nil
 ]
 
-{ #category : 'sending' }
+{ #category : 'private' }
 PRCConnection >> request: methodName with: parameters lane: lane hold: holdMilliseconds [
-	"The frame stays additive: the hold key is nil unless the
-	caller asked the answering image to park its worker on failure."
+	^ self request: methodName with: parameters lane: lane hold: holdMilliseconds debug: false
+]
 
-| call identifier message |
-(#('interactive' 'bulk') includes: lane) ifFalse: [ self error: 'Invalid RPC request lane' ].
-call := PRCPendingCall new.
-identifier := stateLock critical: [
-    running ifFalse: [ self error: 'RPC connection closed' ].
-    nextId := nextId + 1.
-    pending at: nextId put: call.
-    nextId ].
-call identifier: identifier.
-message := Dictionary newFrom: {
-    't' -> 0. 'id' -> identifier. 'm' -> methodName. 'p' -> parameters.
-    'lane' -> lane. 'depth' -> scheduler outgoingDepth.
-    'hold' -> holdMilliseconds }.
-[ self send: message ] on: Error do: [ :error |
-    self removePending: call.
-    call failWith: error messageText.
-    error pass ].
-^ call
+{ #category : 'private' }
+PRCConnection >> request: methodName with: parameters lane: lane hold: holdMilliseconds debug: debug [
+	"The frame stays additive: the hold key is nil unless the caller asked the
+	 answering image to park its worker on failure. A debug request asks it to
+	 keep a live DebugSession instead, so a failure suspends the worker until the
+	 peer proceeds or terminates."
+	| call identifier message |
+	(#('interactive' 'bulk') includes: lane) ifFalse: [ self error: 'Invalid RPC request lane' ].
+	(debug == true or: [ debug == false ]) ifFalse: [ self error: 'Invalid RPC debug flag' ].
+	call := PRCPendingCall new.
+	identifier := stateLock critical: [
+		running ifFalse: [ self error: 'RPC connection closed' ].
+		nextId := nextId + 1.
+		pending at: nextId put: call.
+		nextId ].
+	call identifier: identifier.
+	message := Dictionary newFrom: {
+		't' -> 0. 'id' -> identifier. 'm' -> methodName. 'p' -> parameters.
+		'lane' -> lane. 'depth' -> scheduler outgoingDepth.
+		'hold' -> holdMilliseconds. 'debug' -> debug }.
+	[ self send: message ] on: Error do: [ :error |
+		self removePending: call.
+		call failWith: error messageText.
+		error pass ].
+	^ call
 ]
 
 { #category : 'private' }
@@ -1182,6 +1263,25 @@ PRCConnection >> start [
 			scheduler stop.
 			socket destroy.
 			error pass ]
+]
+
+{ #category : 'private' }
+PRCConnection >> startDebugSessionFor: anException request: identifier boundary: aBoundary [
+	"Keep the failing worker alive inside a live DebugSession so the peer can inspect, step, restart, return and proceed the real stack. The handler resumes and answers normally after a proceed; terminating the session answers the pending request instead."
+	| process handle |
+	process := Processor realActiveProcess.
+	handle := PRCDebugSessionHandle
+		on: self
+		request: identifier
+		process: process
+		context: anException signalerContext
+		exception: anException
+		boundary: aBoundary.
+	self registerDebugSession: handle.
+	[ self notify: 'Debug.started' with: handle startedParameters ]
+		on: Error do: [ :ignored | nil ].
+	process suspend.
+	^ handle
 ]
 
 { #category : 'announcements' }

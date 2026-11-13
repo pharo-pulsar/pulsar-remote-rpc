@@ -54,6 +54,19 @@ PRCPendingCall >> initialize [
 ]
 
 { #category : 'waiting' }
+PRCPendingCall >> wait [
+	"Wait for a response or failure without a deadline. Debuggable calls stay pending while the peer keeps a live debug session suspended."
+	semaphore wait.
+	^ lock critical: [
+		completed ifFalse: [ self error: 'RPC call was interrupted' ].
+		failure ifNotNil: [
+			(failure isKindOf: Exception)
+				ifTrue: [ failure signal ]
+				ifFalse: [ self error: failure ] ].
+		value ]
+]
+
+{ #category : 'waiting' }
 PRCPendingCall >> waitForMilliseconds: milliseconds [
 	"Wait for a response or failure up to the specified timeout. PRCConnection
 	 removes a timed-out pending call and cancels queued work at the peer;

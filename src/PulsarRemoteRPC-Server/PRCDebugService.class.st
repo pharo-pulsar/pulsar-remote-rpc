@@ -389,8 +389,8 @@ PRCDebugService >> valueFor: value in: session [
 	^ session export: value
 ]
 
-{ #category : 'inspection' }
-PRCDebugService >> valuesFor: context index: index stop: stop in: session [
+{ #category : 'accessing' }
+PRCDebugService >> valuesFor: context index: index identifier: identifier in: session [
 	"Recover method or block argument names when available, distinguish block-local from enclosing temporaries, and cap variables. Export large/complex values as session references rather than copy a frame graph."
 	| argumentValues argumentNames names localNames temporaries limited blockNode |
 	argumentValues := context arguments.
@@ -412,7 +412,7 @@ PRCDebugService >> valuesFor: context index: index stop: stop in: session [
 				self namedTemporary: each in: context
 					localNames: localNames session: session ] ].
 	^ Dictionary newFrom: {
-		'stopId' -> stop identifier. 'index' -> index.
+		'stopId' -> identifier. 'index' -> index.
 		'receiver' -> (self valueFor: context receiver in: session).
 		'arguments' -> ((1 to: argumentValues size) collect: [ :position |
 			Dictionary newFrom: {
@@ -421,6 +421,11 @@ PRCDebugService >> valuesFor: context index: index stop: stop in: session [
 				'value' -> (self valueFor: (argumentValues at: position) in: session) } ]) asArray.
 		'temporaries' -> temporaries asArray.
 		'variablesTruncated' -> limited }
+]
+
+{ #category : 'accessing' }
+PRCDebugService >> valuesFor: context index: index stop: stop in: session [
+	^ self valuesFor: context index: index identifier: stop identifier in: session
 ]
 
 { #category : 'lifecycle' }
