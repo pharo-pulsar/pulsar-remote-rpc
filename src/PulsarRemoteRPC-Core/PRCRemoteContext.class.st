@@ -93,7 +93,7 @@ PRCRemoteContext >> isBlockContext [
 
 { #category : 'accessing' }
 PRCRemoteContext >> isDead [
-	^ true
+	^ false
 ]
 
 { #category : 'accessing' }

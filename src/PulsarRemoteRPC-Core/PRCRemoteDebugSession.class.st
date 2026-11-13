@@ -33,7 +33,9 @@ Class {
 		'selector',
 		'message',
 		'frames',
-		'ended'
+		'ended',
+		'failureClass',
+		'failureSelector'
 	],
 	#category : 'PulsarRemoteRPC-Core',
 	#package : 'PulsarRemoteRPC-Core'
@@ -132,7 +134,7 @@ PRCRemoteDebugSession >> includesCapability: aSymbol [
 	^ capabilities includes: aSymbol
 ]
 
-{ #category : 'accessing' }
+{ #category : 'initialization' }
 PRCRemoteDebugSession >> initializeOn: parameters connection: aConnection [
 	connection := aConnection.
 	identifier := parameters at: 'sessionId' ifAbsent: [ nil ].
@@ -140,8 +142,10 @@ PRCRemoteDebugSession >> initializeOn: parameters connection: aConnection [
 	capabilities := parameters at: 'capabilities' ifAbsent: [ #() ].
 	className := parameters at: 'class' ifAbsent: [ '' ].
 	selector := parameters at: 'selector' ifAbsent: [ '' ].
+	failureClass := parameters at: 'failureClass' ifAbsent: [ className ].
+	failureSelector := parameters at: 'failureSelector' ifAbsent: [ selector ].
 	message := parameters at: 'message' ifAbsent: [ '' ].
-	label := 'Remote: ' , className , '>>' , selector.
+	label := 'Remote: ' , failureClass , '>>' , failureSelector.
 	ended := false.
 	frames := nil.
 	^ self

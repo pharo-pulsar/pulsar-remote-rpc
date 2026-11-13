@@ -44,12 +44,12 @@ PRCRemoteContextModel >> isContextStale [
 
 { #category : 'accessing' }
 PRCRemoteContextModel >> isPostMortem [
-	^ true
+	^ self session isLive not
 ]
 
 { #category : 'accessing' }
 PRCRemoteContextModel >> isSessionPostMortem [
-	^ true
+	^ self session isLive not
 ]
 
 { #category : 'accessing' }

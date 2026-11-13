@@ -70,7 +70,7 @@ PRCDebugSession >> contextsUpToBoundary [
 	current := self topContext.
 	contexts := OrderedCollection new.
 	[ current notNil and: [ contexts size < self maxStackFrames ] ] whileTrue: [
-		(current == boundary or: [ self isInternalFrame: current ])
+		( current == boundary or: [ ( self isInternalFrame: current ) or: [ self isDispatchFrame: current ] ] )
 			ifTrue: [ ^ contexts ].
 		contexts add: current.
 		current := current sender ].
@@ -157,6 +157,17 @@ PRCDebugSession >> initializeOn: aConnection request: anIdentifier process: aPro
 	state := #live.
 	debugService := PRCDebugService new.
 	^ self
+]
+
+{ #category : 'accessing' }
+PRCDebugSession >> isDispatchFrame: aContext [
+	"Hide the perform dispatch that Object.invoke uses to reach the target;
+	 it precedes the PRC service frames and is not user code."
+	| selector sender |
+	selector := [ aContext method selector ] on: Error do: [ :ignored | nil ].
+	selector == #valueWithReceiver:arguments: ifFalse: [ ^ false ].
+	sender := aContext sender.
+	^ sender notNil and: [ self isInternalFrame: sender ]
 ]
 
 { #category : 'accessing' }
@@ -308,14 +319,23 @@ PRCDebugSession >> stackPageFrom: start count: count [
 
 { #category : 'accessing' }
 PRCDebugSession >> startedParameters [
-	| method |
+	| method failureClass failureSelector message |
 	method := [ context method ] on: Error do: [ :ignored | nil ].
+	failureClass := [ method methodClass instanceSide name asString ] on: Error do: [ :ignored | '' ].
+	failureSelector := [ method selector asString ] on: Error do: [ :ignored | '' ].
+	( exception isKindOf: MessageNotUnderstood ) ifTrue: [
+		message := [ exception message ] on: Error do: [ :ignored | nil ].
+		message ifNotNil: [
+			failureClass := [ message lookupClass printString ] on: Error do: [ :ignored | failureClass ].
+			failureSelector := [ message selector asString ] on: Error do: [ :ignored | failureSelector ] ] ].
 	^ Dictionary newFrom: {
 		'sessionId' -> identifier.
 		'requestId' -> requestId.
-		'class' -> ([ method methodClass instanceSide name asString ] on: Error do: [ :ignored | '' ]).
-		'selector' -> ([ method selector asString ] on: Error do: [ :ignored | '' ]).
-		'message' -> ([ exception messageText asString ] on: Error do: [ :ignored | exception class name asString ]).
+		'class' -> ( [ method methodClass instanceSide name asString ] on: Error do: [ :ignored | '' ] ).
+		'selector' -> ( [ method selector asString ] on: Error do: [ :ignored | '' ] ).
+		'failureClass' -> failureClass.
+		'failureSelector' -> failureSelector.
+		'message' -> ( [ exception messageText asString ] on: Error do: [ :ignored | exception class name asString ] ).
 		'capabilities' -> self capabilities }
 ]
 

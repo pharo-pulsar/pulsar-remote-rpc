@@ -137,11 +137,13 @@ PRCDebugSessionTest >> testDefaultExceptionHasNoRemoteSession [
 PRCDebugSessionTest >> testDoesNotUnderstandDetection [
 	| session |
 	session := PRCRemoteDebugSession on: ( Dictionary newFrom: {
-		'sessionId' -> 'probe'. 'requestId' -> 1. 'class' -> 'Object'.
+		'sessionId' -> 'probe'. 'requestId' -> 1. 'class' -> 'Symbol'.
 		'selector' -> 'handleDoesNotUnderstand:to:'.
+		'failureClass' -> 'Object class'. 'failureSelector' -> 'doesNotExist'.
 		'message' -> 'Message not understood: Object class >> #doesNotExist (MessageNotUnderstood)'.
 		'capabilities' -> #() } ) connection: nil.
-	self assert: session isInterruptedContextDoesNotUnderstand
+	self assert: session isInterruptedContextDoesNotUnderstand.
+	self assert: session name equals: 'Remote: Object class>>doesNotExist'
 ]
 
 { #category : 'tests' }
