@@ -52,6 +52,25 @@ PRCEvaluatorTest >> testCompilationErrorsUseTheFailBlock [
 ]
 
 { #category : 'tests' }
+PRCEvaluatorTest >> testEvaluateWithErrorsDoExecutesLocally [
+	| compiler result |
+	compiler := OpalCompiler new.
+	compiler isScripting: true; source: '1 + 2'.
+	result := compiler evaluateWithErrorsDo: [ :notice | self fail: 'unexpected compilation error' ].
+	self assert: result equals: 3
+]
+
+{ #category : 'tests' }
+PRCEvaluatorTest >> testEvaluateWithErrorsDoReportsCompilationErrors [
+	| compiler failed |
+	compiler := OpalCompiler new.
+	compiler isScripting: true; source: '1 +'.
+	failed := nil.
+	compiler evaluateWithErrorsDo: [ :notice | failed := notice ].
+	self assert: failed notNil
+]
+
+{ #category : 'tests' }
 PRCEvaluatorTest >> testEvaluatesAtTheRemoteReceiver [
 	"The source executes where the object lives, not through a transferred compiled method."
 	| collection compiler |
@@ -84,6 +103,19 @@ PRCEvaluatorTest >> testLocalReceiversKeepLocalEvaluation [
 PRCEvaluatorTest >> testLocallyCompiledMethodsAreRefused [
 	"The old path must fail locally with a clear message instead of a peer primitive crash."
 	self should: [ self remoteCollection withArgs: #() executeMethod: ( Object >> #yourself ) ] raise: Error
+]
+
+{ #category : 'tests' }
+PRCEvaluatorTest >> testRemoteEvaluationUsesTheErrorsBlock [
+	| collection compiler result failed |
+	collection := self remoteCollection.
+	compiler := self compilerOn: collection.
+	result := compiler source: 'self size'; evaluateWithErrorsDo: [ :error | self fail: 'unexpected compilation error' ].
+	self assert: result equals: 0.
+	compiler source: 'self 1 +'.
+	failed := nil.
+	compiler evaluateWithErrorsDo: [ :error | failed := error ].
+	self assert: failed notNil
 ]
 
 { #category : 'tests' }

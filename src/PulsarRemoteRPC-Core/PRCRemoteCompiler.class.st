@@ -12,19 +12,22 @@ Class {
 
 { #category : 'evaluation' }
 PRCRemoteCompiler >> evaluate [
-	"Local receivers evaluate as usual. A proxy receiver is evaluated in its owning image: the source travels, never a compiled method."
+	^ self evaluateWithErrorsDo: ( self failBlock ifNil: [ [ :error | self error: error asString ] ] )
+]
+
+{ #category : 'evaluation' }
+PRCRemoteCompiler >> evaluateWithErrorsDo: anErrorBlock [
+	"Proxy receivers evaluate in their owning image; the notice block receives the remote
+	 compilation error message. Local receivers use the portable local path."
 	| target response status |
 	target := self receiver.
 	( target isNil or: [ ( PRCRemoteObject isProxy: target ) not ] )
-		ifTrue: [ ^ super evaluate ].
+		ifTrue: [ ^ super evaluateWithErrorsDo: anErrorBlock ].
 	response := target prcConnection remoteEvaluate: self source on: target.
 	( response isArray and: [ response size = 2 ] )
 		ifFalse: [ ^ self error: 'Invalid remote evaluation response' ].
 	status := response first.
 	status = 'ok' ifTrue: [ ^ response second ].
-	status = 'compileError' ifTrue: [
-		^ self failBlock
-			ifNil: [ self error: response second ]
-			ifNotNil: [ :block | block cull: response second ] ].
+	status = 'compileError' ifTrue: [ ^ anErrorBlock cull: response second ].
 	^ self error: response second
 ]
