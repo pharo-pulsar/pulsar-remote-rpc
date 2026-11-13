@@ -133,6 +133,17 @@ PRCRemoteContext >> printOn: aStream [
 	aStream nextPutAll: self printString
 ]
 
+{ #category : 'printing' }
+PRCRemoteContext >> printStackTraceOn: aStream [
+	"Print this frame and its senders using the session's frame chain."
+	| frame |
+	frame := self.
+	[ frame notNil ] whileTrue: [
+		aStream nextPutAll: frame printString.
+		aStream cr.
+		frame := frame sender ]
+]
+
 { #category : 'accessing' }
 PRCRemoteContext >> printString [
 	| text |

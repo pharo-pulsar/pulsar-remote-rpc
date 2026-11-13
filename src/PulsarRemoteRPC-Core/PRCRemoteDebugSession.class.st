@@ -1,3 +1,25 @@
+"
+A client-side handle on one live debug session running in a peer image.
+
+When a request handled by another Pharo image fails while it is debuggable, the peer can park the failing handler and announce the session instead of unwinding it. This class represents that announcement on the calling side: it carries the session identity, ties the session to the pending request, and exposes the peer's stack as a chain of PRCRemoteContext frames. It exists so a Pulsar image can inspect and drive a failure in another image through its ordinary debugger, while the original request stays suspended.
+
+Its responsibilities are to fetch stack pages and frame values on demand, forward the operations the peer advertises — stepping, restart, forced return, proceed, and terminate — report whether the session is still live and steppable, and open the Pulsar debugger on the session. It also retains the failed request's class, selector, and failure message, together with a printable label used when presenting the session.
+
+Sessions are created by PRCConnection when the peer announces `Debug.started`, and an automatically debugged call exposes its session through PRCRemoteError. `PRCConnection>>openDebuggerOnDebugStarted` is the usual way to enable both at once. The live execution itself belongs to the peer: a PRCDebugSession owns the suspended process and PRCDebugSessionService exposes it over the connection. This handle only controls it. PRCRemoteContext supplies frame metadata and values, while PRCRemoteDebugger and PRCRemoteContextModel present it in the Pulsar debugger.
+
+A session stays live until the handler is proceeded, terminated, or forced to return; only then does it consider itself ended and answer an empty stack. Frame data is fetched lazily and cached, and stepping invalidates the cache because the stack has moved. A lost connection makes further calls fail and ends the session in practice. Capabilities are negotiated with the peer, so stepping is not available on every session.
+
+```smalltalk
+connection openDebuggerOnDebugStarted.
+```
+
+For a direct failure, the session is reached through the error:
+
+```smalltalk
+error debugSession ifNotNil: [ :session |
+    session isLive ifTrue: [ session openDebugger ] ].
+```
+"
 Class {
 	#name : 'PRCRemoteDebugSession',
 	#superclass : 'Object',
@@ -51,6 +73,24 @@ PRCRemoteDebugSession >> clear [
 { #category : 'accessing' }
 PRCRemoteDebugSession >> connection [
 	^ connection
+]
+
+{ #category : 'accessing' }
+PRCRemoteDebugSession >> context [
+	^ self interruptedContext
+]
+
+{ #category : 'accessing' }
+PRCRemoteDebugSession >> exception [
+	"Answer a local error carrying this session, for tools that ask the
+	 session for its exception."
+	| error |
+	error := PRCRemoteError
+		code: 'RemoteDebugging'
+		message: ( message ifNil: [ 'Remote debugging session' ] )
+		failureId: nil owner: nil connection: connection.
+	error remoteSession: self.
+	^ error
 ]
 
 { #category : 'accessing' }
@@ -113,7 +153,33 @@ PRCRemoteDebugSession >> interruptedContext [
 ]
 
 { #category : 'accessing' }
+PRCRemoteDebugSession >> interruptedProcess [
+	^ nil
+]
+
+{ #category : 'accessing' }
 PRCRemoteDebugSession >> isContextPostMortem: aContext [
+	^ false
+]
+
+{ #category : 'accessing' }
+PRCRemoteDebugSession >> isInterruptedContextDead [
+	^ self isLive not
+]
+
+{ #category : 'accessing' }
+PRCRemoteDebugSession >> isInterruptedContextDoesNotUnderstand [
+	"Answer whether the frozen failure came from a missing selector. The
+	 peer's signaler selector or the failure message are the only clues we
+	 have without a live remote context."
+	| selectorName |
+	selectorName := selector ifNil: [ '' ].
+	^ ( #( 'doesNotUnderstand:' 'handleDoesNotUnderstand:to:' ) includes: selectorName asString )
+		or: [ message isString and: [ message includesSubstring: 'Message not understood' ] ]
+]
+
+{ #category : 'accessing' }
+PRCRemoteDebugSession >> isInterruptedContextPostMortem [
 	^ false
 ]
 
@@ -151,8 +217,10 @@ PRCRemoteDebugSession >> openDebugger [
 ]
 
 { #category : 'accessing' }
-PRCRemoteDebugSession >> printOn: aStream [
-	aStream nextPutAll: 'PRCLiveDebugSession(' , identifier printString , ')'
+PRCRemoteDebugSession >> printOn: stream [
+
+	super printOn: stream.
+	stream nextPutAll: '(' , identifier printString , ')'
 ]
 
 { #category : 'operations' }
@@ -160,6 +228,12 @@ PRCRemoteDebugSession >> proceed [
 	[ self sessionCall: 'Debug.sessionProceed' with: #() ]
 		on: Error do: [ :ignored | nil ].
 	self markEnded.
+]
+
+{ #category : 'operations' }
+PRCRemoteDebugSession >> recompileMethodTo: aString inContext: aContext notifying: anInteractionModel force: aBoolean [
+	"Remote frames are read-only in this debugger."
+	^ false
 ]
 
 { #category : 'accessing' }
@@ -222,6 +296,13 @@ PRCRemoteDebugSession >> sessionCall: aMethod with: aDictionary [
 { #category : 'accessing' }
 PRCRemoteDebugSession >> stack [
 	^ self frames
+]
+
+{ #category : 'accessing' }
+PRCRemoteDebugSession >> stackOfSize: size [
+	| all |
+	all := self frames.
+	^ all first: ( size min: all size )
 ]
 
 { #category : 'accessing' }

@@ -134,6 +134,17 @@ PRCDebugSessionTest >> testDefaultExceptionHasNoRemoteSession [
 ]
 
 { #category : 'tests' }
+PRCDebugSessionTest >> testDoesNotUnderstandDetection [
+	| session |
+	session := PRCRemoteDebugSession on: ( Dictionary newFrom: {
+		'sessionId' -> 'probe'. 'requestId' -> 1. 'class' -> 'Object'.
+		'selector' -> 'handleDoesNotUnderstand:to:'.
+		'message' -> 'Message not understood: Object class >> #doesNotExist (MessageNotUnderstood)'.
+		'capabilities' -> #() } ) connection: nil.
+	self assert: session isInterruptedContextDoesNotUnderstand
+]
+
+{ #category : 'tests' }
 PRCDebugSessionTest >> testErrorHandlerOpensTheRemoteSession [
 	| stub error |
 	stub := PRCDebugOpeningStub new.
@@ -178,6 +189,23 @@ PRCDebugSessionTest >> testProceedResumesTheHandlerAndFailsTheCall [
 	error := callResult at: 2.
 	self assert: ( error isKindOf: PRCRemoteError ).
 	self assert: error code equals: 'HandlerError'
+]
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> testRemoteSessionAnswersDebuggerProtocol [
+	| session model contextModel stream |
+	self startDebugCall.
+	session := self waitForSession.
+	model := PRCRemoteDebuggerModel newEnvironment: PvEnvironmentModel onSystem entity: session.
+	contextModel := model stack first.
+	self assert: session context == session interruptedContext.
+	self assert: session exception notNil.
+	self deny: ( session recompileMethodTo: '1' inContext: session context notifying: nil force: false ).
+	self deny: contextModel canExecuteCreateMissingMethodCommand.
+	stream := WriteStream on: String new.
+	session context printStackTraceOn: stream.
+	self deny: stream contents isEmpty.
+	session terminate
 ]
 
 { #category : 'tests' }

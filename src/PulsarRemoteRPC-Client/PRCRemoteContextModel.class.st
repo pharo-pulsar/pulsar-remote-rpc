@@ -15,6 +15,12 @@ PRCRemoteContextModel >> asMethodModel [
 	^ nil
 ]
 
+{ #category : 'commands' }
+PRCRemoteContextModel >> canExecuteCreateMissingMethodCommand [
+	"Remote method creation from the debugger is not supported yet."
+	^ false
+]
+
 { #category : 'accessing' }
 PRCRemoteContextModel >> canNotBeCompiledReason [
 	^ 'Remote context is read-only'
