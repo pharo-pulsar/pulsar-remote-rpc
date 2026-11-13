@@ -224,7 +224,8 @@ PRCClassFacadeTest >> testRemoteClassCompilerIsLocal [
 	facade selectors.
 	before := server sessions first exportedCount.
 	compiler := facade compiler.
-	self assert: ( PRCRemoteObject localClassOf: compiler ) equals: OpalCompiler.
+	self assert: ( compiler isKindOf: OpalCompiler ).
+	self deny: ( PRCRemoteObject isProxy: compiler ).
 	ast := compiler source: 'self addLast: 1'; isScripting: true; parse.
 	self deny: ( PRCRemoteObject isProxy: ast ).
 	after := server sessions first exportedCount.

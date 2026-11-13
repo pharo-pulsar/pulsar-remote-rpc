@@ -112,7 +112,7 @@ PRCConnection class >> protocolVersion [
 	"Exact wire protocol version. Pulsar images are expected to run the same
 	 protocol; a feature that adds services or reference metadata bumps this value
 	 so a mixed-version peer fails at hello instead of degrading silently."
-	^ 7
+	^ 8
 ]
 
 { #category : 'accessing' }
@@ -419,7 +419,7 @@ PRCConnection >> handlersInteractive: interactive bulk: bulk queued: queued nest
 	scheduler interactive: interactive bulk: bulk queued: queued nested: nested
 ]
 
-{ #category : 'Protocol (Protocol (Protocol (Protocol (Protocol (nitialization\') - 1 selector(s)) - 1 selector(s)) - 1 selector(s)) - 1 selector(s)) - 1 selector(s)' }
+{ #category : 'Protocol (Protocol (Protocol (Protocol (Protocol (Protocol (nitialization\') - 1 selector(s)) - 1 selector(s)) - 1 selector(s)) - 1 selector(s)) - 1 selector(s)) - 1 selector(s)' }
 PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [  
 
 	socket := aSocket.
@@ -446,7 +446,7 @@ PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
 	PRCObjectService installOn: dispatcher.
 	PRCCollectionService installOn: dispatcher. 
 	PRCBlockService installOn: dispatcher. 
-	PRCClassService installOn: dispatcher. PRCEnvironmentService installOn: dispatcher. PRCClassChangeService installOn: dispatcher.
+	PRCClassService installOn: dispatcher. PRCEnvironmentService installOn: dispatcher. PRCClassChangeService installOn: dispatcher. PRCEvaluatorService installOn: dispatcher.
 	dispatcher register: 'RPC.diagnostics' withSessionDo: [ :ignored :session | session diagnostics ]. dispatcher register: 'Methods.changed' do: [ :payload | self remoteMethodChanged: payload ]. dispatcher register: 'Classes.changed' do: [ :payload | self remoteClassChanged: payload ].
 	running := false
 ]
@@ -953,6 +953,21 @@ PRCConnection >> remoteClassNamed: aName ifAbsent: aBlock [
 
 { #category : 'accessing' }
 PRCConnection >> remoteEndpointId [ ^ remoteEndpointId
+]
+
+{ #category : 'accessing' }
+PRCConnection >> remoteEvaluate: aString on: aProxy [
+	"Ask the owning image to compile and evaluate source against its real receiver, and turn its answer into a local result (copy value or proxy)."
+	| descriptor response |
+	descriptor := self referenceFor: aProxy.
+	self validateRemoteReference: descriptor.
+	response := self call: 'Evaluator.evaluate'
+		with: ( Dictionary newFrom: {
+			'receiver' -> descriptor. 'source' -> aString } )
+		timeoutMilliseconds: 10000.
+	( response isArray and: [ response size = 2 ] )
+		ifFalse: [ ^ Array with: 'error' with: 'Invalid evaluator response' ].
+	^ Array with: response first with: ( self objectFor: response second )
 ]
 
 { #category : 'announcements' }

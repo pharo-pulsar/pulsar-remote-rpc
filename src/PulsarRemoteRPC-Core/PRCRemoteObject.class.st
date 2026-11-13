@@ -260,6 +260,13 @@ PRCRemoteObject >> prcRemoteClassName [
 	^ reference metadata at: 'className' ifAbsent: [ 'remote object' ]
 ]
 
+{ #category : 'printing' }
+PRCRemoteObject >> printString [
+	"Ask the owning image for its description; fall back to the local one when the connection is gone."
+	^ [ self prcConnection invoke: self selector: #printString arguments: #() ]
+		on: Error do: [ :error | super printString ]
+]
+
 { #category : 'inherited forwarding' }
 PRCRemoteObject >> rFwithArgs: arg1 executeMethod: arg2 [
 
@@ -282,10 +289,8 @@ PRCRemoteObject >> tryPrimitive: arg1 withArgs: arg2 [
 			  arg2 }
 ]
 
-{ #category : 'inherited forwarding' }
+{ #category : 'evaluating' }
 PRCRemoteObject >> withArgs: anObject executeMethod: otherObject [
-
-	^ connection invoke: self selector: #withArgs:executeMethod: arguments: {
-			  anObject.
-			  otherObject }
+	"A compiled method cannot cross images. Code must be evaluated at the receiver's home image with the Evaluator service; fail clearly here instead of sending a useless method reference."
+	^ self error: 'Cannot execute a locally compiled method on a remote receiver; use remote evaluation'
 ]
