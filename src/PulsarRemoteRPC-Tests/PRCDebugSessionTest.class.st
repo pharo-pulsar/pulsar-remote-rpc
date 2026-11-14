@@ -294,10 +294,16 @@ PRCDebugSessionTest >> testRemoteContextProvidesTheMethodFacade [
 	contextModel := model stack first.
 	method := contextModel method.
 	self assert: method notNil.
+	self assert: ( PRCRemoteObject isProxy: method ).
+	self assert: ( PRCRemoteObject localClassOf: method ) == PRCRemoteMethod.
 	self assert: method selector asString equals: '/'.
 	self assert: method sourceCode notNil.
 	self assert: method ast notNil.
 	self assert: method methodClass notNil.
+	self assert: method revision notNil.
+	self assert: method protocol notNil.
+	self assert: method pragmas notNil.
+	self deny: method allInspectorNodes isEmpty.
 	interaction := contextModel newMethodInteractionModel.
 	self assert: interaction notNil.
 	self assert: interaction behavior == contextModel methodClass.

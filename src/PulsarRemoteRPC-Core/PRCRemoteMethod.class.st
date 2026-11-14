@@ -1,6 +1,6 @@
 Class {
 	#name : 'PRCRemoteMethod',
-	#superclass : 'Object',
+	#superclass : 'PRCRemoteObject',
 	#instVars : [
 		'context',
 		'ast'
@@ -9,16 +9,23 @@ Class {
 	#package : 'PulsarRemoteRPC-Core'
 }
 
-{ #category : 'accessing' }
-PRCRemoteMethod class >> on: aContext [
-	^ self basicNew
-		context: aContext;
-		yourself
+{ #category : 'instance creation' }
+PRCRemoteMethod class >> on: aContext remote: aProxy [
+	| instance |
+	instance := PRCRemoteMethod basicNew.
+	instance prcInitializeOn: aProxy prcConnection reference: aProxy prcReference.
+	instance context: aContext.
+	^ instance
+]
+
+{ #category : 'proxy protocol' }
+PRCRemoteMethod class >> proxyProtocolSelectors [
+	^ super proxyProtocolSelectors , #( #ast #context #context: #initialPC #isCompiledBlock #isCompiledMethod #methodClass #printOn: #protocolName #revision #selector #sourceCode )
 ]
 
 { #category : 'accessing' }
 PRCRemoteMethod >> ast [
-	^ ast ifNil: [ ast := self parseAst ]
+	^ ast ifNil: [ ast := self prcParseAst ]
 ]
 
 { #category : 'accessing' }
@@ -52,7 +59,7 @@ PRCRemoteMethod >> methodClass [
 ]
 
 { #category : 'accessing' }
-PRCRemoteMethod >> parseAst [
+PRCRemoteMethod >> prcParseAst [
 	| compiler |
 	self sourceCode ifNil: [ ^ nil ].
 	compiler := OpalCompiler new.
@@ -73,11 +80,20 @@ PRCRemoteMethod >> protocolName [
 ]
 
 { #category : 'accessing' }
+PRCRemoteMethod >> revision [
+	| source |
+	source := self sourceCode.
+	source ifNil: [ ^ nil ].
+	^ ( SHA256 hashMessage: source utf8Encoded ) hex
+]
+
+{ #category : 'accessing' }
 PRCRemoteMethod >> selector [
-	^ context selector
+	^ context selector asSymbol
 ]
 
 { #category : 'accessing' }
 PRCRemoteMethod >> sourceCode [
-	^ context sourceCode
+	^ context sourceCode ifNil: [
+		self prcConnection invoke: self selector: #sourceCode arguments: #() ]
 ]

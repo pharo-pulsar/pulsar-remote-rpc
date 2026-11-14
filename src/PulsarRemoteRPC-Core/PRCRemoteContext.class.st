@@ -119,7 +119,12 @@ PRCRemoteContext >> metadata [
 
 { #category : 'accessing' }
 PRCRemoteContext >> method [
-	^ self metadata at: #method ifAbsentPut: [ PRCRemoteMethod on: self ]
+	^ self metadata at: #method ifAbsentPut: [
+		| class remote |
+		class := self methodClass.
+		class ifNil: [ nil ] ifNotNil: [
+			remote := [ class compiledMethodAt: self selector asSymbol ] on: Error do: [ :ignored | nil ].
+			remote ifNil: [ nil ] ifNotNil: [ PRCRemoteMethod on: self remote: remote ] ] ]
 ]
 
 { #category : 'accessing' }
