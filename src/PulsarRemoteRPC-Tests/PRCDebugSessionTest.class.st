@@ -286,6 +286,25 @@ PRCDebugSessionTest >> testProceedResumesTheHandlerAndFailsTheCall [
 ]
 
 { #category : 'tests' }
+PRCDebugSessionTest >> testRemoteContextProvidesTheMethodFacade [
+	| session model contextModel method interaction |
+	self startDebugCall.
+	session := self waitForSession.
+	model := PRCRemoteDebuggerModel newEnvironment: PvEnvironmentModel onSystem entity: session.
+	contextModel := model stack first.
+	method := contextModel method.
+	self assert: method notNil.
+	self assert: method selector asString equals: '/'.
+	self assert: method sourceCode notNil.
+	self assert: method ast notNil.
+	self assert: method methodClass notNil.
+	interaction := contextModel newMethodInteractionModel.
+	self assert: interaction notNil.
+	self assert: interaction behavior == contextModel methodClass.
+	session terminate
+]
+
+{ #category : 'tests' }
 PRCDebugSessionTest >> testRemoteSessionAnswersDebuggerProtocol [
 	| session model contextModel stream |
 	self startDebugCall.

@@ -15,8 +15,9 @@ PRCRemoteContextModel >> asClassModel [
 
 { #category : 'accessing' }
 PRCRemoteContextModel >> asMethodModel [
-
-	^ nil
+	^ self method
+		ifNil: [ nil ]
+		ifNotNil: [ :method | PvMethodModel newEnvironment: self environmentModel entity: method ]
 ]
 
 { #category : 'accessing' }
@@ -44,9 +45,15 @@ PRCRemoteContextModel >> context [
 	^ self entity
 ]
 
-{ #category : 'accessing' }
+{ #category : 'styling' }
 PRCRemoteContextModel >> installIconStylerOn: aPresenter [
-	"Remote frames have no local AST."
+	| method ast |
+	method := self realMethod.
+	method ifNil: [ ^ self ].
+	ast := [ method ast ] on: Error do: [ :ignored | nil ].
+	ast ifNil: [ ^ self ].
+	[ IconStyler withSpecStaticStyler styleText: aPresenter withAst: ast ]
+		on: Error do: [ :ignored | nil ].
 	^ self
 ]
 
@@ -67,7 +74,7 @@ PRCRemoteContextModel >> isSessionPostMortem [
 
 { #category : 'accessing' }
 PRCRemoteContextModel >> method [
-	^ nil
+	^ self entity method
 ]
 
 { #category : 'accessing' }
@@ -87,7 +94,9 @@ PRCRemoteContextModel >> methodName [
 
 { #category : 'accessing' }
 PRCRemoteContextModel >> newMethodInteractionModel [
-	^ nil
+	^ self method
+		ifNil: [ nil ]
+		ifNotNil: [ :method | SpCodeMethodInteractionModel on: method ]
 ]
 
 { #category : 'accessing' }
@@ -102,7 +111,7 @@ PRCRemoteContextModel >> protocolName [
 
 { #category : 'accessing' }
 PRCRemoteContextModel >> realMethod [
-	^ nil
+	^ self method
 ]
 
 { #category : 'accessing' }

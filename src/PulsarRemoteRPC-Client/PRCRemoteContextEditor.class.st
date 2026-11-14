@@ -5,20 +5,24 @@ Class {
 	#package : 'PulsarRemoteRPC-Client'
 }
 
-{ #category : 'accessing' }
+{ #category : 'updating' }
 PRCRemoteContextEditor >> updateEditor [
-	| source range |
+	| source range method |
 	source := self model sourceCode.
 	source ifNil: [ ^ self ].
+	method := [ self model method ] on: Error do: [ :ignored | nil ].
+	method ifNotNil: [
+		[ editorPresenter beForMethod: method ] on: Error do: [ :ignored | nil ] ].
 	editorPresenter text: source.
 	range := self model selectedCodeRange.
-	(range notNil and: [ range first isInteger and: [ range last isInteger ] ])
-		ifFalse: [ ^ self ].
-	editorPresenter
-		addTextSegmentDecoration: (SpTextPresenterDecorator forHighlight
-			interval: (range first to: ((range last + 1) min: source size));
-			yourself);
-		scrollValue: 0 @ (source lineNumberCorrespondingToIndex: range first)
+	( range notNil and: [ range first isInteger and: [ range last isInteger ] ] )
+		ifTrue: [
+			editorPresenter
+				addTextSegmentDecoration: ( SpTextPresenterDecorator forHighlight
+					interval: ( range first to: ( ( range last + 1 ) min: source size ) );
+					yourself );
+				scrollValue: 0 @ ( source lineNumberCorrespondingToIndex: range first ) ].
+	self installIconStyler
 ]
 
 { #category : 'accessing' }

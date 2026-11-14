@@ -242,6 +242,29 @@ PRCClassFacadeTest >> testRemoteClassUnknownSelectorStillForwards [
 	self assert: ( comment isNil or: [ comment isKindOf: String ] )
 ]
 
+{ #category : 'tests' }
+PRCClassFacadeTest >> testRemoteClassVariableBindings [
+	| oc atz aas ast seconds global |
+	oc := client environment at: #OrderedCollection.
+	self assert: ( oc lookupVar: #array ) isInstanceVariable.
+	self assert: ( ( oc lookupVar: #array ) styleNameIn: nil ) equals: #instVar.
+	self assert: ( oc hasBindingOf: #array ).
+	self assert: ( oc lookupVar: #doesNotExist ) isNil.
+	atz := client environment at: #AbstractTimeZone.
+	self assert: ( ( atz lookupVar: #SecondsInDay ) styleNameIn: nil ) equals: #poolConstant.
+	aas := client environment at: #AbstractAnnouncementSubscription.
+	self assert: ( ( aas lookupVar: #ShouldForkDelivery ) styleNameIn: nil ) equals: #classVar.
+	ast := OpalCompiler new
+		class: atz;
+		source: 'value ^ SecondsInDay + Object';
+		options: #( +optionParseErrors +optionSkipSemanticWarnings );
+		parse.
+	seconds := ast variableNodes detect: [ :each | each name asString = 'SecondsInDay' ].
+	global := ast variableNodes detect: [ :each | each name asString = 'Object' ].
+	self assert: seconds styleName equals: #poolConstant.
+	self assert: global styleName equals: #globalVar
+]
+
 { #category : 'private' }
 PRCClassFacadeTest >> waitUntil: aBlock [
 	40 timesRepeat: [

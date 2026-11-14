@@ -20,9 +20,9 @@ Class {
 	#package : 'PulsarRemoteRPC-Core'
 }
 
-{ #category : 'accessing' }
+{ #category : 'proxy protocol' }
 PRCRemoteClass class >> proxyProtocolSelectors [
-	^ super proxyProtocolSelectors , #(#allInstVarNames #allSuperclasses #class #classSide #classVarNames #compiler #displayString #hasBindingThatBeginsWith: #inheritsFrom: #instVarNames #instanceSide #isBehavior #isMeta #isTestCase #lookupSelector: #lookupVar: #lookupVar:value: #name #package #printOn: #printString #selectors #selectorsDo: #sharedPools #superclass #withAllSuperclasses)
+	^ super proxyProtocolSelectors , #(#bindingOf: #compilerClass #environment #hasBindingOf: #isPool #remoteEnvironmentIncludes: #allInstVarNames #allSuperclasses #class #classSide #classVarNames #compiler #displayString #hasBindingThatBeginsWith: #inheritsFrom: #instVarNames #instanceSide #isBehavior #isMeta #isTestCase #lookupSelector: #lookupVar: #lookupVar:value: #name #package #printOn: #printString #selectors #selectorsDo: #sharedPools #superclass #withAllSuperclasses)
 ]
 
 { #category : 'accessing' }
@@ -39,6 +39,11 @@ PRCRemoteClass >> allSuperclasses [
 		result add: current.
 		current := current superclass ].
 	^ result asArray
+]
+
+{ #category : 'binding' }
+PRCRemoteClass >> bindingOf: aString [
+	^ self lookupVar: aString
 ]
 
 { #category : 'accessing' }
@@ -69,9 +74,24 @@ PRCRemoteClass >> compiler [
 	^ PRCRemoteCompiler new
 ]
 
+{ #category : 'binding' }
+PRCRemoteClass >> compilerClass [
+	^ PRCRemoteCompiler
+]
+
 { #category : 'printing' }
 PRCRemoteClass >> displayString [
 	^ self name asString
+]
+
+{ #category : 'binding' }
+PRCRemoteClass >> environment [
+	^ Smalltalk globals
+]
+
+{ #category : 'binding' }
+PRCRemoteClass >> hasBindingOf: aString [
+	^ ( self lookupVar: aString ) notNil
 ]
 
 { #category : 'testing' }
@@ -111,6 +131,11 @@ PRCRemoteClass >> isMeta [
 	^ self name endsWith: ' class'
 ]
 
+{ #category : 'binding' }
+PRCRemoteClass >> isPool [
+	^ false
+]
+
 { #category : 'testing' }
 PRCRemoteClass >> isTestCase [
 	"Type inference looks up setUp on test classes only; remote method ASTs are never fetched, so the answer stays uniformly false."
@@ -123,15 +148,31 @@ PRCRemoteClass >> lookupSelector: aSelector [
 	^ nil
 ]
 
-{ #category : 'accessing' }
+{ #category : 'binding' }
 PRCRemoteClass >> lookupVar: aString [
-	"Opal semantic scopes ask the context class for bindings; keep the answer local."
-	^ nil class lookupVar: aString
+	"Resolve a variable name locally from the peer catalog and environment.
+	 The answer is a binding object carrying the right kind/style for the
+	 compiler and the syntax styler; values are not fetched."
+	| name |
+	name := aString asString.
+	self isMeta ifFalse: [
+		( self allInstVarNames anySatisfy: [ :each | each asString = name ] ) ifTrue: [
+			^ InstanceVariableSlot new named: name asSymbol ] ].
+	( self prcBindingClassVariableNames anySatisfy: [ :each | each asString = name ] ) ifTrue: [
+		^ ( ClassVariable key: name asSymbol value: nil )
+			owningClass: self;
+			yourself ].
+	( self prcBindingSharedPoolBindingNames anySatisfy: [ :each | each asString = name ] ) ifTrue: [
+		^ PRCRemoteVariableBinding key: name asSymbol value: nil style: #poolConstant ].
+	( self remoteEnvironmentIncludes: name ) ifTrue: [
+		^ GlobalVariable key: name asSymbol value: nil ].
+	^ nil
 ]
 
-{ #category : 'accessing' }
+{ #category : 'binding' }
 PRCRemoteClass >> lookupVar: aString value: anObject [
-	^ nil class lookupVar: aString value: anObject
+	"Assignments use the same local binding; the value is not forwarded."
+	^ self lookupVar: aString
 ]
 
 { #category : 'accessing' }
@@ -314,6 +355,17 @@ PRCRemoteClass >> printOn: aStream [
 { #category : 'printing' }
 PRCRemoteClass >> printString [
 	^ self name asString
+]
+
+{ #category : 'binding' }
+PRCRemoteClass >> remoteEnvironmentIncludes: aString [
+	| name bindings |
+	name := aString asString.
+	bindings := [ self prcEnvironmentBindings ] on: Error do: [ :ignored | nil ].
+	( bindings notNil and: [
+		bindings names anySatisfy: [ :each | each asString = name ] ] )
+		ifTrue: [ ^ true ].
+	^ Smalltalk includesKey: name asSymbol
 ]
 
 { #category : 'accessing' }

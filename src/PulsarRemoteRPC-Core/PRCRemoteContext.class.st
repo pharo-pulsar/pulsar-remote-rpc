@@ -94,8 +94,7 @@ PRCRemoteContext >> initializeOn: aSession descriptor: aDictionary [
 	line := aDictionary at: 'line' ifAbsent: [ nil ].
 	protocol := aDictionary at: 'protocol' ifAbsent: [ nil ].
 	values := Dictionary new.
-	values at: #homeFrameId put: ( aDictionary at: 'homeFrameId' ifAbsent: [ nil ] ).
-	^ self
+	values at: #homeFrameId put: ( aDictionary at: 'homeFrameId' ifAbsent: [ nil ] )
 ]
 
 { #category : 'accessing' }
@@ -119,15 +118,27 @@ PRCRemoteContext >> metadata [
 ]
 
 { #category : 'accessing' }
+PRCRemoteContext >> method [
+	^ self metadata at: #method ifAbsentPut: [ PRCRemoteMethod on: self ]
+]
+
+{ #category : 'accessing' }
 PRCRemoteContext >> methodClass [
-	"Resolve the peer class facade lazily; the frame only carries the class name."
-	^ methodClass ifNil: [
-		methodClass := session connection
-			remoteClassNamed: className
-			ifAbsent: [
-				| globals |
-				globals := session connection call: 'Object.root' with: nil timeoutMilliseconds: 5000.
-				session connection invoke: globals selector: #at: arguments: (Array with: className) ] ]
+	"Resolve the peer class facade lazily; class-side frames use the metaclass facade."
+	| facade |
+	methodClass ifNotNil: [ ^ methodClass ].
+	facade := session connection
+		remoteClassNamed: className
+		ifAbsent: [
+			session connection objectFor: ( session connection
+				call: 'Classes.resolve'
+				with: className
+				timeoutMilliseconds: 5000 ) ].
+	facade ifNil: [ ^ nil ].
+	methodClass := self side = 'class'
+		ifTrue: [ facade classSide ]
+		ifFalse: [ facade ].
+	^ methodClass
 ]
 
 { #category : 'accessing' }
