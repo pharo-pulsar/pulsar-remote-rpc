@@ -136,7 +136,7 @@ PRCConnection class >> onSocket: aSocket dispatcher: aDispatcher [
 { #category : 'accessing' }
 PRCConnection class >> protocolVersion [
 	"Source and object protocol must match exactly: peers reject any other version at hello."
-	^ 10
+	^ 11
 ]
 
 { #category : 'accessing' }
@@ -1031,9 +1031,9 @@ PRCConnection >> processScheduled: job [
 		debug: (job at: 'debug' ifAbsent: [ false ])
 ]
 
-{ #category : 'accessing' }
+{ #category : 'proxies' }
 PRCConnection >> proxyClassFor: aReference [
-	"Class and metaclass targets decode to PRCRemoteClass so their data can be read once and used locally by completion and styling; collection targets decode to PRCRemoteCollection so iteration executes in this image; block targets decode to PRCRemoteBlockClosure so their value protocol evaluates in the owning image; everything else keeps the plain proxy identity. The kind and class name are recorded in the reference metadata at export."
+	"Class and metaclass targets decode to PRCRemoteClass so their data can be read once and used locally by completion and styling; dictionary targets decode to PRCRemoteDictionary so key lookup and entry traversal run in this image; ordered collection targets decode to PRCRemoteCollection so iteration executes in this image; block targets decode to PRCRemoteBlockClosure so their value protocol evaluates in the owning image; everything else keeps the plain proxy identity. The kind and class name are recorded in the reference metadata at export."
 	| className kind |
 	className := aReference metadata at: 'className' ifAbsent: [ '' ].
 	kind := aReference metadata at: 'kind' ifAbsent: [ '' ].
@@ -1041,6 +1041,8 @@ PRCConnection >> proxyClassFor: aReference [
 		ifTrue: [ ^ PRCRemoteClass ].
 	( PRCRemoteBlockClosure isBlockClassNamed: className )
 		ifTrue: [ ^ PRCRemoteBlockClosure ].
+	( PRCRemoteDictionary isDictionaryClassNamed: className )
+		ifTrue: [ ^ PRCRemoteDictionary ].
 	^ ( PRCRemoteCollection isPagingClassNamed: className )
 		ifTrue: [ PRCRemoteCollection ]
 		ifFalse: [ PRCRemoteObject ]

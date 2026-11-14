@@ -18,10 +18,116 @@ Class {
 	#package : 'PulsarRemoteRPC-Core'
 }
 
-{ #category : 'registration' }
+{ #category : 'dictionary' }
+PRCCollectionService class >> dictionaryAt: parameters in: session [
+	"Answer whether a key exists on the peer and, when it does, its value as one wire value. The found flag keeps a stored nil distinct from an absent key."
+	| dictionary key codec prepared |
+	dictionary := parameters at: 'receiver'.
+	( dictionary isKindOf: Dictionary )
+		ifFalse: [ self error: 'Remote object is not a dictionary' ].
+	key := parameters at: 'key'.
+	( dictionary includesKey: key )
+		ifFalse: [ ^ Dictionary newFrom: { 'found' -> false } ].
+	codec := PRCCodec new.
+	prepared := self
+		itemFor: ( dictionary at: key )
+		in: session
+		codec: codec
+		availableBytes: self maxPageBytes.
+	prepared ifNil: [ self error: 'Dictionary value exceeds the page byte limit' ].
+	^ Dictionary newFrom: { 'found' -> true. 'value' -> prepared first }
+]
+
+{ #category : 'dictionary' }
+PRCCollectionService class >> dictionaryEntryPage: parameters in: session [
+	"Page key/value pairs so the client can run keysAndValuesDo: and friends locally."
+	^ self
+		dictionaryPage: parameters
+		in: session
+		prepare: [ :association :aSession :codec :availableBytes |
+			| keyPart remaining valuePart |
+			keyPart := self
+				itemFor: association key
+				in: aSession
+				codec: codec
+				availableBytes: availableBytes.
+			keyPart ifNotNil: [
+				remaining := availableBytes - keyPart second.
+				valuePart := self
+					itemFor: association value
+					in: aSession
+					codec: codec
+					availableBytes: remaining.
+				valuePart ifNotNil: [
+					Array
+						with: ( Array with: keyPart first with: valuePart first )
+						with: keyPart second + valuePart second ] ] ]
+]
+
+{ #category : 'dictionary' }
+PRCCollectionService class >> dictionaryPage: parameters in: session [
+	"Page the values of a remote dictionary in the peer's association order."
+	^ self
+		dictionaryPage: parameters
+		in: session
+		prepare: [ :association :aSession :codec :availableBytes |
+			self itemFor: association value
+				in: aSession
+				codec: codec
+				availableBytes: availableBytes ]
+]
+
+{ #category : 'dictionary' }
+PRCCollectionService class >> dictionaryPage: parameters in: session prepare: aBlock [
+	"Slice a dictionary's associations into one bounded page. The caller decides how to encode an association; the envelope matches Collection.page so the client streams entries the same way."
+	| dictionary start count size associations stop items index bytesUsed codec prepared |
+	dictionary := parameters at: 'receiver'.
+	( dictionary isKindOf: Dictionary )
+		ifFalse: [ self error: 'Remote object is not a dictionary' ].
+	start := parameters at: 'start' ifAbsent: [ nil ].
+	count := parameters at: 'count' ifAbsent: [ nil ].
+	size := dictionary size.
+	( start isInteger and: [ count isInteger and: [ count > 0
+		and: [ start between: 1 and: size + 1 ] ] ] )
+		ifFalse: [ self error: 'Invalid dictionary page range' ].
+	associations := dictionary associations.
+	stop := ( start + ( count min: self maxPageItems ) - 1 ) min: size.
+	items := OrderedCollection new.
+	index := start.
+	bytesUsed := 0.
+	codec := PRCCodec new.
+	[ index <= stop ] whileTrue: [
+		prepared := aBlock
+			value: ( associations at: index )
+			value: session
+			value: codec
+			value: self maxPageBytes - bytesUsed.
+		prepared
+			ifNil: [
+				items isEmpty ifTrue: [ self error: 'Dictionary page item exceeds byte limit' ].
+				stop := index - 1 ]
+			ifNotNil: [ :encoded |
+				items add: encoded first.
+				bytesUsed := bytesUsed + encoded second.
+				index := index + 1 ] ].
+	^ Dictionary newFrom: {
+		'items' -> items asArray.
+		'start' -> start.
+		'next' -> index.
+		'size' -> size.
+		'done' -> ( index > size ) }
+]
+
+{ #category : 'installation' }
 PRCCollectionService class >> installOn: aDispatcher [
 	aDispatcher register: 'Collection.page' withSessionDo: [ :parameters :session |
-		self page: parameters in: session ]
+		self page: parameters in: session ].
+	aDispatcher register: 'Dictionary.page' withSessionDo: [ :parameters :session |
+		self dictionaryPage: parameters in: session ].
+	aDispatcher register: 'Dictionary.entryPage' withSessionDo: [ :parameters :session |
+		self dictionaryEntryPage: parameters in: session ].
+	aDispatcher register: 'Dictionary.at' withSessionDo: [ :parameters :session |
+		self dictionaryAt: parameters in: session ]
 ]
 
 { #category : 'paging' }

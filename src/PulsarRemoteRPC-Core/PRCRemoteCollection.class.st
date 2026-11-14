@@ -29,9 +29,9 @@ Class {
 	#package : 'PulsarRemoteRPC-Core'
 }
 
-{ #category : 'instance creation' }
+{ #category : 'testing' }
 PRCRemoteCollection class >> isPagingClassNamed: aString [
-	"The page wire protocol understands exact ordered collection classes; subclasses may carry state a page cannot represent. Extend this gate together with Set and Dictionary page operations."
+	"The page wire protocol understands exact ordered collection classes; subclasses may carry state a page cannot represent. Dictionaries have their own gate and entry protocol; a future Set gate would extend this predicate."
 	^ aString = 'Array' or: [ aString = 'OrderedCollection' ]
 ]
 

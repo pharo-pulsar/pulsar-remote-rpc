@@ -34,6 +34,14 @@ PRCConnectionTest >> assertQueueOverloadFor: peer session: session first: first 
 	self fail: 'Queued cancellation did not reach the peer'
 ]
 
+{ #category : 'tests - remote dictionary' }
+PRCConnectionTest >> dictionaryProxyFor: aDictionary named: aString [
+	"Register a fresh export for aString and answer the paging proxy the client builds for a dictionary."
+	server dispatcher register: aString withSessionDo: [ :ignored :session |
+		session export: aDictionary ].
+	^ client proxyFor: ( client call: aString with: nil timeoutMilliseconds: 3000 )
+]
+
 { #category : 'running' }
 PRCConnectionTest >> setUp [
 	super setUp.
@@ -1286,6 +1294,168 @@ PRCConnectionTest >> testRemoteCollectionNeverForwardsBlocks [
 	self should: [ collection sort: [ :a :b | true ] ] raise: Error.
 	self should: [ collection with: collection collect: [ :each | each ] ] raise: Error.
 	self assert: owner exportedCount equals: 1
+]
+
+{ #category : 'tests - remote dictionary' }
+PRCConnectionTest >> testRemoteDictionaryAtIfAbsentRunsTheBlockLocally [
+	| dictionary marker |
+	marker := Object new.
+	dictionary := self
+		dictionaryProxyFor: ( Dictionary newFrom: { #a -> 1 } )
+		named: 'localBlockDictionary'.
+	self assert: ( dictionary at: #a ifAbsent: [ marker ] ) equals: 1.
+	self assert: ( dictionary at: #b ifAbsent: [ marker ] ) == marker
+]
+
+{ #category : 'tests - remote dictionary' }
+PRCConnectionTest >> testRemoteDictionaryCollectSelectRejectAnswerLocalDictionaries [
+	| dictionary collected selected rejected |
+	dictionary := self
+		dictionaryProxyFor: ( Dictionary newFrom: { #a -> 1. #b -> 2. #c -> 3 } )
+		named: 'mappingDictionary'.
+	collected := dictionary collect: [ :value | value * 2 ].
+	self assert: collected class equals: Dictionary.
+	self assert: ( collected at: #a ) equals: 2.
+	selected := dictionary select: [ :value | value odd ].
+	self assert: selected class equals: Dictionary.
+	self assert: selected keys asSet equals: #( #a #c ) asSet.
+	rejected := dictionary reject: [ :value | value odd ].
+	self assert: rejected keys asSet equals: #( #b ) asSet
+]
+
+{ #category : 'tests - remote dictionary' }
+PRCConnectionTest >> testRemoteDictionaryCollections [
+	| dictionary enumerated |
+	dictionary := self
+		dictionaryProxyFor: ( Dictionary newFrom: { #a -> 1. #b -> 2. #c -> 3 } )
+		named: 'collectionsDictionary'.
+	self assert: dictionary keys asSet equals: #( #a #b #c ) asSet.
+	self assert: dictionary values asSortedCollection asArray equals: #( 1 2 3 ).
+	self assert: ( dictionary associations detect: [ :each | each key = #b ] ) value equals: 2.
+	enumerated := OrderedCollection new.
+	dictionary do: [ :each | enumerated add: each ].
+	self assert: enumerated asSortedCollection asArray equals: #( 1 2 3 )
+]
+
+{ #category : 'tests - remote dictionary' }
+PRCConnectionTest >> testRemoteDictionaryDecodesAsDictionaryProxy [
+	| dictionary |
+	dictionary := self
+		dictionaryProxyFor: ( Dictionary newFrom: { #a -> 1. #b -> 2 } )
+		named: 'plainDictionary'.
+	self assert: ( PRCRemoteObject localClassOf: dictionary ) equals: PRCRemoteDictionary.
+	self assert: dictionary size equals: 2.
+	self assert: ( dictionary at: #a ) equals: 1.
+	self assert: ( dictionary at: #b ) equals: 2
+]
+
+{ #category : 'tests - remote dictionary' }
+PRCConnectionTest >> testRemoteDictionaryEmptyIsUsable [
+	| dictionary count |
+	dictionary := self dictionaryProxyFor: Dictionary new named: 'emptyDictionary'.
+	self assert: dictionary isEmpty.
+	self deny: dictionary notEmpty.
+	self assert: dictionary size equals: 0.
+	self assert: dictionary keys isEmpty.
+	self assert: dictionary values isEmpty.
+	self assert: ( dictionary at: #missing ifAbsent: [ 42 ] ) equals: 42.
+	count := 0.
+	dictionary keysAndValuesDo: [ :key :value | count := count + 1 ].
+	self assert: count equals: 0
+]
+
+{ #category : 'tests - remote dictionary' }
+PRCConnectionTest >> testRemoteDictionaryIdentityDictionaryUsesTheSameProxy [
+	| identity dictionary |
+	identity := IdentityDictionary new.
+	identity at: #a put: 1.
+	dictionary := self dictionaryProxyFor: identity named: 'identityDictionary'.
+	self assert: ( PRCRemoteObject localClassOf: dictionary ) equals: PRCRemoteDictionary.
+	self assert: ( dictionary at: #a ) equals: 1
+]
+
+{ #category : 'tests - remote dictionary' }
+PRCConnectionTest >> testRemoteDictionaryIndexProtocolIsNotImplemented [
+	| dictionary |
+	dictionary := self
+		dictionaryProxyFor: ( Dictionary newFrom: { #a -> 1 } )
+		named: 'unsupportedDictionary'.
+	self should: [ dictionary first ] raise: ShouldNotImplement.
+	self should: [ dictionary last ] raise: ShouldNotImplement.
+	self should: [ dictionary reverseDo: [ :each | each ] ] raise: ShouldNotImplement.
+	self should: [ dictionary with: #( 1 ) do: [ :a :b | a ] ] raise: ShouldNotImplement.
+	self should: [ dictionary withIndexDo: [ :each :index | each ] ] raise: ShouldNotImplement
+]
+
+{ #category : 'tests - remote dictionary' }
+PRCConnectionTest >> testRemoteDictionaryKeysAndValuesDoPagesLocally [
+	| dictionary seen |
+	dictionary := self
+		dictionaryProxyFor: ( ( 1 to: 40 ) inject: Dictionary new into: [ :each :index |
+			each at: index put: index * 2; yourself ] )
+		named: 'pagedDictionary'.
+	dictionary prcPageSize: 3.
+	seen := OrderedCollection new.
+	dictionary keysAndValuesDo: [ :key :value | seen add: key -> value ].
+	self assert: seen size equals: 40.
+	self assert: ( seen collect: [ :each | each key ] ) asSet size equals: 40.
+	self assert: ( seen inject: 0 into: [ :sum :each | sum + each key + each value ] )
+		equals: ( ( 1 to: 40 ) inject: 0 into: [ :sum :index | sum + index + ( index * 2 ) ] )
+]
+
+{ #category : 'tests - remote dictionary' }
+PRCConnectionTest >> testRemoteDictionaryLargeValuesTravelAsReferences [
+	| dictionary big value |
+	big := String new: 300000 withAll: $x.
+	dictionary := self dictionaryProxyFor: ( Dictionary newFrom: { #big -> big } ) named: 'largeDictionary'.
+	value := dictionary at: #big.
+	self assert: ( PRCRemoteObject localClassOf: value ) equals: PRCRemoteObject.
+	self assert: value size equals: 300000
+]
+
+{ #category : 'tests - remote dictionary' }
+PRCConnectionTest >> testRemoteDictionaryLookupKeepsNilDistinctFromAbsent [
+	| dictionary |
+	dictionary := self
+		dictionaryProxyFor: ( Dictionary newFrom: { #present -> nil. #other -> 5 } )
+		named: 'nilDictionary'.
+	self assert: ( dictionary at: #present ifAbsent: [ 'absent' ] ) isNil.
+	self assert: ( dictionary at: #missing ifAbsent: [ 'absent' ] ) equals: 'absent'.
+	self assert: ( dictionary at: #present ifPresent: [ :value | 'seen' ] ) equals: 'seen'.
+	self assert: ( dictionary at: #missing ifPresent: [ :value | 'seen' ] ) isNil.
+	self assert: ( dictionary includesKey: #present ).
+	self deny: ( dictionary includesKey: #missing ).
+	self should: [ dictionary at: #missing ] raise: KeyNotFound
+]
+
+{ #category : 'tests - remote dictionary' }
+PRCConnectionTest >> testRemoteDictionaryMutationRoundTrip [
+	| dictionary |
+	dictionary := self dictionaryProxyFor: Dictionary new named: 'mutableDictionary'.
+	self assert: ( dictionary at: #a put: 10 ) equals: 10.
+	self assert: ( dictionary at: #a ) equals: 10.
+	self assert: ( dictionary includesKey: #a ).
+	self assert: dictionary size equals: 1.
+	dictionary at: #list put: #( 1 2 3 ).
+	self assert: ( dictionary at: #list ) equals: #( 1 2 3 ).
+	self assert: ( dictionary at: #missing ifAbsentPut: [ 7 ] ) equals: 7.
+	self assert: ( dictionary at: #missing ifAbsentPut: [ 8 ] ) equals: 7.
+	self assert: ( dictionary add: #c -> 3 ) key equals: #c.
+	self assert: ( dictionary at: #c ) equals: 3.
+	self assert: ( dictionary removeKey: #a ) equals: 10.
+	self deny: ( dictionary includesKey: #a ).
+	self assert: ( dictionary removeKey: #absent ifAbsent: [ 99 ] ) equals: 99
+]
+
+{ #category : 'tests - remote dictionary' }
+PRCConnectionTest >> testRemoteDictionaryStillRejectsBlocksForForwardedMessages [
+	| dictionary |
+	dictionary := self
+		dictionaryProxyFor: ( Dictionary newFrom: { #a -> 1 } )
+		named: 'blockGuardDictionary'.
+	"The guard is about forwarding: local entry methods such as keysAndValuesDo: run their blocks here."
+	self should: [ dictionary associationsSelect: [ :each | true ] ] raise: Error.
+	self assert: ( dictionary detect: [ :each | each = 1 ] ) equals: 1
 ]
 
 { #category : 'tests' }
