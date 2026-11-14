@@ -32,13 +32,14 @@ PRCInspectionCollector class >> on: anObject inspectionClass: aClass [
 		  yourself
 ]
 
-{ #category : 'overridden' }
+{ #category : 'collecting' }
 PRCInspectionCollector >> basicContextFromPragma: aPragma [
-	"Build the context locally; its configuration runs at rendering time because the inspected object lives in the other image."
-
+	"Build the context locally and let the proxy run the panel's configuration method in this image. Forwarding it to the peer would send a UI presenter across the wire and can deadlock or auto-debug the peer."
 	| context |
 	context := StInspectionContext fromPragma: aPragma.
 	context inspectedObject: self inspectedObject.
+	( self inspectedObject prcInspectionMethodFor: context contextMethodSelector ) ifNotNil: [ :method |
+		method valueWithReceiver: self inspectedObject arguments: { context } ].
 	^ context
 ]
 

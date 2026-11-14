@@ -102,10 +102,10 @@ PRCRemoteObject >> doesNotUnderstand: aMessage [
 	^ connection invoke: self selector: aMessage selector arguments: aMessage arguments
 ]
 
-{ #category : 'inherited forwarding' }
-PRCRemoteObject >> evaluatorInitialText: aStObjectContextPresenter [ 
-
-	^ '{1}' format: { aStObjectContextPresenter model codeSnippet } 
+{ #category : 'inspections' }
+PRCRemoteObject >> evaluatorInitialText: aPresenter [
+	"Compose the evaluator text locally; the peer only owns data, never UI state."
+	^ '{1}' format: { aPresenter model codeSnippet }
 ]
 
 { #category : 'inherited forwarding' }

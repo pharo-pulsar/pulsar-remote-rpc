@@ -10,13 +10,9 @@ Class {
 }
 
 { #category : 'helpers' }
-PRCInspectionTest >> expectedTitlesFrom: aBehavior [
-	"Titles the stock inspector would show for that behavior, deduplicated by factory selector."
-	| unique |
-	unique := OrderedDictionary new.
-	( Pragma allNamed: #inspectorPresentationOrder:title: from: aBehavior to: ProtoObject ) do: [ :each |
-		unique at: each methodSelector ifAbsentPut: [ each arguments second ] ].
-	^ unique values asSortedCollection asArray
+PRCInspectionTest >> expectedTitlesFrom: anInspectedObject [
+	"Titles the stock inspector shows for that local object, including panel activation."
+	^ ( ( StInspectionCollector on: anInspectedObject ) collectInspectionContexts collect: [ :each | each title ] ) asSortedCollection asArray
 ]
 
 { #category : 'tests' }
@@ -50,7 +46,7 @@ PRCInspectionTest >> testClassProxyUsesTheLocalClassPanels [
 	| proxy titles |
 	proxy := client environment at: #OrderedCollection.
 	titles := ( proxy inspectionContexts collect: [ :each | each title ] ) asSortedCollection asArray.
-	self assert: titles equals: ( self expectedTitlesFrom: OrderedCollection class ).
+	self assert: titles equals: ( self expectedTitlesFrom: OrderedCollection ).
 	self assert: ( titles includes: 'Definition' ).
 	self assert: ( titles includes: 'All References' ).
 	self deny: ( titles includes: 'Items' )
@@ -67,11 +63,20 @@ PRCInspectionTest >> testCollectorIsTheInspectionExtensionPoint [
 ]
 
 { #category : 'tests' }
+PRCInspectionTest >> testInactiveMethodPanelsAreHidden [
+	| methodProxy titles |
+	methodProxy := ( client environment at: #OrderedCollection ) compiledMethodAt: #add:.
+	titles := methodProxy inspectionContexts collect: [ :each | each title ].
+	self deny: ( titles includes: 'Items' ).
+	self deny: ( titles includes: 'Pragmas' )
+]
+
+{ #category : 'tests' }
 PRCInspectionTest >> testMetaclassProxyUsesTheMetaclassPanels [
 	| proxy titles |
 	proxy := ( client environment at: #OrderedCollection ) classSide.
 	titles := ( proxy inspectionContexts collect: [ :each | each title ] ) asSortedCollection asArray.
-	self assert: titles equals: ( self expectedTitlesFrom: Metaclass )
+	self assert: titles equals: ( self expectedTitlesFrom: OrderedCollection class )
 ]
 
 { #category : 'tests' }
@@ -79,7 +84,16 @@ PRCInspectionTest >> testMethodProxyUsesTheCompiledMethodPanels [
 	| proxy titles |
 	proxy := ( client environment at: #OrderedCollection ) compiledMethodAt: #add:.
 	titles := ( proxy inspectionContexts collect: [ :each | each title ] ) asSortedCollection asArray.
-	self assert: titles equals: ( self expectedTitlesFrom: CompiledMethod )
+	self assert: titles equals: ( self expectedTitlesFrom: ( OrderedCollection methodDictionary at: #add: ) )
+]
+
+{ #category : 'tests' }
+PRCInspectionTest >> testPanelContextsAreConfiguredLocally [
+	| proxy meta |
+	proxy := client environment at: #OrderedCollection.
+	meta := proxy inspectionContexts detect: [ :each | each title = 'Meta' ].
+	self deny: meta hasEvaluator.
+	self assert: ( PRCRemoteObject includesSelector: #evaluatorInitialText: )
 ]
 
 { #category : 'tests' }
