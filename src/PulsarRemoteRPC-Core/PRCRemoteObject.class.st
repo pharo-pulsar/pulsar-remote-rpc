@@ -230,12 +230,17 @@ PRCRemoteObject >> prcInspectionClass [
 	^ (PRCInspectionResolver on: self) resolvedClass
 ]
 
-{ #category : 'private' }
-PRCRemoteObject >> prcInspectionMethodFor: aSymbol [
-	"Answer the local method that renders an inspection tab, preferring a proxy override."
+{ #category : 'inspections' }
+PRCRemoteObject >> prcInspectionCollector [
+	"Answer the collector that gathers the inspector panels for this proxy. A subclass may answer a specialized collector when a kind needs different collection semantics."
+	^ PRCInspectionCollector on: self inspectionClass: self prcInspectionClass
+]
 
+{ #category : 'inspections' }
+PRCRemoteObject >> prcInspectionMethodFor: aSymbol [
+	"Answer the local method that renders an inspection tab, preferring an override on the proxy class."
 	| method |
-	method := PRCRemoteObject lookupSelector: aSymbol.
+	method := ( PRCRemoteObject localClassOf: self ) lookupSelector: aSymbol.
 	method ifNotNil: [ ^ method ].
 	^ self prcInspectionClass lookupSelector: aSymbol
 ]
@@ -256,6 +261,12 @@ PRCRemoteObject >> prcRemoteClassName [
 	"Answer the class name recorded in this proxy reference metadata."
 
 	^ reference metadata at: 'className' ifAbsent: [ 'remote object' ]
+]
+
+{ #category : 'inspections' }
+PRCRemoteObject >> prcRemoteKind [
+	"Answer the kind recorded for class exports ('class' or 'metaclass'), or nil for other objects."
+	^ reference metadata at: 'kind' ifAbsent: [ nil ]
 ]
 
 { #category : 'printing' }

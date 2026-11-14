@@ -126,7 +126,7 @@ PRCRemoteCollection >> doWithIndex: aBlock [
 	^ self withIndexDo: aBlock
 ]
 
-{ #category : 'Protocol (Protocol (Protocol (Protocol (proxy) - 4 selector(s)) - 1 selector(s)) - 1 selector(s)) - 1 selector(s)' }
+{ #category : 'proxy' }
 PRCRemoteCollection >> doesNotUnderstand: aMessage [
 	"Domain and mutation messages still run on the peer through the inherited proxy machinery. Messages carrying a block stay in this image: the peer cannot run a local closure and its non-local return would fail far from its home frame. Iterate with do:, collect:, select:, detect: or inject:into: here instead."
 	(aMessage arguments anySatisfy: [ :each | each isKindOf: BlockClosure ]) ifTrue: [

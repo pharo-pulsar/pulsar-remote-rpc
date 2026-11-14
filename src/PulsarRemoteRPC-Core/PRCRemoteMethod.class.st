@@ -20,7 +20,7 @@ PRCRemoteMethod class >> on: aContext remote: aProxy [
 
 { #category : 'proxy protocol' }
 PRCRemoteMethod class >> proxyProtocolSelectors [
-	^ super proxyProtocolSelectors , #( #ast #context #context: #initialPC #isCompiledBlock #isCompiledMethod #methodClass #printOn: #protocolName #revision #selector #sourceCode )
+	^ super proxyProtocolSelectors , #( #ast #context #context: #initialPC #isCompiledBlock #isCompiledMethod #method #methodClass #printOn: #protocolName #revision #selector #sourceCode )
 ]
 
 { #category : 'accessing' }
@@ -51,6 +51,12 @@ PRCRemoteMethod >> isCompiledBlock [
 { #category : 'accessing' }
 PRCRemoteMethod >> isCompiledMethod [
 	^ true
+]
+
+{ #category : 'accessing' }
+PRCRemoteMethod >> method [
+	"Answer the receiving method; the proxy is its own facade."
+	^ self
 ]
 
 { #category : 'accessing' }

@@ -15,9 +15,8 @@ PRCRemoteObject >> allModelInspectorNodes [
 
 { #category : '*PulsarRemoteRPC-Client' }
 PRCRemoteObject >> inspectionContexts [
-	"Answer contexts built in this image from the locally resolved class."
-
-	^ (PRCInspectionCollector on: self inspectionClass: self prcInspectionClass) collectInspectionContexts
+	"Collect the inspector panels from the local mirror class; the collector asks this proxy which behavior it mirrors."
+	^ self prcInspectionCollector collectInspectionContexts
 ]
 
 { #category : '*PulsarRemoteRPC-Client' }

@@ -42,6 +42,20 @@ PRCInspectionResolver class >> on: aRemoteObject [
 		  yourself
 ]
 
+{ #category : 'resolving' }
+PRCInspectionResolver >> localMirrorClass [
+	"Class exports record the class name itself, so the local mirror of a class object is its metaclass; other exports record the object's class name."
+	| kind local |
+	kind := self remoteObject prcRemoteKind.
+	kind = 'metaclass' ifTrue: [ ^ Metaclass ].
+	local := self class classNamedOrNil: self remoteClassName.
+	local ifNil: [ local := self class firstLocalClassFromNames: self remoteSuperclassListNames ].
+	local ifNil: [ ^ nil ].
+	^ kind = 'class'
+		ifTrue: [ local class ]
+		ifFalse: [ local ]
+]
+
 { #category : 'accessing' }
 PRCInspectionResolver >> remoteClassName [
 
@@ -74,13 +88,11 @@ PRCInspectionResolver >> remoteSuperclassListNames [
 	^ names
 ]
 
-{ #category : 'accessing' }
+{ #category : 'resolving' }
 PRCInspectionResolver >> resolvedClass [
 	"Answer the local class whose inspection pragmas render the remote object."
-
 	resolvedClass ifNotNil: [ ^ resolvedClass ].
-	resolvedClass := self class classNamedOrNil: self remoteClassName.
-	resolvedClass ifNil: [ resolvedClass := self class firstLocalClassFromNames: self remoteSuperclassListNames ].
+	resolvedClass := self localMirrorClass.
 	resolvedClass ifNil: [ resolvedClass := Object ].
 	^ resolvedClass
 ]

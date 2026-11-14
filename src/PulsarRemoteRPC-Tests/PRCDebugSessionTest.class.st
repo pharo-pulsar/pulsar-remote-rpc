@@ -301,6 +301,8 @@ PRCDebugSessionTest >> testRemoteContextProvidesTheMethodFacade [
 	self assert: method ast notNil.
 	self assert: method methodClass notNil.
 	self assert: method revision notNil.
+	self assert: method method == method.
+	self assert: ( method inspectionContexts anySatisfy: [ :each | each title = 'Method Source' ] ).
 	self assert: method protocol notNil.
 	self assert: method pragmas notNil.
 	self deny: method allInspectorNodes isEmpty.

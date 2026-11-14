@@ -22,7 +22,7 @@ Class {
 
 { #category : 'proxy protocol' }
 PRCRemoteClass class >> proxyProtocolSelectors [
-	^ super proxyProtocolSelectors , #(#bindingOf: #compilerClass #environment #hasBindingOf: #isPool #remoteEnvironmentIncludes: #allInstVarNames #allSuperclasses #class #classSide #classVarNames #compiler #displayString #hasBindingThatBeginsWith: #inheritsFrom: #instVarNames #instanceSide #isBehavior #isMeta #isTestCase #lookupSelector: #lookupVar: #lookupVar:value: #name #package #printOn: #printString #selectors #selectorsDo: #sharedPools #superclass #withAllSuperclasses)
+	^ super proxyProtocolSelectors , #( #inspectionAllReferences: #inspectionClassDefinition: #bindingOf: #compilerClass #environment #hasBindingOf: #isPool #remoteEnvironmentIncludes: #allInstVarNames #allSuperclasses #class #classSide #classVarNames #compiler #displayString #hasBindingThatBeginsWith: #inheritsFrom: #instVarNames #instanceSide #isBehavior #isMeta #isTestCase #lookupSelector: #lookupVar: #lookupVar:value: #name #package #printOn: #printString #selectors #selectorsDo: #sharedPools #superclass #withAllSuperclasses )
 ]
 
 { #category : 'accessing' }
@@ -108,6 +108,39 @@ PRCRemoteClass >> hasBindingThatBeginsWith: aString [
 { #category : 'testing' }
 PRCRemoteClass >> inheritsFrom: aBehavior [
 	^ self allSuperclasses includes: aBehavior
+]
+
+{ #category : 'inspections' }
+PRCRemoteClass >> inspectionAllReferences: aBuilder [
+	"References recorded by the peer's SystemNavigation, grouped by class."
+	| rows roots treeTable |
+	rows := ( self prcReferenceRows asSortedCollection: [ :a :b | ( a second ) <= ( b second ) ] ) asArray.
+	roots := ( ( rows collect: [ :each | each first ] ) asSet ) asSortedCollection asArray.
+	treeTable := aBuilder newTreeTable.
+	treeTable addStyle: 'stList'.
+	treeTable roots: roots.
+	treeTable children: [ :each |
+		each isString
+			ifTrue: [ rows select: [ :row | row first = each ] ]
+			ifFalse: [ #() ] ].
+	treeTable addColumn: ( SpStringTableColumn
+		title: 'References'
+		evaluated: [ :each |
+			each isString
+				ifTrue: [ each ]
+				ifFalse: [ each second , ' (' , each third , ')' ] ] ).
+	^ treeTable
+]
+
+{ #category : 'inspections' }
+PRCRemoteClass >> inspectionClassDefinition: aBuilder [
+	"This provides an editable definition of the remote class"
+	^ aBuilder newCode
+		addStyle: 'stCode';
+		beForObject: self;
+		text: self definitionString;
+		whenSubmitDo: [ :code | self prcInstallDefinition: code ];
+		yourself
 ]
 
 { #category : 'accessing' }
@@ -293,6 +326,18 @@ PRCRemoteClass >> prcInitializeOn: aConnection reference: aReference [
 	^ self
 ]
 
+{ #category : 'inspections' }
+PRCRemoteClass >> prcInstallDefinition: aString [
+	"Install this definition on the peer; the evaluator compiles it in the owning image."
+	| compiler |
+	compiler := PRCRemoteCompiler new.
+	compiler receiver: self.
+	compiler source: aString.
+	compiler evaluate.
+	self prcRefreshCatalog.
+	^ self
+]
+
 { #category : 'accessing' }
 PRCRemoteClass >> prcInvalidateCatalog [
 	"Drop the cached catalog; the next use loads a fresh one."
@@ -333,6 +378,35 @@ PRCRemoteClass >> prcPrefetchCompletionData [
 { #category : 'accessing' }
 PRCRemoteClass >> prcPrefetchEnvironmentBindings [
 	self prcConnection prefetchEnvironmentBindingsFor: self
+]
+
+{ #category : 'inspections' }
+PRCRemoteClass >> prcReferenceRows [
+	"Answer class/selector/side rows from the peer's SystemNavigation in one round trip."
+	| answer text rows |
+	answer := self prcConnection
+		remoteEvaluate: 'String streamContents: [ :out |
+	( SystemNavigation default allReferencesTo: self binding ) do: [ :each |
+		out
+			nextPutAll: each methodClass name asString;
+			nextPut: Character tab;
+			nextPutAll: each selector asString;
+			nextPut: Character tab;
+			nextPutAll: each methodClass isMeta printString;
+			cr ] ]'
+		on: self.
+	( answer first = 'ok' and: [ answer second isString ] ) ifFalse: [ ^ #() ].
+	text := answer second.
+	rows := OrderedCollection new.
+	( text lines reject: [ :each | each isEmpty ] ) do: [ :each |
+		| parts |
+		parts := each substrings: ( String with: Character tab ).
+		( parts size >= 3 ) ifTrue: [
+			rows add: ( Array
+				with: ( parts at: 1 )
+				with: ( parts at: 2 )
+				with: ( ( parts at: 3 ) = 'true' ifTrue: [ 'class' ] ifFalse: [ 'instance' ] ) ) ] ].
+	^ rows asArray
 ]
 
 { #category : 'accessing' }
