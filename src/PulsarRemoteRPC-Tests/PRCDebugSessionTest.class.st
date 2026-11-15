@@ -273,6 +273,17 @@ PRCDebugSessionTest >> testOpenDebuggerOnDebugStartedEnablesAutoDebug [
 ]
 
 { #category : 'tests' }
+PRCDebugSessionTest >> testOupsSubmitOpensARemoteSession [
+	| stub error request |
+	stub := PRCDebugOpeningStub new.
+	error := PRCRemoteError code: 'RemoteDebugging' message: 'remote' failureId: nil owner: nil connection: nil.
+	error remoteSession: stub.
+	request := OupsDebugRequest newForException: error.
+	request submit.
+	self assert: stub opened
+]
+
+{ #category : 'tests' }
 PRCDebugSessionTest >> testProceedResumesTheHandlerAndFailsTheCall [
 	| session error |
 	self startDebugCall.
