@@ -12,6 +12,20 @@ Class {
 	#package : 'PulsarRemoteRPC-Core'
 }
 
+{ #category : 'accessing' }
+PRCFrame >> codec [
+	"Answer the wire codec that turns one value tree into frame bytes."
+
+	^ codec
+]
+
+{ #category : 'accessing' }
+PRCFrame >> codec: aCodec [
+	"Set the wire codec. Only swap before frames start crossing the socket; PRCConnection does this once after hello negotiation."
+
+	codec := aCodec
+]
+
 { #category : 'writing' }
 PRCFrame >> encodedBytesFor: aValue [
 	"Encode one MessagePack payload and reject an empty or oversized frame before any bytes reach the socket. The caller may still roll back object publications on this error."
@@ -25,7 +39,7 @@ PRCFrame >> encodedBytesFor: aValue [
 { #category : 'initialization' }
 PRCFrame >> initialize [
 	super initialize.
-	codec := PRCCodec new.
+	codec := PRCMessagePackCodec new.
 	maxFrameSize := 1048576
 ]
 

@@ -386,7 +386,7 @@ PRCDebugService >> valueFor: value in: session [
 		(value isString or: [ value isKindOf: ByteArray ]) ifTrue: [
 			value size > self class maxInlineValueBytes
 				ifTrue: [ ^ session export: value ] ].
-		([ (PRCCodec new encode: value) size <= self class maxInlineValueBytes ]
+		([ (PRCMessagePackCodec new encode: value) size <= self class maxInlineValueBytes ]
 			on: Error do: [ :ignored | false ]) ifTrue: [ ^ value ] ].
 	^ session export: value
 ]

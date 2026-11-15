@@ -1,0 +1,23 @@
+"
+I am the abstraction over the wire message encoding. PRCFrame holds one codec instance per connection; PRCConnection may swap it after hello negotiation. Implementations map the value trees produced by PRCReferenceCodec to bytes and back, and own their concrete wire format.
+"
+Class {
+	#name : 'PRCWireCodec',
+	#superclass : 'Object',
+	#category : 'PulsarRemoteRPC-Core',
+	#package : 'PulsarRemoteRPC-Core'
+}
+
+{ #category : 'decoding' }
+PRCWireCodec >> decode: aByteArray [
+	"Answer the wire value tree held in aByteArray. Subclasses own the concrete format."
+
+	self subclassResponsibility
+]
+
+{ #category : 'encoding' }
+PRCWireCodec >> encode: anObject [
+	"Answer the bytes for one wire value tree. Subclasses own the concrete format."
+
+	self subclassResponsibility
+]

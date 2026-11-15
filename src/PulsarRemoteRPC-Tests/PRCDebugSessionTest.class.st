@@ -84,18 +84,18 @@ PRCDebugSessionTest >> tearDown [
 ]
 
 { #category : 'tests' }
-PRCDebugSessionTest >> testAutoDebugMarksTopLevelInteractiveCalls [
-	| session error |
+PRCDebugSessionTest >> testAutoDebugKeepsTheCallWaitingForTheSession [
+	| session |
 	client autoDebugFailures: true.
 	self startAutoDebugCall.
-	self deny: ( callSemaphore waitTimeoutMilliseconds: 5000 ).
-	error := callResult at: 2.
-	self assert: ( error isKindOf: PRCRemoteError ).
-	self assert: error code equals: 'RemoteDebugging'.
-	session := error remoteDebugSession.
-	self assert: session notNil.
+	session := self waitForSession.
 	self assert: session isLive.
+	"A synchronously debugged call keeps waiting instead of continuing with nil."
+	self assert: ( callSemaphore waitTimeoutMilliseconds: 300 ).
 	session terminate.
+	self deny: ( callSemaphore waitTimeoutMilliseconds: 5000 ).
+	self assert: ( callResult at: 1 ) isNil.
+	self assert: ( callResult at: 2 ) code equals: 'DebugTerminated'
 ]
 
 { #category : 'tests' }

@@ -2,14 +2,14 @@
 Encode the bounded wire-value subset of MessagePack, including explicit Symbol and Character extension types. This class knows scalars, arrays, maps and bytes, but no application object identity: PRCReferenceCodec converts references to tagged wire maps before this codec writes them. Unsupported or overlarge values fail encoding rather than silently serializing an object graph.
 "
 Class {
-	#name : 'PRCCodec',
-	#superclass : 'Object',
+	#name : 'PRCMessagePackCodec',
+	#superclass : 'PRCWireCodec',
 	#category : 'PulsarRemoteRPC-Core',
 	#package : 'PulsarRemoteRPC-Core'
 }
 
 { #category : 'decoding' }
-PRCCodec >> decode: bytes [
+PRCMessagePackCodec >> decode: bytes [
 	| stream value |
 	stream := bytes readStream.
 	value := self readFrom: stream depth: 0.
@@ -18,7 +18,7 @@ PRCCodec >> decode: bytes [
 ]
 
 { #category : 'encoding' }
-PRCCodec >> encode: anObject [
+PRCMessagePackCodec >> encode: anObject [
 	| stream |
 	stream := ByteArray new writeStream.
 	self write: anObject on: stream depth: 0.
@@ -26,7 +26,7 @@ PRCCodec >> encode: anObject [
 ]
 
 { #category : 'decoding' }
-PRCCodec >> readArray: count from: stream depth: depth [
+PRCMessagePackCodec >> readArray: count from: stream depth: depth [
 	| result |
 	count > (stream size - stream position) ifTrue: [ self error: 'Invalid MessagePack array length' ].
 	result := Array new: count.
@@ -35,19 +35,19 @@ PRCCodec >> readArray: count from: stream depth: depth [
 ]
 
 { #category : 'decoding' }
-PRCCodec >> readByte: stream [
+PRCMessagePackCodec >> readByte: stream [
 	stream atEnd ifTrue: [ self error: 'Truncated MessagePack value' ].
 	^ stream next
 ]
 
 { #category : 'decoding' }
-PRCCodec >> readBytes: count from: stream [
+PRCMessagePackCodec >> readBytes: count from: stream [
 	count > (stream size - stream position) ifTrue: [ self error: 'Truncated MessagePack value' ].
 	^ stream next: count
 ]
 
 { #category : 'private' }
-PRCCodec >> readExtension: size from: stream [
+PRCMessagePackCodec >> readExtension: size from: stream [
 | type codePoint |
 type := self readByte: stream.
 type = 1 ifTrue: [ ^ (self readBytes: size from: stream) utf8Decoded asSymbol ].
@@ -60,7 +60,7 @@ self error: 'Unsupported RPC extension'
 ]
 
 { #category : 'decoding' }
-PRCCodec >> readFrom: stream depth: depth [
+PRCMessagePackCodec >> readFrom: stream depth: depth [
 	| code size result |
 	depth >= 64 ifTrue: [ self error: 'MessagePack nesting limit exceeded' ].
 	code := self readByte: stream.
@@ -99,7 +99,7 @@ PRCCodec >> readFrom: stream depth: depth [
 ]
 
 { #category : 'decoding' }
-PRCCodec >> readMap: count from: stream depth: depth [
+PRCMessagePackCodec >> readMap: count from: stream depth: depth [
 	| result key |
 	count > ((stream size - stream position) // 2) ifTrue: [ self error: 'Invalid MessagePack map length' ].
 	result := Dictionary new: count.
@@ -111,7 +111,7 @@ PRCCodec >> readMap: count from: stream depth: depth [
 ]
 
 { #category : 'decoding' }
-PRCCodec >> readUnsigned: count from: stream [
+PRCMessagePackCodec >> readUnsigned: count from: stream [
 	| result |
 	result := 0.
 	count timesRepeat: [ result := (result bitShift: 8) + (self readByte: stream) ].
@@ -119,7 +119,7 @@ PRCCodec >> readUnsigned: count from: stream [
 ]
 
 { #category : 'encoding' }
-PRCCodec >> write: value on: stream depth: depth [
+PRCMessagePackCodec >> write: value on: stream depth: depth [
 	depth >= 64 ifTrue: [ self error: 'MessagePack nesting limit exceeded' ].
 	value ifNil: [ stream nextPut: 16rC0. ^ self ].
 	value == true ifTrue: [ stream nextPut: 16rC3. ^ self ].
@@ -146,7 +146,7 @@ PRCCodec >> write: value on: stream depth: depth [
 ]
 
 { #category : 'encoding' }
-PRCCodec >> writeBinary: bytes on: stream [
+PRCMessagePackCodec >> writeBinary: bytes on: stream [
 	bytes size <= 16rFF ifTrue: [ stream nextPut: 16rC4. self writeUnsigned: bytes size bytes: 1 on: stream ] ifFalse: [
 		bytes size <= 16rFFFF ifTrue: [ stream nextPut: 16rC5. self writeUnsigned: bytes size bytes: 2 on: stream ] ifFalse: [
 			stream nextPut: 16rC6. self writeUnsigned: bytes size bytes: 4 on: stream ] ].
@@ -154,7 +154,7 @@ PRCCodec >> writeBinary: bytes on: stream [
 ]
 
 { #category : 'private' }
-PRCCodec >> writeExtension: type bytes: bytes on: stream [
+PRCMessagePackCodec >> writeExtension: type bytes: bytes on: stream [
 bytes size <= 16rFF ifTrue: [
     stream nextPut: 16rC7. self writeUnsigned: bytes size bytes: 1 on: stream ] ifFalse: [
     bytes size <= 16rFFFF ifTrue: [
@@ -164,7 +164,7 @@ stream nextPut: type; nextPutAll: bytes
 ]
 
 { #category : 'encoding' }
-PRCCodec >> writeInteger: value on: stream [
+PRCMessagePackCodec >> writeInteger: value on: stream [
 	(value between: 0 and: 127) ifTrue: [ stream nextPut: value. ^ self ].
 	(value between: -32 and: -1) ifTrue: [ stream nextPut: value + 256. ^ self ].
 	value >= 0 ifTrue: [
@@ -181,7 +181,7 @@ PRCCodec >> writeInteger: value on: stream [
 ]
 
 { #category : 'encoding' }
-PRCCodec >> writeLength: length fixLimit: limit fixBase: base code16: code16 code32: code32 on: stream [
+PRCMessagePackCodec >> writeLength: length fixLimit: limit fixBase: base code16: code16 code32: code32 on: stream [
 	length <= limit ifTrue: [ stream nextPut: base + length. ^ self ].
 	length <= 16rFFFF ifTrue: [ stream nextPut: code16. ^ self writeUnsigned: length bytes: 2 on: stream ].
 	length <= 16rFFFFFFFF ifTrue: [ stream nextPut: code32. ^ self writeUnsigned: length bytes: 4 on: stream ].
@@ -189,7 +189,7 @@ PRCCodec >> writeLength: length fixLimit: limit fixBase: base code16: code16 cod
 ]
 
 { #category : 'encoding' }
-PRCCodec >> writeString: value on: stream [
+PRCMessagePackCodec >> writeString: value on: stream [
 	| bytes |
 	bytes := value utf8Encoded.
 	bytes size <= 31 ifTrue: [ stream nextPut: 16rA0 + bytes size ] ifFalse: [
@@ -200,6 +200,6 @@ PRCCodec >> writeString: value on: stream [
 ]
 
 { #category : 'encoding' }
-PRCCodec >> writeUnsigned: value bytes: count on: stream [
+PRCMessagePackCodec >> writeUnsigned: value bytes: count on: stream [
 	count - 1 to: 0 by: -1 do: [ :shift | stream nextPut: ((value bitShift: shift * -8) bitAnd: 16rFF) ]
 ]

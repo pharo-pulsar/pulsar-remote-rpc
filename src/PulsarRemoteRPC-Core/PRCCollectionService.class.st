@@ -28,7 +28,7 @@ PRCCollectionService class >> dictionaryAt: parameters in: session [
 	key := parameters at: 'key'.
 	( dictionary includesKey: key )
 		ifFalse: [ ^ Dictionary newFrom: { 'found' -> false } ].
-	codec := PRCCodec new.
+	codec := PRCMessagePackCodec new.
 	prepared := self
 		itemFor: ( dictionary at: key )
 		in: session
@@ -95,7 +95,7 @@ PRCCollectionService class >> dictionaryPage: parameters in: session prepare: aB
 	items := OrderedCollection new.
 	index := start.
 	bytesUsed := 0.
-	codec := PRCCodec new.
+	codec := PRCMessagePackCodec new.
 	[ index <= stop ] whileTrue: [
 		prepared := aBlock
 			value: ( associations at: index )
@@ -181,7 +181,7 @@ PRCCollectionService class >> page: parameters in: session [
 	items := OrderedCollection new.
 	index := start.
 	bytesUsed := 0.
-	codec := PRCCodec new.
+	codec := PRCMessagePackCodec new.
 	[ index <= stop ] whileTrue: [
 		prepared := self itemFor: (collection at: index)
 			in: session codec: codec availableBytes: self maxPageBytes - bytesUsed.
