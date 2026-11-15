@@ -36,6 +36,12 @@ PRCRemoteDictionary class >> isDictionaryClassNamed: aString [
 ]
 
 { #category : 'proxy protocol' }
+PRCRemoteDictionary class >> prcSupportsBlockDelegation [
+	"A dictionary traversal enumerates values, so block messages without an explicit dictionary implementation cannot be delegated safely."
+	^ false
+]
+
+{ #category : 'proxy protocol' }
 PRCRemoteDictionary class >> proxyProtocolSelectors [
 	"Every local selector is proxy protocol: it shadows a message the remote collection could answer itself."
 	^ super proxyProtocolSelectors , #(add: associations associationsDo: at: at:ifAbsent: at:ifAbsentPut: at:ifPresent: at:put: collect: collect:thenReject: collect:thenSelect: doWithIndex: errorKeyNotFound: first includesKey: keys keysAndValuesDo: keysDo: last reject: reject:thenCollect: removeKey: removeKey:ifAbsent: reverseDo: select: select:thenCollect: values valuesDo: with:do: withIndexDo: )

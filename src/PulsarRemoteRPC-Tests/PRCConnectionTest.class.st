@@ -1195,6 +1195,18 @@ PRCConnectionTest >> testReferencesCannotCrossSessionsAndClearOnClose [
 ]
 
 { #category : 'tests - remote collection protocol' }
+PRCConnectionTest >> testRemoteCollectionBlockFreeMessagesStillForward [
+	| remote reversed |
+	server dispatcher register: 'forwardingSequence' withSessionDo: [ :ignored :session |
+		session export: ( 1 to: 5 ) asArray ].
+	remote := client proxyFor: ( client call: 'forwardingSequence' with: nil timeoutMilliseconds: 3000 ).
+	reversed := remote reverse.
+	self assert: ( PRCRemoteObject isProxy: reversed ).
+	self assert: ( PRCRemoteObject localClassOf: reversed ) equals: PRCRemoteCollection.
+	self assert: ( reversed collect: [ :each | each ] ) asArray equals: #( 5 4 3 2 1 )
+]
+
+{ #category : 'tests - remote collection protocol' }
 PRCConnectionTest >> testRemoteCollectionBlockProtocolMatchesLocalResults [
 	| remote local |
 	server dispatcher register: 'protocolSequence' withSessionDo: [ :ignored :session |
@@ -1245,7 +1257,22 @@ PRCConnectionTest >> testRemoteCollectionBlockProtocolSpansPageBoundaries [
 	self assert: pairs asArray equals: ( #( #( 1 2 ) #( 3 4 ) #( 5 6 ) #( 7 8 ) #( 9 10 ) ) collect: [ :each | each first -> each second ] ).
 	runs := remote groupByRuns: [ :each | each <= 3 ].
 	self assert: runs asArray equals: #( #( 1 2 3 ) #( 4 5 6 7 8 9 10 ) ).
-	self assert: ( remote overlappingPairsDo: [ :a :b | a + b ] ) == remote
+	self assert: ( remote overlappingPairsDo: [ :a :b | a + b ] ) equals: ( 1 to: 10 ) asArray
+]
+
+{ #category : 'tests - remote collection protocol' }
+PRCConnectionTest >> testRemoteCollectionDelegatesBlockMessagesWithoutALocalMethod [
+	| remote |
+	server dispatcher register: 'delegatedSequence' withSessionDo: [ :ignored :session |
+		session export: ( 1 to: 5 ) asArray ].
+	remote := client proxyFor: ( client call: 'delegatedSequence' with: nil timeoutMilliseconds: 3000 ).
+	"These selectors have no explicit proxy method: they run the real local implementation on a materialized copy."
+	self assert: ( remote sortedAs: [ :a :b | a >= b ] ) class equals: SortedCollection.
+	self assert: ( remote sortedAs: [ :a :b | a >= b ] ) asArray equals: #( 5 4 3 2 1 ).
+	self assert: ( remote collect: [ :each | each ] into: Set new ) class equals: Set.
+	self assert: ( remote collect: [ :each | each ] from: 2 to: 3 ) asArray equals: #( 2 3 ).
+	self assert: ( remote with: ( 2 to: 6 ) asArray collect: [ :a :b | a * b ] ) asArray
+		equals: #( 2 6 12 20 30 )
 ]
 
 { #category : 'tests - remote collection protocol' }
@@ -1255,7 +1282,8 @@ PRCConnectionTest >> testRemoteCollectionEmptyBlockSemantics [
 		session export: #() ].
 	empty := client proxyFor: ( client call: 'emptyProtocolSequence' with: nil timeoutMilliseconds: 3000 ).
 	self should: [ empty fold: [ :a :b | a + b ] ] raise: Error.
-	self assert: ( empty detect: [ :each | true ] ifFound: [ :each | each ] ) == empty.
+	"Delegated methods answer the materialized local copy when local semantics return self."
+	self assert: ( empty detect: [ :each | true ] ifFound: [ :each | each ] ) isEmpty.
 	self assert: ( empty detectMax: [ :each | each ] ) isNil.
 	self assert: ( empty sum: [ :each | each ] ) equals: 0.
 	self assert: ( empty detectIndex: [ :each | true ] ifNone: [ 0 ] ) equals: 0.
@@ -1381,6 +1409,22 @@ PRCConnectionTest >> testRemoteCollectionMaterializesItsLocalSpecies [
 	self assert: ordered prcLocalCollection equals: ( 1 to: 5 ) asOrderedCollection
 ]
 
+{ #category : 'tests - remote collection protocol' }
+PRCConnectionTest >> testRemoteCollectionMaterializesProxyArguments [
+	| array ordered |
+	server dispatcher register: 'argumentArray' withSessionDo: [ :ignored :session |
+		session export: ( 1 to: 3 ) asArray ].
+	server dispatcher register: 'argumentOrdered' withSessionDo: [ :ignored :session |
+		session export: ( 1 to: 3 ) asOrderedCollection ].
+	array := client proxyFor: ( client call: 'argumentArray' with: nil timeoutMilliseconds: 3000 ).
+	ordered := client proxyFor: ( client call: 'argumentOrdered' with: nil timeoutMilliseconds: 3000 ).
+	"Delegated methods must receive local collections, not proxies: otherwise zipping falls back to one round trip per element."
+	self deny: ( PRCRemoteObject isProxy: ( array prcMaterializedArgument: ordered ) ).
+	self assert: ( array prcMaterializedArgument: ordered ) class equals: OrderedCollection.
+	self assert: ( array prcMaterializedArgument: array ) class equals: Array.
+	self assert: ( array prcMaterializedArgument: 5 ) equals: 5
+]
+
 { #category : 'tests' }
 PRCConnectionTest >> testRemoteCollectionNeverForwardsBlocks [
 	| numbers reference collection owner |
@@ -1394,6 +1438,19 @@ PRCConnectionTest >> testRemoteCollectionNeverForwardsBlocks [
 	self should: [ collection sort: [ :a :b | true ] ] raise: Error.
 	self should: [ collection with: collection collect: [ :each | each ] ] raise: Error.
 	self assert: owner exportedCount equals: 1
+]
+
+{ #category : 'tests - remote collection protocol' }
+PRCConnectionTest >> testRemoteCollectionReportsLocalProtocolSupport [
+	| remote |
+	server dispatcher register: 'protocolSupportSequence' withSessionDo: [ :ignored :session |
+		session export: ( 1 to: 5 ) asArray ].
+	remote := client proxyFor: ( client call: 'protocolSupportSequence' with: nil timeoutMilliseconds: 3000 ).
+	self assert: ( remote respondsTo: #collect: ).
+	self assert: ( remote respondsTo: #sorted: ).
+	self assert: ( remote respondsTo: #reverse ).
+	self deny: ( remote respondsTo: #sort: ).
+	self deny: ( remote respondsTo: #associationsSelect: )
 ]
 
 { #category : 'tests - remote collection protocol' }
@@ -1411,17 +1468,28 @@ PRCConnectionTest >> testRemoteCollectionResultsMirrorTheRemoteSpecies [
 		self assert: ( remote collect: [ :each | each * 2 ] ) class equals: species.
 		self assert: ( remote select: [ :each | each odd ] ) class equals: species.
 		self assert: ( remote reject: [ :each | each odd ] ) class equals: species.
-		self assert: ( remote pairsCollect: [ :a :b | a + b ] ) class equals: species.
+		"pairsCollect: builds from an index interval locally, so it answers an Array whatever the receiver species."
+		self assert: ( remote pairsCollect: [ :a :b | a + b ] ) class equals: Array.
 		self assert: ( remote withIndexCollect: [ :each :index | each + index ] ) class equals: species.
 		runs := remote groupByRuns: [ :each | each <= 3 ].
 		self assert: runs class equals: species.
 		self assert: runs first class equals: species.
-		self assert: ( remote piecesCutWhere: [ :a :b | a = 2 and: [ b = 3 ] ] ) class equals: species.
+		self assert: ( remote piecesCutWhere: [ :a :b | a = 2 and: [ b = 3 ] ] ) class equals: OrderedCollection.
+		self assert: ( ( remote piecesCutWhere: [ :a :b | a = 2 and: [ b = 3 ] ] ) first ) class equals: species.
 		self assert: ( ( remote groupedBy: [ :each | each odd ] ) values first ) class equals: species ].
 	self assert: ( array collect: [ :each | each * 2 ] )
 		equals: ( ( 1 to: 5 ) asArray collect: [ :each | each * 2 ] ).
 	self assert: ( ordered collect: [ :each | each * 2 ] )
 		equals: ( ( 1 to: 5 ) asOrderedCollection collect: [ :each | each * 2 ] )
+]
+
+{ #category : 'tests - remote collection protocol' }
+PRCConnectionTest >> testRemoteCollectionUnknownBlockMessageIsRefusedLocally [
+	| remote |
+	server dispatcher register: 'unknownBlockSequence' withSessionDo: [ :ignored :session |
+		session export: ( 1 to: 5 ) asArray ].
+	remote := client proxyFor: ( client call: 'unknownBlockSequence' with: nil timeoutMilliseconds: 3000 ).
+	self should: [ remote associationsSelect: [ :each | true ] ] raise: Error
 ]
 
 { #category : 'tests - remote dictionary' }

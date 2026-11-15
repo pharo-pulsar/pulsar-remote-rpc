@@ -251,6 +251,12 @@ PRCRemoteObject >> prcInspectionMethodFor: aSymbol [
 	^ self prcInspectionClass lookupSelector: aSymbol
 ]
 
+{ #category : 'paging' }
+PRCRemoteObject >> prcLocalClass [
+	"Answer the real local class of this proxy, bypassing the forwarded class protocol."
+	^ PRCRemoteObject localClassOf: self
+]
+
 { #category : 'private' }
 PRCRemoteObject >> prcReference [
 ^ reference
