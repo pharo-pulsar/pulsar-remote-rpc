@@ -1335,7 +1335,7 @@ PRCConnectionTest >> testRemoteCollectionInPlaceOperationsAreRefused [
 	self should: [ remote do: [ :each | each ] displayingProgress: 'working' ] raise: ShouldNotImplement
 ]
 
-{ #category : 'Protocol (tests) - 44 selector(s)' }
+{ #category : 'tests' }
 PRCConnectionTest >> testRemoteCollectionIterationRunsLocalBlocks [
 	| numbers reference collection mapped filtered detected folded owner |
 	owner := server sessions first.
@@ -1347,7 +1347,7 @@ PRCConnectionTest >> testRemoteCollectionIterationRunsLocalBlocks [
 	self assert: ( PRCRemoteObject localClassOf: collection ) equals: PRCRemoteCollection.
 	self assert: owner exportedCount equals: 1.
 	mapped := collection collect: [ :each | each * 2 ].
-	self assert: mapped class equals: OrderedCollection.
+	self assert: mapped class equals: Array.
 	self assert: mapped size equals: 300.
 	self assert: (mapped at: 300) equals: 600.
 	filtered := collection select: [ :each | each > 298 ].
@@ -1364,6 +1364,23 @@ PRCConnectionTest >> testRemoteCollectionIterationRunsLocalBlocks [
 	self assert: owner exportedCount equals: 1
 ]
 
+{ #category : 'tests - remote collection protocol' }
+PRCConnectionTest >> testRemoteCollectionMaterializesItsLocalSpecies [
+	| array ordered |
+	server dispatcher register: 'speciesArray' withSessionDo: [ :ignored :session |
+		session export: ( 1 to: 5 ) asArray ].
+	server dispatcher register: 'speciesOrdered' withSessionDo: [ :ignored :session |
+		session export: ( 1 to: 5 ) asOrderedCollection ].
+	array := client proxyFor: ( client call: 'speciesArray' with: nil timeoutMilliseconds: 3000 ).
+	ordered := client proxyFor: ( client call: 'speciesOrdered' with: nil timeoutMilliseconds: 3000 ).
+	self assert: array species equals: Array.
+	self assert: array prcLocalCollection class equals: Array.
+	self assert: ordered species equals: OrderedCollection.
+	self assert: ordered prcLocalCollection class equals: OrderedCollection.
+	self assert: array prcLocalCollection equals: ( 1 to: 5 ) asArray.
+	self assert: ordered prcLocalCollection equals: ( 1 to: 5 ) asOrderedCollection
+]
+
 { #category : 'tests' }
 PRCConnectionTest >> testRemoteCollectionNeverForwardsBlocks [
 	| numbers reference collection owner |
@@ -1377,6 +1394,34 @@ PRCConnectionTest >> testRemoteCollectionNeverForwardsBlocks [
 	self should: [ collection sort: [ :a :b | true ] ] raise: Error.
 	self should: [ collection with: collection collect: [ :each | each ] ] raise: Error.
 	self assert: owner exportedCount equals: 1
+]
+
+{ #category : 'tests - remote collection protocol' }
+PRCConnectionTest >> testRemoteCollectionResultsMirrorTheRemoteSpecies [
+	| array ordered |
+	server dispatcher register: 'mirrorArray' withSessionDo: [ :ignored :session |
+		session export: ( 1 to: 5 ) asArray ].
+	server dispatcher register: 'mirrorOrdered' withSessionDo: [ :ignored :session |
+		session export: ( 1 to: 5 ) asOrderedCollection ].
+	array := client proxyFor: ( client call: 'mirrorArray' with: nil timeoutMilliseconds: 3000 ).
+	ordered := client proxyFor: ( client call: 'mirrorOrdered' with: nil timeoutMilliseconds: 3000 ).
+	{ array. ordered } do: [ :remote |
+		| species runs |
+		species := remote species.
+		self assert: ( remote collect: [ :each | each * 2 ] ) class equals: species.
+		self assert: ( remote select: [ :each | each odd ] ) class equals: species.
+		self assert: ( remote reject: [ :each | each odd ] ) class equals: species.
+		self assert: ( remote pairsCollect: [ :a :b | a + b ] ) class equals: species.
+		self assert: ( remote withIndexCollect: [ :each :index | each + index ] ) class equals: species.
+		runs := remote groupByRuns: [ :each | each <= 3 ].
+		self assert: runs class equals: species.
+		self assert: runs first class equals: species.
+		self assert: ( remote piecesCutWhere: [ :a :b | a = 2 and: [ b = 3 ] ] ) class equals: species.
+		self assert: ( ( remote groupedBy: [ :each | each odd ] ) values first ) class equals: species ].
+	self assert: ( array collect: [ :each | each * 2 ] )
+		equals: ( ( 1 to: 5 ) asArray collect: [ :each | each * 2 ] ).
+	self assert: ( ordered collect: [ :each | each * 2 ] )
+		equals: ( ( 1 to: 5 ) asOrderedCollection collect: [ :each | each * 2 ] )
 ]
 
 { #category : 'tests - remote dictionary' }

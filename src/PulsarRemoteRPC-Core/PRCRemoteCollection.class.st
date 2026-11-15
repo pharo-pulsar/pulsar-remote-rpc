@@ -38,7 +38,7 @@ PRCRemoteCollection class >> isPagingClassNamed: aString [
 { #category : 'proxy protocol' }
 PRCRemoteCollection class >> proxyProtocolSelectors [
 	"Every local selector is proxy protocol: it shadows a message the remote collection could answer itself."
-	^ #(addIfNotPresent:ifPresentDo: allPairsDo: allSatisfy: anySatisfy: asSortedCollection: at: at:ifAbsent: atRandom:weighting: atRandomWeighting: averageIfEmpty: collect: collect:as: collect:from:to: collect:into: collect:thenDo: collect:thenReject: collect:thenSelect: collectWithIndex: contains: count: detect: detect:ifFound: detect:ifFound:ifNone: detect:ifNone: detectIndex: detectIndex:ifNone: detectMax: detectMin: do: do:displayingProgress: do:displayingProgress:every: do:separatedBy: do:without: doWithIndex: doesNotUnderstand: fillFrom:with: findFirst: findLast: first flatCollect: flatCollect:as: flatCollectAsSet: fold: from:to:do: gather: groupByRuns: groupedBy: groupedBy:having: groupsOf:atATimeCollect: groupsOf:atATimeDo: ifEmpty: ifEmpty:ifNotEmpty: ifNotEmpty: inject:into: isEmpty isSortedBy: last max: maxValue: min: noneSatisfy: notEmpty overlappingPairsCollect: overlappingPairsDo: overlappingPairsWithIndexDo: pairsCollect: pairsDo: piecesCutWhere: piecesCutWhere:do: readStreamDo: reduce: reduceLeft: reduceRight: reject: reject:thenCollect: reject:thenDo: remove:ifAbsent: removeAllSuchThat: replace: reverseDo: reverseSortedAs: reverseWith:do: reverseWithIndexDo: select: select:thenCollect: select:thenDo: selectEvery: size sort: sorted: sortedAs: sum: sum:ifEmpty: sumNumbers: with:collect: with:do: withIndexCollect: withIndexDo: withIndexSelect: writeStreamDo: )
+	^ #(addIfNotPresent:ifPresentDo: allPairsDo: allSatisfy: anySatisfy: asSortedCollection: at: at:ifAbsent: atRandom:weighting: atRandomWeighting: averageIfEmpty: collect: collect:as: collect:from:to: collect:into: collect:thenDo: collect:thenReject: collect:thenSelect: collectWithIndex: contains: count: detect: detect:ifFound: detect:ifFound:ifNone: detect:ifNone: detectIndex: detectIndex:ifNone: detectMax: detectMin: do: do:displayingProgress: do:displayingProgress:every: do:separatedBy: do:without: doWithIndex: doesNotUnderstand: fillFrom:with: findFirst: findLast: first flatCollect: flatCollect:as: flatCollectAsSet: fold: from:to:do: gather: groupByRuns: groupedBy: groupedBy:having: groupsOf:atATimeCollect: groupsOf:atATimeDo: ifEmpty: ifEmpty:ifNotEmpty: ifNotEmpty: inject:into: isEmpty isSortedBy: last max: maxValue: min: noneSatisfy: notEmpty overlappingPairsCollect: overlappingPairsDo: overlappingPairsWithIndexDo: pairsCollect: pairsDo: piecesCutWhere: piecesCutWhere:do: readStreamDo: reduce: reduceLeft: reduceRight: reject: reject:thenCollect: reject:thenDo: remove:ifAbsent: removeAllSuchThat: replace: reverseDo: reverseSortedAs: reverseWith:do: reverseWithIndexDo: select: select:thenCollect: select:thenDo: selectEvery: size sort: sorted: sortedAs: species sum: sum:ifEmpty: sumNumbers: with:collect: with:do: withIndexCollect: withIndexDo: withIndexSelect: writeStreamDo: )
 ]
 
 { #category : 'accessing' }
@@ -54,7 +54,7 @@ PRCRemoteCollection >> addIfNotPresent: anObject ifPresentDo: aBlock [
 PRCRemoteCollection >> allPairsDo: twoArgBlock [
 	"Evaluate twoArgBlock with every ordered pair of elements."
 	| all |
-	all := self prcLocalArray.
+	all := self prcLocalCollection.
 	all do: [ :first | all do: [ :second | twoArgBlock value: first value: second ] ].
 	^ self
 ]
@@ -76,7 +76,7 @@ PRCRemoteCollection >> anySatisfy: aBlock [
 { #category : 'sorting' }
 PRCRemoteCollection >> asSortedCollection: aSortBlock [
 	"Answer a local SortedCollection over a snapshot."
-	^ self prcLocalArray asSortedCollection: aSortBlock
+	^ self prcLocalCollection asSortedCollection: aSortBlock
 ]
 
 { #category : 'accessing' }
@@ -115,13 +115,11 @@ PRCRemoteCollection >> averageIfEmpty: aBlock [
 	^ self average
 ]
 
-{ #category : 'iterating' }
+{ #category : 'collecting' }
 PRCRemoteCollection >> collect: aBlock [
-	"Map every element of the remote collection through a block in this image; the answer is a local OrderedCollection. Elements stream in pages and the block never crosses the wire."
-	| result |
-	result := OrderedCollection new.
-	self do: [ :each | result add: (aBlock value: each) ].
-	^ result
+	"Map every element through a block in this image. Elements stream in pages and the block never crosses the wire."
+	^ self prcLocalSpecies streamContents: [ :stream |
+		self do: [ :each | stream nextPut: ( aBlock value: each ) ] ]
 ]
 
 { #category : 'collecting' }
@@ -135,13 +133,11 @@ PRCRemoteCollection >> collect: aBlock as: aClass [
 
 { #category : 'collecting' }
 PRCRemoteCollection >> collect: aBlock from: firstIndex to: lastIndex [
-	"Collect only the elements inside the index range."
-	| result |
-	result := OrderedCollection new.
-	self doWithIndex: [ :each :index |
-		( index between: firstIndex and: lastIndex )
-			ifTrue: [ result add: ( aBlock value: each ) ] ].
-	^ result
+	"Collect only the elements inside the index range, in the mirroring local species."
+	^ self prcLocalSpecies streamContents: [ :stream |
+		self doWithIndex: [ :each :index |
+			( index between: firstIndex and: lastIndex )
+				ifTrue: [ stream nextPut: ( aBlock value: each ) ] ] ]
 ]
 
 { #category : 'collecting' }
@@ -353,8 +349,10 @@ PRCRemoteCollection >> first [
 
 { #category : 'collecting' }
 PRCRemoteCollection >> flatCollect: aBlock [
-	"Flatten one level into a local collection; use flatCollect:as: for another species."
-	^ self flatCollect: aBlock as: OrderedCollection
+	"Flatten one level into the mirroring local species; use flatCollect:as: for another species."
+	^ self prcLocalSpecies streamContents: [ :stream |
+		self do: [ :each |
+			( aBlock value: each ) do: [ :inner | stream nextPut: inner ] ] ]
 ]
 
 { #category : 'collecting' }
@@ -394,7 +392,7 @@ PRCRemoteCollection >> gather: aBlock [
 
 { #category : 'collecting' }
 PRCRemoteCollection >> groupByRuns: aBlock [
-	"Answer consecutive runs of elements that evaluate to the same key, as local Arrays."
+	"Answer consecutive runs of elements that evaluate to the same key, in the mirroring local species."
 	| runs current previous started |
 	runs := OrderedCollection new.
 	current := OrderedCollection new.
@@ -403,23 +401,27 @@ PRCRemoteCollection >> groupByRuns: aBlock [
 		| key |
 		key := aBlock value: each.
 		( started and: [ key ~= previous ] ) ifTrue: [
-			runs add: current asArray.
+			runs add: current.
 			current := OrderedCollection new ].
 		current add: each.
 		previous := key.
 		started := true ].
-	current isEmpty ifFalse: [ runs add: current asArray ].
-	^ runs
+	current isEmpty ifFalse: [ runs add: current ].
+	^ self prcLocalCollectionFrom:
+		( runs collect: [ :run | self prcLocalCollectionFrom: run ] )
 ]
 
 { #category : 'collecting' }
 PRCRemoteCollection >> groupedBy: aBlock [
-	"Answer a local OrderedDictionary of keys to local OrderedCollections of elements."
+	"Answer a local OrderedDictionary of keys to collections of elements in the mirroring local species."
 	| groups |
 	groups := OrderedDictionary new.
 	self do: [ :each |
 		( groups at: ( aBlock value: each ) ifAbsentPut: [ OrderedCollection new ] )
 			add: each ].
+	self prcLocalSpecies == OrderedCollection ifFalse: [
+		groups associationsDo: [ :association |
+			association value: ( self prcLocalCollectionFrom: association value ) ] ].
 	^ groups
 ]
 
@@ -442,7 +444,7 @@ PRCRemoteCollection >> groupsOf: n atATimeCollect: aBlock [
 				ifTrue: [ aBlock value: group asArray ]
 				ifFalse: [ aBlock valueWithArguments: group asArray ] ).
 			group := OrderedCollection new ] ].
-	^ result
+	^ self prcLocalCollectionFrom: result
 ]
 
 { #category : 'enumerating' }
@@ -562,7 +564,7 @@ PRCRemoteCollection >> overlappingPairsCollect: aBlock [
 		started ifTrue: [ result add: ( aBlock value: previous value: each ) ].
 		previous := each.
 		started := true ].
-	^ result
+	^ self prcLocalCollectionFrom: result
 ]
 
 { #category : 'enumerating' }
@@ -603,7 +605,7 @@ PRCRemoteCollection >> pairsCollect: aBlock [
 				result add: ( aBlock value: previous value: each ).
 				started := false ]
 			ifFalse: [ previous := each. started := true ] ].
-	^ result
+	^ self prcLocalCollectionFrom: result
 ]
 
 { #category : 'enumerating' }
@@ -620,7 +622,7 @@ PRCRemoteCollection >> pairsDo: aBlock [
 
 { #category : 'collecting' }
 PRCRemoteCollection >> piecesCutWhere: aBinaryBlock [
-	"Cut the receiver where the block is true for adjacent elements; answer local Arrays of pieces."
+	"Cut the receiver where the block is true for adjacent elements; answer pieces in the mirroring local species."
 	| pieces current previous started |
 	pieces := OrderedCollection new.
 	current := OrderedCollection new.
@@ -628,13 +630,14 @@ PRCRemoteCollection >> piecesCutWhere: aBinaryBlock [
 	self do: [ :each |
 		started ifTrue: [
 			( aBinaryBlock value: previous value: each ) ifTrue: [
-				pieces add: current asArray.
+				pieces add: current.
 				current := OrderedCollection new ] ].
 		current add: each.
 		previous := each.
 		started := true ].
-	current isEmpty ifFalse: [ pieces add: current asArray ].
-	^ pieces
+	current isEmpty ifFalse: [ pieces add: current ].
+	^ self prcLocalCollectionFrom:
+		( pieces collect: [ :piece | self prcLocalCollectionFrom: piece ] )
 ]
 
 { #category : 'enumerating' }
@@ -652,9 +655,28 @@ PRCRemoteCollection >> prcInitializeOn: aConnection reference: aReference [
 ]
 
 { #category : 'paging' }
-PRCRemoteCollection >> prcLocalArray [
-	"Materialize the remote elements into a local Array. Use it when a method needs random access or to zip against another collection: paging keeps round trips proportional to pages, not elements."
-	^ Array streamContents: [ :stream | self do: [ :each | stream nextPut: each ] ]
+PRCRemoteCollection >> prcLocalCollection [
+	"Materialize the remote elements into an instance of the mirroring local species. Use it when a method needs random access or to zip against another collection; paging keeps round trips proportional to pages, not elements."
+	^ self prcLocalSpecies streamContents: [ :stream |
+		self do: [ :each | stream nextPut: each ] ]
+]
+
+{ #category : 'paging' }
+PRCRemoteCollection >> prcLocalCollectionFrom: aCollection [
+	"Answer aCollection copied into the mirroring local species."
+	^ self prcLocalSpecies streamContents: [ :stream | stream nextPutAll: aCollection ]
+]
+
+{ #category : 'paging' }
+PRCRemoteCollection >> prcLocalSpecies [
+	"Answer the local class that mirrors the remote collection's own class. Only locally known sequenceable classes can be materialized with streamContents:, because other species need different constructors; anything else falls back to OrderedCollection."
+	| class |
+	class := [ Smalltalk globals at: self prcRemoteClassName asSymbol ifAbsent: [ nil ] ]
+		on: Error do: [ :ignored | nil ].
+	( class notNil and: [
+		class isBehavior and: [ class inheritsFrom: SequenceableCollection ] ] )
+			ifTrue: [ ^ class ].
+	^ OrderedCollection
 ]
 
 { #category : 'proxy' }
@@ -684,7 +706,7 @@ PRCRemoteCollection >> prcPageSize: anInteger [
 { #category : 'streams' }
 PRCRemoteCollection >> readStreamDo: aBlock [
 	"Evaluate aBlock with a read stream over a local snapshot of the remote elements."
-	^ self prcLocalArray readStreamDo: aBlock
+	^ self prcLocalCollection readStreamDo: aBlock
 ]
 
 { #category : 'folding' }
@@ -703,22 +725,20 @@ PRCRemoteCollection >> reduce: binaryBlock [
 { #category : 'folding' }
 PRCRemoteCollection >> reduceLeft: aBlock [
 	"Variadic left fold: materialize and delegate to the local implementation so multi-argument blocks behave exactly as they do locally."
-	^ self prcLocalArray reduceLeft: aBlock
+	^ self prcLocalCollection reduceLeft: aBlock
 ]
 
 { #category : 'folding' }
 PRCRemoteCollection >> reduceRight: aBlock [
 	"Variadic right fold: materialize and delegate to the local implementation."
-	^ self prcLocalArray reduceRight: aBlock
+	^ self prcLocalCollection reduceRight: aBlock
 ]
 
-{ #category : 'iterating' }
+{ #category : 'collecting' }
 PRCRemoteCollection >> reject: aBlock [
-	"Answer a local OrderedCollection of the elements that do not satisfy the block. The test runs in this image."
-	| result |
-	result := OrderedCollection new.
-	self do: [ :each | (aBlock value: each) ifFalse: [ result add: each ] ].
-	^ result
+	"Answer the elements that do not satisfy the block, in the local species that mirrors the remote class."
+	^ self prcLocalSpecies streamContents: [ :stream |
+		self do: [ :each | ( aBlock value: each ) ifFalse: [ stream nextPut: each ] ] ]
 ]
 
 { #category : 'collecting' }
@@ -775,7 +795,7 @@ PRCRemoteCollection >> reverseDo: aBlock [
 { #category : 'sorting' }
 PRCRemoteCollection >> reverseSortedAs: aSortBlockOrSymbol [
 	"Answer a local reverse-sorted SortedCollection over a snapshot."
-	^ self prcLocalArray reverseSortedAs: aSortBlockOrSymbol
+	^ self prcLocalCollection reverseSortedAs: aSortBlockOrSymbol
 ]
 
 { #category : 'enumerating' }
@@ -783,7 +803,7 @@ PRCRemoteCollection >> reverseWith: aCollection do: aBlock [
 	"Evaluate aBlock with corresponding elements of both collections, from the end."
 	| other index |
 	other := ( PRCRemoteObject isProxy: aCollection )
-		ifTrue: [ aCollection prcLocalArray ]
+		ifTrue: [ aCollection prcLocalCollection ]
 		ifFalse: [ aCollection ].
 	other size = self size ifFalse: [ SizeMismatch signal ].
 	index := self size.
@@ -804,13 +824,11 @@ PRCRemoteCollection >> reverseWithIndexDo: aBlock [
 	^ self
 ]
 
-{ #category : 'iterating' }
+{ #category : 'collecting' }
 PRCRemoteCollection >> select: aBlock [
-	"Answer a local OrderedCollection of the elements that satisfy the block. The test runs in this image."
-	| result |
-	result := OrderedCollection new.
-	self do: [ :each | (aBlock value: each) ifTrue: [ result add: each ] ].
-	^ result
+	"Answer the elements that satisfy the block, in the local species that mirrors the remote class."
+	^ self prcLocalSpecies streamContents: [ :stream |
+		self do: [ :each | ( aBlock value: each ) ifTrue: [ stream nextPut: each ] ] ]
 ]
 
 { #category : 'collecting' }
@@ -833,11 +851,9 @@ PRCRemoteCollection >> select: selectBlock thenDo: doBlock [
 { #category : 'enumerating' }
 PRCRemoteCollection >> selectEvery: aBlock [
 	"Select elements whose one-based index satisfies the block."
-	| result |
-	result := OrderedCollection new.
-	self doWithIndex: [ :each :index |
-		( aBlock value: index ) ifTrue: [ result add: each ] ].
-	^ result
+	^ self prcLocalSpecies streamContents: [ :stream |
+		self doWithIndex: [ :each :index |
+			( aBlock value: index ) ifTrue: [ stream nextPut: each ] ] ]
 ]
 
 { #category : 'accessing' }
@@ -855,14 +871,20 @@ PRCRemoteCollection >> sort: aSortBlock [
 
 { #category : 'sorting' }
 PRCRemoteCollection >> sorted: aSortBlock [
-	"Answer a locally sorted Array; the remote collection stays untouched."
-	^ self prcLocalArray sorted: aSortBlock
+	"Answer a locally sorted collection in the mirroring species; the remote collection stays untouched."
+	^ self prcLocalCollection sorted: aSortBlock
 ]
 
 { #category : 'sorting' }
 PRCRemoteCollection >> sortedAs: aSortBlockOrSymbol [
 	"Answer a local SortedCollection over a snapshot of the remote elements."
-	^ self prcLocalArray sortedAs: aSortBlockOrSymbol
+	^ self prcLocalCollection sortedAs: aSortBlockOrSymbol
+]
+
+{ #category : 'accessing' }
+PRCRemoteCollection >> species [
+	"Answer the local class that mirrors the remote collection's own class."
+	^ self prcLocalSpecies
 ]
 
 { #category : 'math' }
@@ -895,15 +917,15 @@ PRCRemoteCollection >> with: otherCollection collect: twoArgBlock [
 	"Collect the block results while pairing with otherCollection, snapshotted locally."
 	| other result index |
 	other := ( PRCRemoteObject isProxy: otherCollection )
-		ifTrue: [ otherCollection prcLocalArray ]
+		ifTrue: [ otherCollection prcLocalCollection ]
 		ifFalse: [ otherCollection ].
 	other size = self size ifFalse: [ SizeMismatch signal ].
-	result := OrderedCollection new: self size.
+	result := OrderedCollection new.
 	index := 0.
 	self do: [ :each |
 		index := index + 1.
 		result add: ( twoArgBlock value: each value: ( other at: index ) ) ].
-	^ result
+	^ self prcLocalCollectionFrom: result
 ]
 
 { #category : 'enumerating' }
@@ -911,7 +933,7 @@ PRCRemoteCollection >> with: otherCollection do: twoArgBlock [
 	"Evaluate twoArgBlock with corresponding elements. The other collection is snapshotted locally so pairs are zipped without a round trip per element."
 	| other index |
 	other := ( PRCRemoteObject isProxy: otherCollection )
-		ifTrue: [ otherCollection prcLocalArray ]
+		ifTrue: [ otherCollection prcLocalCollection ]
 		ifFalse: [ otherCollection ].
 	other size = self size ifFalse: [ SizeMismatch signal ].
 	index := 0.
@@ -924,11 +946,9 @@ PRCRemoteCollection >> with: otherCollection do: twoArgBlock [
 { #category : 'collecting' }
 PRCRemoteCollection >> withIndexCollect: aBlock [
 	"Collect the block results, passing each element and its one-based index."
-	| result |
-	result := OrderedCollection new.
-	self doWithIndex: [ :each :index |
-		result add: ( aBlock value: each value: index ) ].
-	^ result
+	^ self prcLocalSpecies streamContents: [ :stream |
+		self doWithIndex: [ :each :index |
+			stream nextPut: ( aBlock value: each value: index ) ] ]
 ]
 
 { #category : 'iterating' }
@@ -945,11 +965,9 @@ PRCRemoteCollection >> withIndexDo: aBlock [
 { #category : 'collecting' }
 PRCRemoteCollection >> withIndexSelect: aBlock [
 	"Keep the elements for which the block, given the element and its index, is true."
-	| result |
-	result := OrderedCollection new.
-	self doWithIndex: [ :each :index |
-		( aBlock value: each value: index ) ifTrue: [ result add: each ] ].
-	^ result
+	^ self prcLocalSpecies streamContents: [ :stream |
+		self doWithIndex: [ :each :index |
+			( aBlock value: each value: index ) ifTrue: [ stream nextPut: each ] ] ]
 ]
 
 { #category : 'streams' }

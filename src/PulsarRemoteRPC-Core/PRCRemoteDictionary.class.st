@@ -37,7 +37,7 @@ PRCRemoteDictionary class >> isDictionaryClassNamed: aString [
 
 { #category : 'proxy protocol' }
 PRCRemoteDictionary class >> proxyProtocolSelectors [
-	"Dictionary protocol plus the inherited collection combinators."
+	"Every local selector is proxy protocol: it shadows a message the remote collection could answer itself."
 	^ super proxyProtocolSelectors , #(add: associations associationsDo: at: at:ifAbsent: at:ifAbsentPut: at:ifPresent: at:put: collect: collect:thenReject: collect:thenSelect: doWithIndex: errorKeyNotFound: first includesKey: keys keysAndValuesDo: keysDo: last reject: reject:thenCollect: removeKey: removeKey:ifAbsent: reverseDo: select: select:thenCollect: values valuesDo: with:do: withIndexDo: )
 ]
 
@@ -200,6 +200,12 @@ PRCRemoteDictionary >> prcEntryPageFrom: start count: count [
 			with: ( self prcConnection objectFor: ( pair at: 1 ) )
 			with: ( self prcConnection objectFor: ( pair at: 2 ) ) ] ).
 	^ response
+]
+
+{ #category : 'paging' }
+PRCRemoteDictionary >> prcLocalSpecies [
+	"Answer the local class used when a dictionary traversal is materialized. A dictionary proxy enumerates values, so it has no sequenceable species to mirror."
+	^ OrderedCollection
 ]
 
 { #category : 'paging' }
