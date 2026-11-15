@@ -64,6 +64,12 @@ PRCRemoteObject >> allSelectorsToTestInMethodFinder [
 	^ connection invoke: self selector: #allSelectorsToTestInMethodFinder arguments: #(  )
 ]
 
+{ #category : 'converting' }
+PRCRemoteObject >> asPulsarInspectorModel [
+
+	^ PulsarInspectorModel on: self
+]
+
 { #category : 'inherited forwarding' }
 PRCRemoteObject >> become: anObject [
 

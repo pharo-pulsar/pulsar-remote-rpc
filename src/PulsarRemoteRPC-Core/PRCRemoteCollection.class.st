@@ -35,9 +35,28 @@ PRCRemoteCollection class >> isPagingClassNamed: aString [
 	^ aString = 'Array' or: [ aString = 'OrderedCollection' ]
 ]
 
-{ #category : 'accessing' }
+{ #category : 'proxy protocol' }
 PRCRemoteCollection class >> proxyProtocolSelectors [
-	^ super proxyProtocolSelectors , #(#allSatisfy: #anySatisfy: #at: #collect: #count: #detect: #detect:ifNone: #do: #do:separatedBy: #doWithIndex: #doesNotUnderstand: #first #ifEmpty: #ifEmpty:ifNotEmpty: #ifNotEmpty: #inject:into: #isEmpty #last #noneSatisfy: #notEmpty #reject: #reverseDo: #select: #size #with:do: #withIndexDo:)
+	"Every local selector is proxy protocol: it shadows a message the remote collection could answer itself."
+	^ #(addIfNotPresent:ifPresentDo: allPairsDo: allSatisfy: anySatisfy: asSortedCollection: at: at:ifAbsent: atRandom:weighting: atRandomWeighting: averageIfEmpty: collect: collect:as: collect:from:to: collect:into: collect:thenDo: collect:thenReject: collect:thenSelect: collectWithIndex: contains: count: detect: detect:ifFound: detect:ifFound:ifNone: detect:ifNone: detectIndex: detectIndex:ifNone: detectMax: detectMin: do: do:displayingProgress: do:displayingProgress:every: do:separatedBy: do:without: doWithIndex: doesNotUnderstand: fillFrom:with: findFirst: findLast: first flatCollect: flatCollect:as: flatCollectAsSet: fold: from:to:do: gather: groupByRuns: groupedBy: groupedBy:having: groupsOf:atATimeCollect: groupsOf:atATimeDo: ifEmpty: ifEmpty:ifNotEmpty: ifNotEmpty: inject:into: isEmpty isSortedBy: last max: maxValue: min: noneSatisfy: notEmpty overlappingPairsCollect: overlappingPairsDo: overlappingPairsWithIndexDo: pairsCollect: pairsDo: piecesCutWhere: piecesCutWhere:do: readStreamDo: reduce: reduceLeft: reduceRight: reject: reject:thenCollect: reject:thenDo: remove:ifAbsent: removeAllSuchThat: replace: reverseDo: reverseSortedAs: reverseWith:do: reverseWithIndexDo: select: select:thenCollect: select:thenDo: selectEvery: size sort: sorted: sortedAs: sum: sum:ifEmpty: sumNumbers: with:collect: with:do: withIndexCollect: withIndexDo: withIndexSelect: writeStreamDo: )
+]
+
+{ #category : 'accessing' }
+PRCRemoteCollection >> addIfNotPresent: anObject ifPresentDo: aBlock [
+	"Add anObject when absent, otherwise evaluate aBlock; the block stays here."
+	( self includes: anObject )
+		ifTrue: [ aBlock value ]
+		ifFalse: [ self add: anObject ].
+	^ anObject
+]
+
+{ #category : 'enumerating' }
+PRCRemoteCollection >> allPairsDo: twoArgBlock [
+	"Evaluate twoArgBlock with every ordered pair of elements."
+	| all |
+	all := self prcLocalArray.
+	all do: [ :first | all do: [ :second | twoArgBlock value: first value: second ] ].
+	^ self
 ]
 
 { #category : 'testing' }
@@ -54,6 +73,12 @@ PRCRemoteCollection >> anySatisfy: aBlock [
 	^ false
 ]
 
+{ #category : 'sorting' }
+PRCRemoteCollection >> asSortedCollection: aSortBlock [
+	"Answer a local SortedCollection over a snapshot."
+	^ self prcLocalArray asSortedCollection: aSortBlock
+]
+
 { #category : 'accessing' }
 PRCRemoteCollection >> at: anIndex [
 	"Fetch exactly one one-based item from the current target collection. A non-scalar item becomes a canonical proxy; this is a remote round trip."
@@ -63,6 +88,33 @@ PRCRemoteCollection >> at: anIndex [
 	^ (page at: 'items') first
 ]
 
+{ #category : 'accessing' }
+PRCRemoteCollection >> at: anIndex ifAbsent: aBlock [
+	"Answer the element at a one-based index; run aBlock when the index is out of range. The block stays here."
+	( anIndex isInteger and: [ anIndex between: 1 and: self size ] )
+		ifFalse: [ ^ aBlock value ].
+	^ self at: anIndex
+]
+
+{ #category : 'sampling' }
+PRCRemoteCollection >> atRandom: aRandom weighting: aBlock [
+	"Weighted sampling needs every element; Pulsar keeps collection traversal local. Materialize a snapshot and sample it locally."
+	^ ShouldNotImplement signalFor: #atRandom:weighting:
+]
+
+{ #category : 'sampling' }
+PRCRemoteCollection >> atRandomWeighting: aBlock [
+	"Weighted sampling needs every element; materialize a snapshot and sample it locally."
+	^ ShouldNotImplement signalFor: #atRandomWeighting:
+]
+
+{ #category : 'math' }
+PRCRemoteCollection >> averageIfEmpty: aBlock [
+	"Answer the average of the elements, or the block result when empty."
+	self ifEmpty: [ ^ aBlock value ].
+	^ self average
+]
+
 { #category : 'iterating' }
 PRCRemoteCollection >> collect: aBlock [
 	"Map every element of the remote collection through a block in this image; the answer is a local OrderedCollection. Elements stream in pages and the block never crosses the wire."
@@ -70,6 +122,64 @@ PRCRemoteCollection >> collect: aBlock [
 	result := OrderedCollection new.
 	self do: [ :each | result add: (aBlock value: each) ].
 	^ result
+]
+
+{ #category : 'collecting' }
+PRCRemoteCollection >> collect: aBlock as: aClass [
+	"Collect into a local instance of aClass, like Collection>>collect:as:."
+	| result |
+	result := aClass new: self size.
+	self do: [ :each | result add: ( aBlock value: each ) ].
+	^ result
+]
+
+{ #category : 'collecting' }
+PRCRemoteCollection >> collect: aBlock from: firstIndex to: lastIndex [
+	"Collect only the elements inside the index range."
+	| result |
+	result := OrderedCollection new.
+	self doWithIndex: [ :each :index |
+		( index between: firstIndex and: lastIndex )
+			ifTrue: [ result add: ( aBlock value: each ) ] ].
+	^ result
+]
+
+{ #category : 'collecting' }
+PRCRemoteCollection >> collect: aBlock into: aCollection [
+	"Fill aCollection with the block results and answer it."
+	self do: [ :each | aCollection add: ( aBlock value: each ) ].
+	^ aCollection
+]
+
+{ #category : 'collecting' }
+PRCRemoteCollection >> collect: collectBlock thenDo: doBlock [
+	"Evaluate doBlock with each collected value; no intermediate collection."
+	self do: [ :each | doBlock value: ( collectBlock value: each ) ].
+	^ self
+]
+
+{ #category : 'collecting' }
+PRCRemoteCollection >> collect: collectBlock thenReject: rejectBlock [
+	"Collect first, then drop the collected values that satisfy rejectBlock."
+	^ ( self collect: collectBlock ) reject: rejectBlock
+]
+
+{ #category : 'collecting' }
+PRCRemoteCollection >> collect: collectBlock thenSelect: selectBlock [
+	"Collect first, then keep the collected values that satisfy selectBlock."
+	^ ( self collect: collectBlock ) select: selectBlock
+]
+
+{ #category : 'collecting' }
+PRCRemoteCollection >> collectWithIndex: aBlock [
+	"Alias of withIndexCollect:."
+	^ self withIndexCollect: aBlock
+]
+
+{ #category : 'enumerating' }
+PRCRemoteCollection >> contains: aBlock [
+	"For compatibility; prefer anySatisfy:."
+	^ self anySatisfy: aBlock
 ]
 
 { #category : 'iterating' }
@@ -86,11 +196,67 @@ PRCRemoteCollection >> detect: aBlock [
 	^ self detect: aBlock ifNone: [ self error: 'No matching element' ]
 ]
 
+{ #category : 'enumerating' }
+PRCRemoteCollection >> detect: aBlock ifFound: foundBlock [
+	"Cull the first matching element into foundBlock and answer self, like a local collection."
+	self do: [ :each |
+		( aBlock value: each ) ifTrue: [ foundBlock cull: each. ^ self ] ].
+	^ self
+]
+
+{ #category : 'enumerating' }
+PRCRemoteCollection >> detect: aBlock ifFound: foundBlock ifNone: noneBlock [
+	"Cull the first matching element into foundBlock, or answer noneBlock."
+	self do: [ :each |
+		( aBlock value: each ) ifTrue: [ ^ foundBlock cull: each ] ].
+	^ noneBlock value
+]
+
 { #category : 'iterating' }
 PRCRemoteCollection >> detect: aBlock ifNone: noneBlock [
 	"Answer the first element satisfying the block, stopping the traversal at once. The test runs in this image."
 	self do: [ :each | (aBlock value: each) ifTrue: [ ^ each ] ].
 	^ noneBlock value
+]
+
+{ #category : 'enumerating' }
+PRCRemoteCollection >> detectIndex: aBlock [
+	"Answer the index of the first matching element; raise NotFound when nothing matches."
+	^ self detectIndex: aBlock ifNone: [ NotFound signalFor: aBlock ]
+]
+
+{ #category : 'enumerating' }
+PRCRemoteCollection >> detectIndex: aBlock ifNone: noneBlock [
+	"Answer the index of the first matching element, or the block result."
+	self doWithIndex: [ :each :index |
+		( aBlock value: each ) ifTrue: [ ^ index ] ].
+	^ noneBlock value
+]
+
+{ #category : 'enumerating' }
+PRCRemoteCollection >> detectMax: aBlock [
+	"Answer the element whose computed value is highest, or nil when empty."
+	| best bestValue started |
+	started := false.
+	self do: [ :each |
+		| value |
+		value := aBlock value: each.
+		( started and: [ value <= bestValue ] )
+			ifFalse: [ best := each. bestValue := value. started := true ] ].
+	^ best
+]
+
+{ #category : 'enumerating' }
+PRCRemoteCollection >> detectMin: aBlock [
+	"Answer the element whose computed value is lowest, or nil when empty."
+	| best bestValue started |
+	started := false.
+	self do: [ :each |
+		| value |
+		value := aBlock value: each.
+		( started and: [ value >= bestValue ] )
+			ifFalse: [ best := each. bestValue := value. started := true ] ].
+	^ best
 ]
 
 { #category : 'iterating' }
@@ -106,6 +272,18 @@ PRCRemoteCollection >> do: aBlock [
 	^ self
 ]
 
+{ #category : 'progress' }
+PRCRemoteCollection >> do: aBlock displayingProgress: aStringOrBlock [
+	"Progress display is a local UI concern; enumerate with do: and drive your own progress indicator."
+	^ ShouldNotImplement signalFor: #do:displayingProgress:
+]
+
+{ #category : 'progress' }
+PRCRemoteCollection >> do: aBlock displayingProgress: aStringOrBlock every: milliseconds [
+	"Progress display is a local UI concern; enumerate with do: and drive your own progress indicator."
+	^ ShouldNotImplement signalFor: #do:displayingProgress:every:
+]
+
 { #category : 'iterating' }
 PRCRemoteCollection >> do: aBlock separatedBy: separationBlock [
 	"Evaluate the separator between elements, never before the first nor after the last."
@@ -116,6 +294,13 @@ PRCRemoteCollection >> do: aBlock separatedBy: separationBlock [
 			ifTrue: [ first := false ]
 			ifFalse: [ separationBlock value ].
 		aBlock value: each ]
+]
+
+{ #category : 'enumerating' }
+PRCRemoteCollection >> do: aBlock without: anItem [
+	"Evaluate aBlock for the elements that are not equal to anItem."
+	self do: [ :each | anItem = each ifFalse: [ aBlock value: each ] ].
+	^ self
 ]
 
 { #category : 'iterating' }
@@ -135,10 +320,144 @@ PRCRemoteCollection >> doesNotUnderstand: aMessage [
 ]
 
 { #category : 'accessing' }
+PRCRemoteCollection >> fillFrom: aCollection with: aBlock [
+	"Filling writes into the receiver. Collect locally (collect:as:) and forward explicit writes instead."
+	^ ShouldNotImplement signalFor: #fillFrom:with:
+]
+
+{ #category : 'enumerating' }
+PRCRemoteCollection >> findFirst: aBlock [
+	"Answer the one-based index of the first element satisfying the block, or 0."
+	self doWithIndex: [ :each :index |
+		( aBlock value: each ) ifTrue: [ ^ index ] ].
+	^ 0
+]
+
+{ #category : 'enumerating' }
+PRCRemoteCollection >> findLast: aBlock [
+	"Answer the one-based index of the last element satisfying the block, or 0."
+	| index |
+	index := self size.
+	self reverseDo: [ :each |
+		( aBlock value: each ) ifTrue: [ ^ index ].
+		index := index - 1 ].
+	^ 0
+]
+
+{ #category : 'accessing' }
 PRCRemoteCollection >> first [
 	"Answer the current first item, or fail when the target collection is empty."
 	self isEmpty ifTrue: [ self error: 'Cannot answer the first element of an empty collection' ].
 	^ self at: 1
+]
+
+{ #category : 'collecting' }
+PRCRemoteCollection >> flatCollect: aBlock [
+	"Flatten one level into a local collection; use flatCollect:as: for another species."
+	^ self flatCollect: aBlock as: OrderedCollection
+]
+
+{ #category : 'collecting' }
+PRCRemoteCollection >> flatCollect: aBlock as: aClass [
+	"Evaluate aBlock per element, flatten one level, and collect into aClass."
+	| result |
+	result := OrderedCollection new: self size.
+	self do: [ :each |
+		( aBlock value: each ) do: [ :inner | result add: inner ] ].
+	^ aClass withAll: result
+]
+
+{ #category : 'collecting' }
+PRCRemoteCollection >> flatCollectAsSet: aBlock [
+	^ self flatCollect: aBlock as: Set
+]
+
+{ #category : 'folding' }
+PRCRemoteCollection >> fold: binaryBlock [
+	"Alias of reduce:."
+	^ self reduce: binaryBlock
+]
+
+{ #category : 'enumerating' }
+PRCRemoteCollection >> from: start to: stop do: aBlock [
+	"Evaluate aBlock for the elements inside the index range."
+	self doWithIndex: [ :each :index |
+		( index between: start and: stop ) ifTrue: [ aBlock value: each ] ].
+	^ self
+]
+
+{ #category : 'enumerating' }
+PRCRemoteCollection >> gather: aBlock [
+	"Compatibility alias of flatCollect:."
+	^ self flatCollect: aBlock
+]
+
+{ #category : 'collecting' }
+PRCRemoteCollection >> groupByRuns: aBlock [
+	"Answer consecutive runs of elements that evaluate to the same key, as local Arrays."
+	| runs current previous started |
+	runs := OrderedCollection new.
+	current := OrderedCollection new.
+	started := false.
+	self do: [ :each |
+		| key |
+		key := aBlock value: each.
+		( started and: [ key ~= previous ] ) ifTrue: [
+			runs add: current asArray.
+			current := OrderedCollection new ].
+		current add: each.
+		previous := key.
+		started := true ].
+	current isEmpty ifFalse: [ runs add: current asArray ].
+	^ runs
+]
+
+{ #category : 'collecting' }
+PRCRemoteCollection >> groupedBy: aBlock [
+	"Answer a local OrderedDictionary of keys to local OrderedCollections of elements."
+	| groups |
+	groups := OrderedDictionary new.
+	self do: [ :each |
+		( groups at: ( aBlock value: each ) ifAbsentPut: [ OrderedCollection new ] )
+			add: each ].
+	^ groups
+]
+
+{ #category : 'collecting' }
+PRCRemoteCollection >> groupedBy: aBlock having: aSelectionBlock [
+	"Answer the groups whose local collection satisfies aSelectionBlock."
+	^ ( self groupedBy: aBlock ) select: aSelectionBlock
+]
+
+{ #category : 'collecting' }
+PRCRemoteCollection >> groupsOf: n atATimeCollect: aBlock [
+	"Collect the block results for elements taken n at a time, ignoring leftovers."
+	| result group |
+	result := OrderedCollection new.
+	group := OrderedCollection new.
+	self do: [ :each |
+		group add: each.
+		group size = n ifTrue: [
+			result add: ( aBlock numArgs = 1
+				ifTrue: [ aBlock value: group asArray ]
+				ifFalse: [ aBlock valueWithArguments: group asArray ] ).
+			group := OrderedCollection new ] ].
+	^ result
+]
+
+{ #category : 'enumerating' }
+PRCRemoteCollection >> groupsOf: n atATimeDo: aBlock [
+	"Evaluate aBlock with elements taken n at a time, ignoring leftovers. A one-argument block receives an Array."
+	| group |
+	group := OrderedCollection new.
+	self do: [ :each |
+		group add: each.
+		group size = n ifTrue: [
+			aBlock numArgs = 1
+				ifTrue: [ aBlock value: group asArray ]
+				ifFalse: [ aBlock valueWithArguments: group asArray ].
+			group := OrderedCollection new ] ].
+	^ self
 ]
 
 { #category : 'testing' }
@@ -177,11 +496,50 @@ PRCRemoteCollection >> isEmpty [
 	^ self size = 0
 ]
 
+{ #category : 'enumerating' }
+PRCRemoteCollection >> isSortedBy: aBlock [
+	"Answer whether consecutive elements satisfy the comparison block."
+	| previous started |
+	started := false.
+	self do: [ :each |
+		started ifTrue: [
+			( aBlock value: previous value: each ) ifFalse: [ ^ false ] ].
+		previous := each.
+		started := true ].
+	^ true
+]
+
 { #category : 'accessing' }
 PRCRemoteCollection >> last [
 	"Answer the current last item, or fail when the target collection is empty."
 	self isEmpty ifTrue: [ self error: 'Cannot answer the last element of an empty collection' ].
 	^ self at: self size
+]
+
+{ #category : 'math' }
+PRCRemoteCollection >> max: aSelectorOrOneArgBlock [
+	"Answer the maximum of the computed values, like SequenceableCollection."
+	^ ( self collect: aSelectorOrOneArgBlock ) max
+]
+
+{ #category : 'math' }
+PRCRemoteCollection >> maxValue: aBlock [
+	"Answer the highest computed value, or raise on an empty receiver."
+	| best started |
+	started := false.
+	self do: [ :each |
+		| value |
+		value := aBlock value: each.
+		best := started ifTrue: [ best max: value ] ifFalse: [ value ].
+		started := true ].
+	started ifFalse: [ ^ Error signal: 'Cannot compute maxValue: of an empty collection' ].
+	^ best
+]
+
+{ #category : 'math' }
+PRCRemoteCollection >> min: aSelectorOrOneArgBlock [
+	"Answer the minimum of the computed values, like SequenceableCollection."
+	^ ( self collect: aSelectorOrOneArgBlock ) min
 ]
 
 { #category : 'testing' }
@@ -194,11 +552,109 @@ PRCRemoteCollection >> notEmpty [
 	^ self size > 0
 ]
 
+{ #category : 'collecting' }
+PRCRemoteCollection >> overlappingPairsCollect: aBlock [
+	"Collect the block results for each adjacent pair."
+	| result previous started |
+	result := OrderedCollection new.
+	started := false.
+	self do: [ :each |
+		started ifTrue: [ result add: ( aBlock value: previous value: each ) ].
+		previous := each.
+		started := true ].
+	^ result
+]
+
+{ #category : 'enumerating' }
+PRCRemoteCollection >> overlappingPairsDo: aBlock [
+	"Evaluate aBlock with each adjacent pair of elements."
+	| previous started |
+	started := false.
+	self do: [ :each |
+		started ifTrue: [ aBlock value: previous value: each ].
+		previous := each.
+		started := true ].
+	^ self
+]
+
+{ #category : 'enumerating' }
+PRCRemoteCollection >> overlappingPairsWithIndexDo: aBlock [
+	"Evaluate aBlock with each adjacent pair and the one-based pair index."
+	| previous started index |
+	started := false.
+	index := 0.
+	self do: [ :each |
+		started ifTrue: [ aBlock value: previous value: each value: index ].
+		previous := each.
+		started := true.
+		index := index + 1 ].
+	^ self
+]
+
+{ #category : 'collecting' }
+PRCRemoteCollection >> pairsCollect: aBlock [
+	"Collect the block results for elements taken two at a time; an odd last element is ignored."
+	| result previous started |
+	result := OrderedCollection new.
+	started := false.
+	self do: [ :each |
+		started
+			ifTrue: [
+				result add: ( aBlock value: previous value: each ).
+				started := false ]
+			ifFalse: [ previous := each. started := true ] ].
+	^ result
+]
+
+{ #category : 'enumerating' }
+PRCRemoteCollection >> pairsDo: aBlock [
+	"Evaluate aBlock with elements taken two at a time; an odd last element is ignored."
+	| previous started |
+	started := false.
+	self do: [ :each |
+		started
+			ifTrue: [ aBlock value: previous value: each. started := false ]
+			ifFalse: [ previous := each. started := true ] ].
+	^ self
+]
+
+{ #category : 'collecting' }
+PRCRemoteCollection >> piecesCutWhere: aBinaryBlock [
+	"Cut the receiver where the block is true for adjacent elements; answer local Arrays of pieces."
+	| pieces current previous started |
+	pieces := OrderedCollection new.
+	current := OrderedCollection new.
+	started := false.
+	self do: [ :each |
+		started ifTrue: [
+			( aBinaryBlock value: previous value: each ) ifTrue: [
+				pieces add: current asArray.
+				current := OrderedCollection new ] ].
+		current add: each.
+		previous := each.
+		started := true ].
+	current isEmpty ifFalse: [ pieces add: current asArray ].
+	^ pieces
+]
+
+{ #category : 'enumerating' }
+PRCRemoteCollection >> piecesCutWhere: aBinaryBlock do: pieceBlock [
+	"Evaluate pieceBlock with each piece produced by cutting at adjacent-element boundaries."
+	( self piecesCutWhere: aBinaryBlock ) do: [ :piece | pieceBlock value: piece ].
+	^ self
+]
+
 { #category : 'initializing' }
 PRCRemoteCollection >> prcInitializeOn: aConnection reference: aReference [
 	super prcInitializeOn: aConnection reference: aReference.
 	pageSize := 128.
 	^ self
+]
+
+{ #category : 'paging' }
+PRCRemoteCollection >> prcLocalArray [
+	"Materialize the remote elements into a local Array. Use it when a method needs random access or to zip against another collection: paging keeps round trips proportional to pages, not elements."
+	^ Array streamContents: [ :stream | self do: [ :each | stream nextPut: each ] ]
 ]
 
 { #category : 'proxy' }
@@ -225,6 +681,37 @@ PRCRemoteCollection >> prcPageSize: anInteger [
 	pageSize := anInteger
 ]
 
+{ #category : 'streams' }
+PRCRemoteCollection >> readStreamDo: aBlock [
+	"Evaluate aBlock with a read stream over a local snapshot of the remote elements."
+	^ self prcLocalArray readStreamDo: aBlock
+]
+
+{ #category : 'folding' }
+PRCRemoteCollection >> reduce: binaryBlock [
+	"Left fold seeded with the first element. An empty receiver raises here, not on the peer."
+	| result started |
+	started := false.
+	self do: [ :each |
+		started
+			ifTrue: [ result := binaryBlock value: result value: each ]
+			ifFalse: [ result := each. started := true ] ].
+	started ifFalse: [ ^ Error signal: 'Cannot reduce an empty collection' ].
+	^ result
+]
+
+{ #category : 'folding' }
+PRCRemoteCollection >> reduceLeft: aBlock [
+	"Variadic left fold: materialize and delegate to the local implementation so multi-argument blocks behave exactly as they do locally."
+	^ self prcLocalArray reduceLeft: aBlock
+]
+
+{ #category : 'folding' }
+PRCRemoteCollection >> reduceRight: aBlock [
+	"Variadic right fold: materialize and delegate to the local implementation."
+	^ self prcLocalArray reduceRight: aBlock
+]
+
 { #category : 'iterating' }
 PRCRemoteCollection >> reject: aBlock [
 	"Answer a local OrderedCollection of the elements that do not satisfy the block. The test runs in this image."
@@ -232,6 +719,42 @@ PRCRemoteCollection >> reject: aBlock [
 	result := OrderedCollection new.
 	self do: [ :each | (aBlock value: each) ifFalse: [ result add: each ] ].
 	^ result
+]
+
+{ #category : 'collecting' }
+PRCRemoteCollection >> reject: rejectBlock thenCollect: collectBlock [
+	"One pass: drop matching elements and collect the rest."
+	| result |
+	result := OrderedCollection new.
+	self do: [ :each |
+		( rejectBlock value: each ) ifFalse: [ result add: ( collectBlock value: each ) ] ].
+	^ result
+]
+
+{ #category : 'collecting' }
+PRCRemoteCollection >> reject: rejectBlock thenDo: doBlock [
+	"One pass: evaluate doBlock for the elements that are not rejected."
+	self do: [ :each | ( rejectBlock value: each ) ifFalse: [ doBlock value: each ] ].
+	^ self
+]
+
+{ #category : 'accessing' }
+PRCRemoteCollection >> remove: anObject ifAbsent: aBlock [
+	"Remove one occurrence on the peer, or answer the block result when absent."
+	( self includes: anObject ) ifFalse: [ ^ aBlock value ].
+	^ self remove: anObject
+]
+
+{ #category : 'accessing' }
+PRCRemoteCollection >> removeAllSuchThat: aBlock [
+	"Bulk removal by predicate would need a block on the peer. Remove selected elements explicitly instead."
+	^ ShouldNotImplement signalFor: #removeAllSuchThat:
+]
+
+{ #category : 'accessing' }
+PRCRemoteCollection >> replace: aBlock [
+	"Replacing elements in place would rewrite the peer collection through a block. Build a local replacement and forward explicit writes."
+	^ ShouldNotImplement signalFor: #replace:
 ]
 
 { #category : 'iterating' }
@@ -249,12 +772,71 @@ PRCRemoteCollection >> reverseDo: aBlock [
 	^ self
 ]
 
+{ #category : 'sorting' }
+PRCRemoteCollection >> reverseSortedAs: aSortBlockOrSymbol [
+	"Answer a local reverse-sorted SortedCollection over a snapshot."
+	^ self prcLocalArray reverseSortedAs: aSortBlockOrSymbol
+]
+
+{ #category : 'enumerating' }
+PRCRemoteCollection >> reverseWith: aCollection do: aBlock [
+	"Evaluate aBlock with corresponding elements of both collections, from the end."
+	| other index |
+	other := ( PRCRemoteObject isProxy: aCollection )
+		ifTrue: [ aCollection prcLocalArray ]
+		ifFalse: [ aCollection ].
+	other size = self size ifFalse: [ SizeMismatch signal ].
+	index := self size.
+	self reverseDo: [ :each |
+		aBlock value: each value: ( other at: index ).
+		index := index - 1 ].
+	^ self
+]
+
+{ #category : 'enumerating' }
+PRCRemoteCollection >> reverseWithIndexDo: aBlock [
+	"Evaluate aBlock with each element, from the end, and its one-based index."
+	| index |
+	index := self size.
+	self reverseDo: [ :each |
+		aBlock value: each value: index.
+		index := index - 1 ].
+	^ self
+]
+
 { #category : 'iterating' }
 PRCRemoteCollection >> select: aBlock [
 	"Answer a local OrderedCollection of the elements that satisfy the block. The test runs in this image."
 	| result |
 	result := OrderedCollection new.
 	self do: [ :each | (aBlock value: each) ifTrue: [ result add: each ] ].
+	^ result
+]
+
+{ #category : 'collecting' }
+PRCRemoteCollection >> select: selectBlock thenCollect: collectBlock [
+	"One pass: keep matching elements and collect their mapped values."
+	| result |
+	result := OrderedCollection new.
+	self do: [ :each |
+		( selectBlock value: each ) ifTrue: [ result add: ( collectBlock value: each ) ] ].
+	^ result
+]
+
+{ #category : 'collecting' }
+PRCRemoteCollection >> select: selectBlock thenDo: doBlock [
+	"One pass: evaluate doBlock for matching elements only."
+	self do: [ :each | ( selectBlock value: each ) ifTrue: [ doBlock value: each ] ].
+	^ self
+]
+
+{ #category : 'enumerating' }
+PRCRemoteCollection >> selectEvery: aBlock [
+	"Select elements whose one-based index satisfies the block."
+	| result |
+	result := OrderedCollection new.
+	self doWithIndex: [ :each :index |
+		( aBlock value: index ) ifTrue: [ result add: each ] ].
 	^ result
 ]
 
@@ -265,19 +847,88 @@ PRCRemoteCollection >> size [
 	^ self prcConnection invoke: self selector: #size arguments: #(  )
 ]
 
+{ #category : 'sorting' }
+PRCRemoteCollection >> sort: aSortBlock [
+	"Sorting in place would rewrite the peer collection through a block that cannot cross the wire. Sort a local snapshot instead."
+	^ ShouldNotImplement signalFor: #sort:
+]
+
+{ #category : 'sorting' }
+PRCRemoteCollection >> sorted: aSortBlock [
+	"Answer a locally sorted Array; the remote collection stays untouched."
+	^ self prcLocalArray sorted: aSortBlock
+]
+
+{ #category : 'sorting' }
+PRCRemoteCollection >> sortedAs: aSortBlockOrSymbol [
+	"Answer a local SortedCollection over a snapshot of the remote elements."
+	^ self prcLocalArray sortedAs: aSortBlockOrSymbol
+]
+
+{ #category : 'math' }
+PRCRemoteCollection >> sum: aBlock [
+	^ self sum: aBlock ifEmpty: [ 0 ]
+]
+
+{ #category : 'math' }
+PRCRemoteCollection >> sum: aBlock ifEmpty: anEmptySumBlock [
+	"Sum the computed values without assuming an additive zero exists."
+	| sum started |
+	started := false.
+	self do: [ :each |
+		| value |
+		value := aBlock value: each.
+		sum := started ifTrue: [ sum + value ] ifFalse: [ value ].
+		started := true ].
+	started ifFalse: [ ^ anEmptySumBlock value ].
+	^ sum
+]
+
+{ #category : 'math' }
+PRCRemoteCollection >> sumNumbers: aBlock [
+	"Sum the computed numbers with zero as the empty answer."
+	^ self inject: 0 into: [ :sum :each | sum + ( aBlock value: each ) ]
+]
+
+{ #category : 'collecting' }
+PRCRemoteCollection >> with: otherCollection collect: twoArgBlock [
+	"Collect the block results while pairing with otherCollection, snapshotted locally."
+	| other result index |
+	other := ( PRCRemoteObject isProxy: otherCollection )
+		ifTrue: [ otherCollection prcLocalArray ]
+		ifFalse: [ otherCollection ].
+	other size = self size ifFalse: [ SizeMismatch signal ].
+	result := OrderedCollection new: self size.
+	index := 0.
+	self do: [ :each |
+		index := index + 1.
+		result add: ( twoArgBlock value: each value: ( other at: index ) ) ].
+	^ result
+]
+
 { #category : 'enumerating' }
 PRCRemoteCollection >> with: otherCollection do: twoArgBlock [
-	"Evaluate twoArgBlock with corresponding elements from this collection and otherCollection."
+	"Evaluate twoArgBlock with corresponding elements. The other collection is snapshotted locally so pairs are zipped without a round trip per element."
+	| other index |
+	other := ( PRCRemoteObject isProxy: otherCollection )
+		ifTrue: [ otherCollection prcLocalArray ]
+		ifFalse: [ otherCollection ].
+	other size = self size ifFalse: [ SizeMismatch signal ].
+	index := 0.
+	self do: [ :each |
+		index := index + 1.
+		twoArgBlock value: each value: ( other at: index ) ].
+	^ self
+]
 
-	"(Array streamContents: [:stream | #(1 2 3) with: #(4 5 6) do: [:a :b | stream nextPut: (a + b)]]) >>> #(5 7 9)"
-	| size |
-	
-	size := self size.
-	otherCollection size = size ifFalse: [ SizeMismatch signal ].
-	1 to: size do: [ :index |
-		twoArgBlock 
-			value: (self at: index)
-			value: (otherCollection at: index) ]
+{ #category : 'collecting' }
+PRCRemoteCollection >> withIndexCollect: aBlock [
+	"Collect the block results, passing each element and its one-based index."
+	| result |
+	result := OrderedCollection new.
+	self doWithIndex: [ :each :index |
+		result add: ( aBlock value: each value: index ) ].
+	^ result
 ]
 
 { #category : 'iterating' }
@@ -289,4 +940,20 @@ PRCRemoteCollection >> withIndexDo: aBlock [
 	self do: [ :each |
 		index := index + 1.
 		aBlock value: each value: index ]
+]
+
+{ #category : 'collecting' }
+PRCRemoteCollection >> withIndexSelect: aBlock [
+	"Keep the elements for which the block, given the element and its index, is true."
+	| result |
+	result := OrderedCollection new.
+	self doWithIndex: [ :each :index |
+		( aBlock value: each value: index ) ifTrue: [ result add: each ] ].
+	^ result
+]
+
+{ #category : 'streams' }
+PRCRemoteCollection >> writeStreamDo: aBlock [
+	"Writing would rewrite the peer collection. Use readStreamDo: for a snapshot, or forward an explicit mutation."
+	^ ShouldNotImplement signalFor: #writeStreamDo:
 ]

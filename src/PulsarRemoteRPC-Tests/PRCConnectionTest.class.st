@@ -1194,6 +1194,76 @@ PRCConnectionTest >> testReferencesCannotCrossSessionsAndClearOnClose [
 	self should: [ client export: Object new ] raise: Error
 ]
 
+{ #category : 'tests - remote collection protocol' }
+PRCConnectionTest >> testRemoteCollectionBlockProtocolMatchesLocalResults [
+	| remote local |
+	server dispatcher register: 'protocolSequence' withSessionDo: [ :ignored :session |
+		session export: ( 1 to: 10 ) asArray ].
+	remote := client proxyFor: ( client call: 'protocolSequence' with: nil timeoutMilliseconds: 3000 ).
+	local := ( 1 to: 10 ) asArray.
+	self assert: ( remote fold: [ :a :b | a + b ] ) equals: ( local fold: [ :a :b | a + b ] ).
+	self assert: ( remote reduceLeft: [ :a :b | a - b ] ) equals: ( local reduceLeft: [ :a :b | a - b ] ).
+	self assert: ( remote reduceRight: [ :a :b | a - b ] ) equals: ( local reduceRight: [ :a :b | a - b ] ).
+	self assert: ( remote sum: [ :each | each * 2 ] ) equals: ( local sum: [ :each | each * 2 ] ).
+	self assert: ( remote detectMax: [ :each | each * -1 ] ) equals: ( local detectMax: [ :each | each * -1 ] ).
+	self assert: ( remote detect: [ :each | each > 3 ] ifFound: [ :each | each * 10 ] )
+		equals: ( local detect: [ :each | each > 3 ] ifFound: [ :each | each * 10 ] ).
+	self assert: ( remote select: [ :each | each odd ] thenCollect: [ :each | each * 10 ] ) asArray
+		equals: ( local select: [ :each | each odd ] thenCollect: [ :each | each * 10 ] ) asArray.
+	self assert: ( remote flatCollect: [ :each | Array with: each with: each * 10 ] ) asArray
+		equals: ( local flatCollect: [ :each | Array with: each with: each * 10 ] ) asArray.
+	self assert: ( remote collect: [ :each | each ] from: 3 to: 5 ) asArray
+		equals: ( local collect: [ :each | each ] from: 3 to: 5 ) asArray.
+	self assert: ( remote findLast: [ :each | each < 6 ] ) equals: ( local findLast: [ :each | each < 6 ] ).
+	self assert: ( remote overlappingPairsCollect: [ :a :b | a + b ] ) asArray
+		equals: ( local overlappingPairsCollect: [ :a :b | a + b ] ) asArray.
+	self assert: ( remote withIndexCollect: [ :each :index | each + index ] ) asArray
+		equals: ( local withIndexCollect: [ :each :index | each + index ] ) asArray.
+	self assert: ( remote groupsOf: 3 atATimeCollect: [ :a :b :c | a + b + c ] ) asArray
+		equals: ( local groupsOf: 3 atATimeCollect: [ :a :b :c | a + b + c ] ) asArray.
+	self assert: ( remote piecesCutWhere: [ :a :b | a = 3 and: [ b = 4 ] ] ) asArray
+		equals: ( local piecesCutWhere: [ :a :b | a = 3 and: [ b = 4 ] ] ) asArray.
+	self assert: ( remote groupByRuns: [ :each | each odd ] ) asArray
+		equals: ( local groupByRuns: [ :each | each odd ] ) asArray.
+	self assert: ( remote sorted: [ :a :b | a >= b ] ) asArray
+		equals: ( local sorted: [ :a :b | a >= b ] ) asArray.
+	self assert: ( remote readStreamDo: [ :stream | stream upToEnd ] ) asArray
+		equals: ( local readStreamDo: [ :stream | stream upToEnd ] ) asArray.
+	self assert: ( remote with: ( 10 to: 19 ) asArray collect: [ :a :b | a + b ] ) asArray
+		equals: ( local with: ( 10 to: 19 ) asArray collect: [ :a :b | a + b ] ) asArray
+]
+
+{ #category : 'tests - remote collection protocol' }
+PRCConnectionTest >> testRemoteCollectionBlockProtocolSpansPageBoundaries [
+	| remote pairs runs |
+	server dispatcher register: 'pagedProtocolSequence' withSessionDo: [ :ignored :session |
+		session export: ( 1 to: 10 ) asArray ].
+	remote := client proxyFor: ( client call: 'pagedProtocolSequence' with: nil timeoutMilliseconds: 3000 ).
+	remote prcPageSize: 2.
+	pairs := OrderedCollection new.
+	remote pairsDo: [ :a :b | pairs add: a -> b ].
+	self assert: pairs asArray equals: ( #( #( 1 2 ) #( 3 4 ) #( 5 6 ) #( 7 8 ) #( 9 10 ) ) collect: [ :each | each first -> each second ] ).
+	runs := remote groupByRuns: [ :each | each <= 3 ].
+	self assert: runs asArray equals: #( #( 1 2 3 ) #( 4 5 6 7 8 9 10 ) ).
+	self assert: ( remote overlappingPairsDo: [ :a :b | a + b ] ) == remote
+]
+
+{ #category : 'tests - remote collection protocol' }
+PRCConnectionTest >> testRemoteCollectionEmptyBlockSemantics [
+	| empty |
+	server dispatcher register: 'emptyProtocolSequence' withSessionDo: [ :ignored :session |
+		session export: #() ].
+	empty := client proxyFor: ( client call: 'emptyProtocolSequence' with: nil timeoutMilliseconds: 3000 ).
+	self should: [ empty fold: [ :a :b | a + b ] ] raise: Error.
+	self assert: ( empty detect: [ :each | true ] ifFound: [ :each | each ] ) == empty.
+	self assert: ( empty detectMax: [ :each | each ] ) isNil.
+	self assert: ( empty sum: [ :each | each ] ) equals: 0.
+	self assert: ( empty detectIndex: [ :each | true ] ifNone: [ 0 ] ) equals: 0.
+	self assert: ( empty at: 1 ifAbsent: [ 'none' ] ) equals: 'none'.
+	self assert: ( empty pairsCollect: [ :a :b | a + b ] ) isEmpty.
+	self assert: ( empty groupByRuns: [ :each | each ] ) isEmpty
+]
+
 { #category : 'Protocol (Protocol (tests) - 45 selector(s)) - 2 selector(s)' }
 PRCConnectionTest >> testRemoteCollectionEmptyIdentityAndEnumeration [
 	| empty ordered same indexSum seps |
@@ -1250,6 +1320,19 @@ PRCConnectionTest >> testRemoteCollectionForwardsNonBlockMessagesAndNestedItems 
 	inner := collection at: 1.
 	self assert: inner equals: (1 to: 2) asArray.
 	self assert: inner first equals: 1
+]
+
+{ #category : 'tests - remote collection protocol' }
+PRCConnectionTest >> testRemoteCollectionInPlaceOperationsAreRefused [
+	| remote |
+	server dispatcher register: 'inPlaceSequence' withSessionDo: [ :ignored :session |
+		session export: ( 1 to: 5 ) asArray ].
+	remote := client proxyFor: ( client call: 'inPlaceSequence' with: nil timeoutMilliseconds: 3000 ).
+	self should: [ remote sort: [ :a :b | a <= b ] ] raise: ShouldNotImplement.
+	self should: [ remote removeAllSuchThat: [ :each | each > 3 ] ] raise: ShouldNotImplement.
+	self should: [ remote replace: [ :each | each + 1 ] ] raise: ShouldNotImplement.
+	self should: [ remote writeStreamDo: [ :stream | stream nextPut: 1 ] ] raise: ShouldNotImplement.
+	self should: [ remote do: [ :each | each ] displayingProgress: 'working' ] raise: ShouldNotImplement
 ]
 
 { #category : 'Protocol (tests) - 44 selector(s)' }

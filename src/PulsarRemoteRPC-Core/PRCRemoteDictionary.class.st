@@ -37,7 +37,8 @@ PRCRemoteDictionary class >> isDictionaryClassNamed: aString [
 
 { #category : 'proxy protocol' }
 PRCRemoteDictionary class >> proxyProtocolSelectors [
-	^ super proxyProtocolSelectors , #( #add: #associations #associationsDo: #at: #at:ifAbsent: #at:ifAbsentPut: #at:ifPresent: #at:put: #collect: #errorKeyNotFound: #first #includesKey: #keys #keysAndValuesDo: #keysDo: #last #reject: #removeKey: #removeKey:ifAbsent: #reverseDo: #select: #values #valuesDo: #with:do: )
+	"Dictionary protocol plus the inherited collection combinators."
+	^ super proxyProtocolSelectors , #(add: associations associationsDo: at: at:ifAbsent: at:ifAbsentPut: at:ifPresent: at:put: collect: collect:thenReject: collect:thenSelect: doWithIndex: errorKeyNotFound: first includesKey: keys keysAndValuesDo: keysDo: last reject: reject:thenCollect: removeKey: removeKey:ifAbsent: reverseDo: select: select:thenCollect: values valuesDo: with:do: withIndexDo: )
 ]
 
 { #category : 'accessing' }
@@ -108,6 +109,18 @@ PRCRemoteDictionary >> collect: aBlock [
 	result := Dictionary new.
 	self keysAndValuesDo: [ :key :value | result at: key put: ( aBlock value: value ) ].
 	^ result
+]
+
+{ #category : 'mapping' }
+PRCRemoteDictionary >> collect: collectBlock thenReject: rejectBlock [
+	"Keep dictionary results: collect the values, then reject them."
+	^ ( self collect: collectBlock ) reject: rejectBlock
+]
+
+{ #category : 'mapping' }
+PRCRemoteDictionary >> collect: collectBlock thenSelect: selectBlock [
+	"Keep dictionary results: collect the values, then select them."
+	^ ( self collect: collectBlock ) select: selectBlock
 ]
 
 { #category : 'unsupported' }
@@ -227,6 +240,12 @@ PRCRemoteDictionary >> reject: aBlock [
 	^ result
 ]
 
+{ #category : 'mapping' }
+PRCRemoteDictionary >> reject: rejectBlock thenCollect: collectBlock [
+	"Keep dictionary results: reject entries by value, then map the rest."
+	^ ( self reject: rejectBlock ) collect: collectBlock
+]
+
 { #category : 'accessing' }
 PRCRemoteDictionary >> removeKey: aKey [
 	"Remove aKey on the peer and answer the removed value."
@@ -257,6 +276,12 @@ PRCRemoteDictionary >> select: aBlock [
 	self keysAndValuesDo: [ :key :value |
 		( aBlock value: value ) ifTrue: [ result at: key put: value ] ].
 	^ result
+]
+
+{ #category : 'mapping' }
+PRCRemoteDictionary >> select: selectBlock thenCollect: collectBlock [
+	"Keep dictionary results: select entries by value, then map their values."
+	^ ( self select: selectBlock ) collect: collectBlock
 ]
 
 { #category : 'collections' }
