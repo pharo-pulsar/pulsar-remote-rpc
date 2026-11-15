@@ -136,7 +136,7 @@ PRCConnection class >> onSocket: aSocket dispatcher: aDispatcher [
 { #category : 'accessing' }
 PRCConnection class >> protocolVersion [
 	"Source and object protocol must match exactly: peers reject any other version at hello."
-	^ 11
+	^ 12
 ]
 
 { #category : 'accessing' }
@@ -1533,7 +1533,7 @@ PRCConnection >> validateHelloVersion: hello [
 	 before a codec has been chosen, so the answer stays a plain boolean and the
 	 handshake failure is the caller's to signal."
 
-	^ hello notNil and: [ hello version = self class protocolVersion ]
+	^ hello isNotNil and: [ hello version = self class protocolVersion ]
 ]
 
 { #category : 'references' }
@@ -1550,7 +1550,10 @@ PRCConnection >> validateRemoteReferenceOwnership: aReference [
 	 cannot be one, and the message send says so better than a type test. What
 	 matters is that the stamps match this session and this peer."
 
-	self isRunning ifFalse: [ self error: 'RPC connection closed' ].
-	aReference sessionId = sessionId ifFalse: [ self error: 'Reference belongs to another RPC session' ].
-	aReference ownerId = remoteEndpointId ifFalse: [ self error: 'Reference is not owned by the peer' ]
+	self isRunning ifFalse: [ 
+		self error: 'RPC connection closed' ].
+	aReference sessionId = sessionId ifFalse: [ 
+		self error: 'Reference belongs to another RPC session' ].
+	aReference ownerId = remoteEndpointId ifFalse: [ 
+		self error: 'Reference is not owned by the peer' ]
 ]
