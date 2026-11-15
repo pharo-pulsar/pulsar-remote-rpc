@@ -45,12 +45,17 @@ PRCPendingCall >> debug: aBoolean [
 ]
 
 { #category : 'completion' }
-PRCPendingCall >> failWith: aMessage [
+PRCPendingCall >> failWith: anException [
+	"Complete this call with a failure. The payload is always an exception: the
+	 error that stopped a send, or a PRCRemoteError for a request this connection
+	 aborted (Canceled, ConnectionClosed) or that the peer answered. The waiters
+	 signal it, so the caller sees the failure as it was raised."
+
 	lock critical: [
-		completed ifFalse: [
-			failure := aMessage.
-			completed := true.
-			semaphore signal ] ]
+			completed ifFalse: [
+					failure := anException.
+					completed := true.
+					semaphore signal ] ]
 ]
 
 { #category : 'accessing' }
@@ -82,14 +87,12 @@ PRCPendingCall >> isDebug [
 { #category : 'waiting' }
 PRCPendingCall >> wait [
 	"Wait for a response or failure without a deadline. Debuggable calls stay pending while the peer keeps a live debug session suspended."
+
 	semaphore wait.
 	^ lock critical: [
-		completed ifFalse: [ self error: 'RPC call was interrupted' ].
-		failure ifNotNil: [
-			(failure isKindOf: Exception)
-				ifTrue: [ failure signal ]
-				ifFalse: [ self error: failure ] ].
-		value ]
+			  completed ifFalse: [ self error: 'RPC call was interrupted' ].
+			  failure ifNotNil: [ failure signal ].
+			  value ]
 ]
 
 { #category : 'waiting' }
@@ -97,12 +100,10 @@ PRCPendingCall >> waitForMilliseconds: milliseconds [
 	"Wait for a response or failure up to the specified timeout. PRCConnection
 	 removes a timed-out pending call and cancels queued work at the peer;
 	 an already running handler is not interrupted."
+
 	semaphore waitTimeoutMilliseconds: milliseconds.
 	^ lock critical: [
-		completed ifFalse: [ self error: 'RPC timeout' ].
-		failure ifNotNil: [
-			(failure isKindOf: Exception)
-				ifTrue: [ failure signal ]
-				ifFalse: [ self error: failure ] ].
-		value ]
+			  completed ifFalse: [ self error: 'RPC timeout' ].
+			  failure ifNotNil: [ failure signal ].
+			  value ]
 ]

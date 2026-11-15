@@ -266,8 +266,9 @@ PRCConnection >> call: methodName with: parameters timeoutMilliseconds: millisec
 PRCConnection >> cancelRequest: aCall [
 	"Stop queued work on the peer when possible. Running work is allowed to
 	 finish, but its response is discarded."
+
 	(self removePending: aCall) ifFalse: [ ^ false ].
-	aCall failWith: 'Canceled: RPC request canceled'.
+	aCall failWith: (PRCRemoteError localCode: 'Canceled' message: 'RPC request canceled').
 	self sendCancellationFor: aCall identifier.
 	^ true
 ]
@@ -302,27 +303,31 @@ PRCConnection >> close [
 { #category : 'private' }
 PRCConnection >> closeWithReason: reason [
 	"Change state and clear every session-owned root exactly once; destroy the socket to unblock reads and fail all pending callers outside stateLock. Live debug sessions are terminated so no debugged worker survives the connection. Run close callbacks only for a previously open session."
+
 	| outstanding wasOpen sessions |
 	sessions := stateLock critical: [
-		| values |
-		values := ( debugSessions ifNil: [ Dictionary new ] ) values asArray.
-		debugSessions := Dictionary new.
-		values ].
+			            | values |
+			            values := (debugSessions ifNil: [ Dictionary new ]) values asArray.
+			            debugSessions := Dictionary new.
+			            values ].
 	outstanding := stateLock critical: [
-		| values |
-		wasOpen := running.
-		running := false.
-		values := pending values asArray.
-		pending removeAll.
-		objectRegistry clear.
-		referenceTracker clear.
-		proxiesById removeAll.
-		values ].
+			               | values |
+			               wasOpen := running.
+			               running := false.
+			               values := pending values asArray.
+			               pending removeAll.
+			               objectRegistry clear.
+			               referenceTracker clear.
+			               proxiesById removeAll.
+			               values ].
 	socket destroy.
 	scheduler stop.
 	maintenanceWakeup signal.
-	sessions do: [ :each | [ each shutdown ] on: Error do: [ :ignored | nil ] ].
-	outstanding do: [ :call | call failWith: reason ].
+	sessions do: [ :each |
+			[ each shutdown ]
+				on: Error
+				do: [ :ignored | nil ] ].
+	outstanding do: [ :call | call failWith: (PRCRemoteError localCode: 'ConnectionClosed' message: reason) ].
 	wasOpen ifTrue: [ onClose ifNotNil: [ onClose value ] ]
 ]
 
@@ -1297,27 +1302,35 @@ PRCConnection >> request: methodName with: parameters lane: lane hold: holdMilli
 	 answering image to park its worker on failure. A debug request asks it to
 	 keep a live DebugSession instead, so a failure starts a session in its own
 	 process. Auto-debug marks top-level interactive calls when enabled."
+
 	| call identifier message effectiveDebug |
-	(#('interactive' 'bulk') includes: lane) ifFalse: [ self error: 'Invalid RPC request lane' ].
+	(#( 'interactive' 'bulk' ) includes: lane) ifFalse: [ self error: 'Invalid RPC request lane' ].
 	(debug == true or: [ debug == false ]) ifFalse: [ self error: 'Invalid RPC debug flag' ].
 	effectiveDebug := debug or: [ self shouldAutoDebugMethod: methodName lane: lane ].
 	call := PRCPendingCall new.
 	identifier := stateLock critical: [
-		running ifFalse: [ self error: 'RPC connection closed' ].
-		nextId := nextId + 1.
-		pending at: nextId put: call.
-		nextId ].
+			              running ifFalse: [ self error: 'RPC connection closed' ].
+			              nextId := nextId + 1.
+			              pending at: nextId put: call.
+			              nextId ].
 	call identifier: identifier.
 	call debug: effectiveDebug.
-	call autoDebug: ( debug == false and: [ effectiveDebug ] ).
-	message := PRCRequestMessage id: identifier method: methodName parameters: parameters
-		depth: scheduler outgoingDepth lane: lane hold: holdMilliseconds debug: effectiveDebug.
-	[ self send: message ] on: Error do: [ :error |
-		self removePending: call.
-		call failWith: error messageText.
-		error pass ].
+	call autoDebug: (debug == false and: [ effectiveDebug ]).
+	message := PRCRequestMessage
+		           id: identifier
+		           method: methodName
+		           parameters: parameters
+		           depth: scheduler outgoingDepth
+		           lane: lane
+		           hold: holdMilliseconds
+		           debug: effectiveDebug.
+	[ self send: message ]
+		on: Error
+		do: [ :error |
+				self removePending: call.
+				call failWith: error.
+				error pass ].
 	^ call
-
 ]
 
 { #category : 'private' }

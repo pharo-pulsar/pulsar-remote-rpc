@@ -70,6 +70,17 @@ PRCRemoteError class >> fromFailureMessage: aFailureMessage connection: aConnect
 
 ]
 
+{ #category : 'instance creation' }
+PRCRemoteError class >> localCode: aString message: aMessage [
+	"Build the failure this image raises for a call it aborted itself: a cancel, a
+	 closed session, a send that never reached the peer. It carries no failure
+	 locator, so remoteError, remoteContext and isHeld stay empty and only code and
+	 messageText are informative. The text follows the answer convention and is
+	 prefixed with its code, so a log line reads alike whichever side aborted."
+
+	^ self code: aString message: aString , ': ' , aMessage
+]
+
 { #category : 'accessing' }
 PRCRemoteError >> code [
 	^ code
