@@ -38,36 +38,52 @@ Class {
 
 { #category : 'lifecycle' }
 PRCServer >> acceptLoop [
-	"Accept sockets in the listener process; start each session separately so one handshake cannot block other clients. Remove sessions on close or handshake failure."
-	[ [ running ] whileTrue: [
-		| accepted admitted |
-		accepted := socket waitForAcceptFor: 1.
-		accepted ifNotNil: [
-			admitted := lock critical: [
-				acceptedCount >= maxSessions ifTrue: [ false ] ifFalse: [
-					acceptedCount := acceptedCount + 1.
-					true ] ].
-			admitted ifFalse: [ accepted destroy ] ifTrue: [
-			[ | session releaseSlot released |
-				released := false.
-				releaseSlot := [ lock critical: [
-					released ifFalse: [
-						released := true.
-						sessions remove: session ifAbsent: [ ].
-						acceptedCount := acceptedCount - 1 ] ] ].
-				[
-					session := PRCConnection onSocket: accepted dispatcher: dispatcher.
-					handlerLimits ifNotNil: [
-						session handlersInteractive: handlerLimits first
-							bulk: handlerLimits second queued: handlerLimits third
-							nested: handlerLimits fourth ].
-					session onClose: releaseSlot.
-					lock critical: [ sessions add: session ].
-					session start
-				] on: Error do: [ :error |
-					releaseSlot value.
-					accepted destroy ] ] forkAt: Processor userBackgroundPriority ] ] ] ]
+	"Accept sockets in the listener process; start each session separately so
+	 one handshake cannot block other clients. Remove sessions on close or
+	 handshake failure."
+
+	[
+		[ running ] whileTrue: [
+			| accepted admitted |
+			accepted := socket waitForAcceptFor: 1.
+			accepted ifNotNil: [
+				admitted := lock critical: [
+					acceptedCount >= maxSessions ifTrue: [ false ] ifFalse: [
+						acceptedCount := acceptedCount + 1.
+						true ] ].
+				admitted ifFalse: [ accepted destroy ] ifTrue: [
+					[ self admit: accepted ] forkAt: Processor userBackgroundPriority ] ] ] ]
 		on: Error do: [ :ignored | running ifTrue: [ running := false ] ]
+
+]
+
+{ #category : 'lifecycle' }
+PRCServer >> admit: acceptedSocket [
+	"Complete one session handshake in its own process. If the handshake fails,
+	 release the session slot and close the socket."
+
+	| session releaseSlot released |
+	released := false.
+	releaseSlot := [
+		lock critical: [
+			released ifFalse: [
+				released := true.
+				sessions remove: session ifAbsent: [ ].
+				acceptedCount := acceptedCount - 1 ] ] ].
+	[
+		session := PRCConnection onSocket: acceptedSocket dispatcher: dispatcher.
+		handlerLimits ifNotNil: [
+			session handlersInteractive: handlerLimits first
+				bulk: handlerLimits second
+				queued: handlerLimits third
+				nested: handlerLimits fourth ].
+		session onClose: releaseSlot.
+		lock critical: [ sessions add: session ].
+		session start
+	] on: Error do: [ :error |
+		releaseSlot value.
+		acceptedSocket destroy ]
+
 ]
 
 { #category : 'accessing' }

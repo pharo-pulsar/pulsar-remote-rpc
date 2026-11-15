@@ -10,10 +10,12 @@ Class {
 
 { #category : 'decoding' }
 PRCMessagePackCodec >> decode: bytes [
+
 	| stream value |
 	stream := bytes readStream.
 	value := self readFrom: stream depth: 0.
 	stream atEnd ifFalse: [ self error: 'Trailing MessagePack bytes' ].
+	(value isKindOf: Dictionary) ifTrue: [ (value includesKey: 't') ifTrue: [ ^ PRCWireMessage messageFromWireMap: value ] ].
 	^ value
 ]
 
@@ -120,29 +122,56 @@ PRCMessagePackCodec >> readUnsigned: count from: stream [
 
 { #category : 'encoding' }
 PRCMessagePackCodec >> write: value on: stream depth: depth [
+
 	depth >= 64 ifTrue: [ self error: 'MessagePack nesting limit exceeded' ].
-	value ifNil: [ stream nextPut: 16rC0. ^ self ].
-	value == true ifTrue: [ stream nextPut: 16rC3. ^ self ].
-	value == false ifTrue: [ stream nextPut: 16rC2. ^ self ].
+	value ifNil: [
+			stream nextPut: 16rC0.
+			^ self ].
+	value == true ifTrue: [
+			stream nextPut: 16rC3.
+			^ self ].
+	value == false ifTrue: [
+			stream nextPut: 16rC2.
+			^ self ].
 	value isInteger ifTrue: [ ^ self writeInteger: value on: stream ].
 	value isSymbol ifTrue: [ ^ self writeExtension: 1 bytes: value asString utf8Encoded on: stream ].
-	value isCharacter ifTrue: [ stream nextPut: 16rD6; nextPut: 2.
-		^ self writeUnsigned: value codePoint bytes: 4 on: stream ].
-	(value isKindOf: String) ifTrue: [ ^ self writeString: value on: stream ].
-	(value isKindOf: ByteArray) ifTrue: [ ^ self writeBinary: value on: stream ].
-	(value isKindOf: Float) ifTrue: [ stream nextPut: 16rCB. ^ self writeUnsigned: value asIEEE64BitWord bytes: 8 on: stream ].
-	(value isKindOf: Dictionary) ifTrue: [
-		self writeLength: value size fixLimit: 15 fixBase: 16r80 code16: 16rDE code32: 16rDF on: stream.
-		value keysAndValuesDo: [ :key :item |
-			(key isString or: [ key isSymbol ]) ifFalse: [ self error: 'RPC map keys must be strings' ].
-			self write: key asString on: stream depth: depth + 1.
-			self write: item on: stream depth: depth + 1 ].
-		^ self ].
-	((value isKindOf: Array) or: [ value isKindOf: OrderedCollection ]) ifTrue: [
-		self writeLength: value size fixLimit: 15 fixBase: 16r90 code16: 16rDC code32: 16rDD on: stream.
-		value do: [ :item | self write: item on: stream depth: depth + 1 ].
-		^ self ].
-	self error: 'Unsupported RPC value: ', value class name
+	value isCharacter ifTrue: [
+			stream
+				nextPut: 16rD6;
+				nextPut: 2.
+			^ self writeUnsigned: value codePoint bytes: 4 on: stream ].
+	( value isKindOf: String ) ifTrue: [ ^ self writeString: value on: stream ].
+	( value isKindOf: ByteArray ) ifTrue: [ ^ self writeBinary: value on: stream ].
+	( value isKindOf: Float ) ifTrue: [
+			stream nextPut: 16rCB.
+			^ self writeUnsigned: value asIEEE64BitWord bytes: 8 on: stream ].
+	( value isKindOf: Dictionary ) ifTrue: [
+			self
+				writeLength: value size
+				fixLimit: 15
+				fixBase: 16r80
+				code16: 16rDE
+				code32: 16rDF
+				on: stream.
+			value keysAndValuesDo: [ :key :item |
+					( key isString or: [ key isSymbol ] ) ifFalse: [ self error: 'RPC map keys must be strings' ].
+					self write: key asString on: stream depth: depth + 1.
+					self write: item on: stream depth: depth + 1 ].
+			^ self ].
+	( ( value isKindOf: Array ) or: [ value isKindOf: OrderedCollection ] ) ifTrue: [
+			self
+				writeLength: value size
+				fixLimit: 15
+				fixBase: 16r90
+				code16: 16rDC
+				code32: 16rDD
+				on: stream.
+			value do: [ :item | self write: item on: stream depth: depth + 1 ].
+			^ self ].
+	( value isKindOf: PRCWireObject ) ifTrue: [
+			^ self write: value asWireMap on: stream depth: depth ].
+	self error: 'Unsupported RPC value: ' , value class name
+
 ]
 
 { #category : 'encoding' }

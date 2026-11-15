@@ -61,6 +61,22 @@ PRCConnectionTest >> tearDown [
 ]
 
 { #category : 'tests' }
+PRCConnectionTest >> testApplicationFramesUseTheNegotiatedStonCodec [
+	"Both ends announce codec preferences in hello; STON wins and carries every application frame."
+
+	| frame value result |
+	frame := client instVarNamed: #frame.
+	self assert: frame codec class equals: PRCStonCodec.
+	value := Dictionary newFrom: {
+			         ('name' -> 'élève').
+			         ('blob' -> #[ 0 1 255 ]).
+			         ('symbol' -> #pinned).
+			         ('items' -> #( 1 2 3 )) }.
+	result := client call: 'echo' with: value timeoutMilliseconds: 3000.
+	self assert: result equals: value
+]
+
+{ #category : 'tests' }
 PRCConnectionTest >> testBulkHandlerDoesNotBlockInteractiveCall [
 	| entered gate bulk start elapsed |
 	entered := Semaphore new.
@@ -566,13 +582,38 @@ PRCConnectionTest >> testHandlerFailureHoldKeepsWorkerParkedUntilClientResumes [
 { #category : 'tests' }
 PRCConnectionTest >> testHelloVersionMustMatchTheProtocolVersion [
 	"A mixed-version peer must fail at hello instead of degrading later."
+
 	| current |
-	current := Dictionary newFrom: { 'kind' -> 'hello'. 'version' -> PRCConnection protocolVersion }.
+	current := PRCHelloMessage version: PRCConnection protocolVersion endpoint: 'peer' codecNames: #( 'msgpack' ).
 	self assert: ( client validateHelloVersion: current ).
-	self deny: ( client validateHelloVersion: ( Dictionary newFrom: { 'kind' -> 'hello'. 'version' -> ( PRCConnection protocolVersion - 1 ) } ) ).
-	self deny: ( client validateHelloVersion: ( Dictionary newFrom: { 'kind' -> 'hello' } ) ).
-	self deny: ( client validateHelloVersion: ( Dictionary newFrom: { 'kind' -> 'other'. 'version' -> PRCConnection protocolVersion } ) ).
+	self deny: ( client validateHelloVersion: ( PRCHelloMessage
+			 version: PRCConnection protocolVersion - 1
+			 endpoint: 'peer'
+			 codecNames: #( 'msgpack' ) ) ).
+	self deny: ( client validateHelloVersion: ( PRCHelloMessage version: nil endpoint: 'peer' codecNames: #(  ) ) ).
+	self deny: ( client validateHelloVersion: ( PRCHelloMessage fromWireMap: ( Dictionary newFrom: {
+			 ('kind' -> 'other').
+			 ('version' -> PRCConnection protocolVersion) } ) ) ).
 	self deny: ( client validateHelloVersion: nil )
+
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testHelloWithoutCodecAnnouncementKeepsMessagePack [
+	"A legacy hello names no codecs, so the frame must stay on the initial MessagePack codec."
+
+	| connection frame |
+	connection := PRCConnection new.
+	frame := PRCFrame new.
+	connection instVarNamed: #frame put: frame.
+	connection instVarNamed: #localEndpointId put: 'aaa'.
+	connection instVarNamed: #remoteEndpointId put: 'bbb'.
+	connection installNegotiatedCodec: ( PRCHelloMessage fromWireMap: ( Dictionary newFrom: {
+			 ('kind' -> 'hello').
+			 ('version' -> PRCConnection protocolVersion).
+			 ('endpoint' -> 'bbb') } ) ).
+	self assert: frame codec class equals: PRCMessagePackCodec
+
 ]
 
 { #category : 'tests' }

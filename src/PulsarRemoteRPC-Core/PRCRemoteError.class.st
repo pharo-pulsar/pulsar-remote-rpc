@@ -49,6 +49,27 @@ PRCRemoteError class >> code: aString message: aMessage failureId: anId owner: a
 		  yourself
 ]
 
+{ #category : 'instance creation' }
+PRCRemoteError class >> fromFailureMessage: aFailureMessage connection: aConnection [
+	"Build the client-side error for a failure answer. The self-contained wire
+	 message must read consistently, so prefix it with the code unless it
+	 already does; the locator lets remoteError resolve the real exception
+	 later."
+
+	| code explanation |
+	code := aFailureMessage code ifNil: [ 'RemoteError' ].
+	explanation := aFailureMessage message ifNil: [ 'Unknown error' ].
+	^ self
+		code: code
+		message: ((explanation beginsWith: code , ': ')
+			          ifTrue: [ explanation ]
+			          ifFalse: [ code , ': ' , explanation ])
+		failureId: aFailureMessage failureId
+		owner: aFailureMessage failureOwner
+		connection: aConnection
+
+]
+
 { #category : 'accessing' }
 PRCRemoteError >> code [
 	^ code

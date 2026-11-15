@@ -82,22 +82,26 @@ PRCDebugSession >> exception [
 	^ exception
 ]
 
-{ #category : 'lifecycle' }
+{ #category : 'actions' }
 PRCDebugSession >> finishWithValue: aValue [
 	"Answer the pending request with aValue and end the session. The execution
-	 process is terminated: its handler will not send a failure reply."
+	process is terminated: its handler will not send a failure reply."
+
 	| shouldFinish |
 	shouldFinish := lock critical: [
-		state = #live
-			ifTrue: [ state := #returned. true ]
-			ifFalse: [ false ] ].
+			                state = #live
+				                ifTrue: [
+						                state := #returned.
+						                true ]
+				                ifFalse: [ false ] ].
 	shouldFinish ifFalse: [ self error: 'Remote debug session is no longer live' ].
-	[ requestId ifNotNil: [
-		connection send: (Dictionary newFrom: {
-				't' -> 1. 'id' -> requestId. 'ok' -> true. 'r' -> aValue }) ] ]
-		on: Error do: [ :ignored | nil ].
+	[ requestId ifNotNil: [ connection send: (PRCResultMessage id: requestId value: aValue) ] ]
+		on: Error
+		do: [ :ignored | nil ].
 	self unregister.
-	[ process terminate ] on: Error do: [ :ignored | nil ].
+	[ process terminate ]
+		on: Error
+		do: [ :ignored | nil ].
 	^ true
 ]
 

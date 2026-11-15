@@ -60,3 +60,35 @@ self assert: (codec encode: #a) equals: #[199 1 1 97].
 self assert: (codec encode: $A) equals: #[214 2 0 0 0 65].
 self deny: (codec decode: (codec encode: 'a')) isSymbol
 ]
+
+{ #category : 'tests' }
+PRCMessagePackCodecTest >> testTypedEnvelopesRoundTripThroughLegacyWireMaps [
+
+	| codec request result failure decoded |
+	codec := PRCMessagePackCodec new.
+	request := PRCRequestMessage
+		           id: 7
+		           method: 'math'
+		           parameters: #( 1 2 )
+		           depth: 0
+		           lane: 'interactive'
+		           hold: nil
+		           debug: false.
+	decoded := codec decode: (codec encode: request).
+	self assert: decoded class equals: PRCRequestMessage.
+	self assert: decoded identifier equals: 7.
+	self assert: decoded method equals: 'math'.
+	self assert: decoded parameters equals: #( 1 2 ).
+	result := PRCResultMessage id: 7 value: 'ok'.
+	self assert: (codec decode: (codec encode: result)) class name equals: 'PRCResultMessage'.
+	failure := PRCFailureMessage
+		           id: 7
+		           code: 'HandlerError'
+		           message: 'boom'
+		           failureId: 'F1'
+		           failureOwner: 'peer'.
+	decoded := codec decode: (codec encode: failure).
+	self assert: decoded class equals: PRCFailureMessage.
+	self assert: decoded failureId equals: 'F1'.
+	self assert: (codec decode: (codec encode: (PRCCancelMessage id: 7))) class name equals: 'PRCCancelMessage'
+]

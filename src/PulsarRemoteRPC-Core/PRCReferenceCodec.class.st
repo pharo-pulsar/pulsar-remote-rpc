@@ -45,8 +45,13 @@ PRCReferenceCodec >> decode: aValue [
 
 { #category : '\'private\'' }
 PRCReferenceCodec >> decode: aValue depth: depth [
+	"Wire codecs answer PRCReference instances directly (STON) or wire maps
+	 (legacy MessagePack); both resolve through the same owner logic. Typed
+	 envelopes pass through: their payload slots are decoded by the handler
+	 that admits the message."
 
 depth >= 64 ifTrue: [ self error: 'RPC nesting limit exceeded' ].
+(aValue isKindOf: PRCWireObject) ifTrue: [ ^ aValue wireDecodeWith: self depth: depth ].
 (aValue isKindOf: Dictionary) ifTrue: [
     (aValue includesKey: '$prc') ifTrue: [
         (aValue at: '$prc') = 'val' ifTrue: [ ^ self decodeCopiedValue: aValue depth: depth + 1 ].
@@ -55,6 +60,7 @@ depth >= 64 ifTrue: [ self error: 'RPC nesting limit exceeded' ].
 (aValue isKindOf: Array) ifTrue: [
     ^ aValue collect: [ :item | self decode: item depth: depth + 1 ] ].
 ^ aValue
+
 ]
 
 { #category : 'private' }
@@ -112,26 +118,44 @@ tracker ifNotNil: [ tracker track: reference ].
 ]
 
 { #category : 'private' }
+PRCReferenceCodec >> decodeReferenceValue: aReference [
+	"Owner references resolve to actual local objects before dispatch. Foreign references become tracked descriptors; the connection later creates canonical proxies at object-result boundaries. STON materializes the descriptor without a constructor, so re-check the fields the wire-map path validated."
+
+	| ownerId identifier metadata generation |
+	ownerId := aReference ownerId.
+	identifier := aReference identifier.
+	metadata := aReference metadata.
+	generation := aReference generation.
+	(ownerId isString and: [
+			 identifier isInteger and: [
+				 identifier > 0 and: [ (metadata isKindOf: Dictionary) and: [ generation isInteger and: [ generation > 0 ] ] ] ] ]) ifFalse: [
+		self error: 'Invalid RPC reference fields' ].
+	aReference sessionId = sessionId ifFalse: [ self error: 'Invalid or foreign RPC reference' ].
+	ownerId = localEndpointId ifTrue: [ ^ registry objectAt: identifier ].
+	ownerId = remoteEndpointId ifFalse: [ self error: 'Unknown RPC reference owner' ].
+	tracker ifNotNil: [ tracker track: aReference ].
+	^ aReference
+]
+
+{ #category : 'encoding' }
 PRCReferenceCodec >> encode: aValue depth: depth publications: publications [
-	"Keep structural maps and arrays recursive, but treat PRCValueTransfer as one application value. A local descriptor publishes a fresh generation into the frame journal; a foreign descriptor keeps its owner generation."
+	"Keep structural maps and arrays recursive, but treat PRCValueTransfer as
+	 one application value. Wire objects encode themselves through the wire
+	 protocol; the session policy they call back into lives in this codec."
+
 depth >= 64 ifTrue: [ self error: 'RPC nesting limit exceeded' ].
 (PRCRemoteObject isProxy: aValue) ifTrue: [
     ^ self encode: aValue prcReference depth: depth publications: publications ].
 (PRCObjectService isInstance: aValue of: PRCValueTransfer) ifTrue: [
     ^ self encodeObject: aValue value
         depth: depth publications: publications copyContainers: aValue copyContainers ].
-(PRCObjectService isInstance: aValue of: PRCReference) ifTrue: [
-    | generation |
-    self validate: aValue.
-    generation := aValue ownerId = localEndpointId
-        ifTrue: [ registry publishId: aValue identifier into: publications ]
-        ifFalse: [ aValue generation ].
-    ^ aValue asWireValueWithGeneration: generation ].
+(aValue isKindOf: PRCWireObject) ifTrue: [
+    ^ aValue wireEncodeWith: self depth: depth publications: publications ].
 (aValue isKindOf: Dictionary) ifTrue: [
     (aValue includesKey: '$prc') ifTrue: [ self error: 'Reserved RPC map key' ].
     ((PRCRemoteObject localClassOf: aValue) == Dictionary
-        and: [ (aValue keys anySatisfy: [ :key | (key isString or: [ key isSymbol ]) not ])
-            and: [ PRCObjectService isCopyValue: aValue ] ])
+        and: [ (aValue keys anySatisfy: [ :key | (key isString or: [ key isSymbol ]) not ] )
+            and: [ PRCObjectService isCopyValue: aValue ] ] )
         ifTrue: [ ^ self encodeCopiedValue: aValue depth: depth publications: publications ].
     ^ aValue collect: [ :item | self encode: item depth: depth + 1 publications: publications ] ].
 (aValue isKindOf: OrderedCollection) ifTrue: [
@@ -146,6 +170,7 @@ depth >= 64 ifTrue: [ self error: 'RPC nesting limit exceeded' ].
         and: [ PRCObjectService isCopyValue: aValue ])
         ifTrue: [ ^ self encodeCopiedValue: aValue depth: depth publications: publications ] ].
 ^ aValue
+
 ]
 
 { #category : '\'private\'' }
@@ -206,6 +231,21 @@ reference := PRCReference session: sessionId owner: localEndpointId id: identifi
 ^ self encode: reference depth: depth publications: publications
 ]
 
+{ #category : 'private' }
+PRCReferenceCodec >> encodeReference: aReference publications: publications [
+	"Session policy for an outgoing descriptor: validate it, then pin a fresh
+	 generation when we own it, or pass through the owner generation. The
+	 descriptor the application still holds is never mutated."
+
+	| generation |
+	self validate: aReference.
+	generation := aReference ownerId = localEndpointId
+		ifTrue: [ registry publishId: aReference identifier into: publications ]
+		ifFalse: [ aReference generation ].
+	^ aReference copyWithGeneration: generation
+
+]
+
 { #category : '\'initialization\'' }
 PRCReferenceCodec >> initializeSession: aSessionId local: aLocalId remote: aRemoteId registry: aRegistry [
 
@@ -216,9 +256,21 @@ PRCReferenceCodec >> initializeSession: aSessionId local: aLocalId remote: aRemo
 	^ self
 ]
 
+{ #category : 'private' }
+PRCReferenceCodec >> observeAbandonedReference: aReference [
+	"Foreign descriptors found in rejected content must still be tracked, or a
+	 later drop could leave the owner pinned forever."
+
+	aReference ownerId = remoteEndpointId ifTrue: [
+		[ self decodeReferenceValue: aReference ] on: Error do: [ :ignored | ] ]
+
+]
+
 { #category : '\'private\'' }
 PRCReferenceCodec >> observeAbandonedReferencesIn: aValue [
-
+(aValue isKindOf: PRCWireObject) ifTrue: [
+    aValue observeAbandonedWith: self.
+    ^ self ].
 (aValue isKindOf: Dictionary) ifTrue: [
     (aValue includesKey: '$prc') ifTrue: [
         (aValue at: 'owner' ifAbsent: [ nil ]) = remoteEndpointId ifTrue: [
@@ -227,6 +279,7 @@ PRCReferenceCodec >> observeAbandonedReferencesIn: aValue [
     aValue valuesDo: [ :each | self observeAbandonedReferencesIn: each ].
     ^ self ].
 aValue isArray ifTrue: [ aValue do: [ :each | self observeAbandonedReferencesIn: each ] ]
+
 ]
 
 { #category : '\'initialization\'' }

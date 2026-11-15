@@ -10,7 +10,7 @@ Normal Object.invoke arguments and results are wrapped automatically, so callers
 "
 Class {
 	#name : 'PRCReference',
-	#superclass : 'Object',
+	#superclass : 'PRCWireObject',
 	#instVars : [
 		'sessionId',
 		'ownerId',
@@ -50,6 +50,20 @@ PRCReference >> = another [
 			and: [ ownerId = another ownerId and: [ identifier = another identifier ] ] ]
 ]
 
+{ #category : 'accessing' }
+PRCReference >> asWireMap [
+	"Answer the legacy MessagePack wire map. The shape is part of protocol
+	 version 11: exactly these six keys."
+
+	^ Dictionary newFrom: {
+			  ('$prc' -> 'ref').
+			  ('session' -> sessionId).
+			  ('owner' -> ownerId).
+			  ('id' -> identifier).
+			  ('meta' -> metadata).
+			  ('generation' -> generation) }
+]
+
 { #category : 'private' }
 PRCReference >> asWireValue [
 ^ self asWireValueWithGeneration: generation
@@ -60,6 +74,22 @@ PRCReference >> asWireValueWithGeneration: anInteger [
 ^ Dictionary newFrom: {
     '$prc' -> 'ref'. 'session' -> sessionId. 'owner' -> ownerId.
     'id' -> identifier. 'meta' -> metadata. 'generation' -> anInteger }
+]
+
+{ #category : 'accessing' }
+PRCReference >> copyWithGeneration: anInteger [
+	"Answer a copy of this descriptor carrying anInteger as its generation.
+	 Encoding a local reference publishes a fresh generation without mutating
+	 the descriptor the application still holds."
+
+	| copy |
+	copy := self class
+		        session: sessionId
+		        owner: ownerId
+		        id: identifier
+		        metadata: metadata.
+	copy generation: anInteger.
+	^ copy
 ]
 
 { #category : 'private' }
@@ -95,10 +125,40 @@ PRCReference >> initializeSession: aSessionId owner: anOwnerId id: anInteger met
 PRCReference >> metadata [ ^ metadata copy
 ]
 
+{ #category : 'wire' }
+PRCReference >> observeAbandonedWith: aCodec [
+	aCodec observeAbandonedReference: self
+
+]
+
 { #category : 'accessing' }
 PRCReference >> ownerId [ ^ ownerId
 ]
 
 { #category : 'accessing' }
 PRCReference >> sessionId [ ^ sessionId
+]
+
+{ #category : 'wire' }
+PRCReference >> wireDecodeWith: aCodec depth: depth [
+	^ aCodec decodeReferenceValue: self
+
+]
+
+{ #category : 'wire' }
+PRCReference >> wireEncodeWith: aCodec depth: depth publications: publications [
+	"A local descriptor publishes a fresh generation into the frame journal;
+	 a foreign descriptor keeps its owner generation. The application-side
+	 descriptor is never mutated."
+
+	^ aCodec encodeReference: self publications: publications
+
+]
+
+{ #category : 'decoding' }
+PRCReference >> wireValidatableValues [
+	"Only the metadata dict crosses as container content; the identity fields
+	 are validated field-by-field in PRCReferenceCodec."
+
+	^ Array with: metadata
 ]

@@ -50,20 +50,20 @@ PRCRequestScheduler class >> on: aConnection [
 PRCRequestScheduler >> cancel: identifier [
 	"Remove a queued request or mark a running request to suppress its reply.
 	 This cannot safely interrupt arbitrary application code already executing."
+
 	^ lock critical: [
 		| found |
 		found := false.
 		{ interactiveQueue. bulkQueue } do: [ :queue |
 			| job |
-			job := queue detect: [ :each |
-				(each at: 'kind') = 0 and: [ (each at: 'id') = identifier ] ]
-				ifNone: [ nil ].
+			job := queue detect: [ :each | each matchesCancellation: identifier ] ifNone: [ nil ].
 			job ifNotNil: [ queue remove: job. found := true ] ].
 		(activeJobs includesKey: identifier) ifTrue: [
 			activeJobs at: identifier put: true.
 			found := true ].
 		found ifTrue: [ canceled := canceled + 1 ].
 		found ]
+
 ]
 
 { #category : 'diagnostics' }
@@ -91,10 +91,11 @@ PRCRequestScheduler >> execute: job lane: lane [
 	"Associate the current process with its incoming depth so outgoing calls
 	 carry their callback chain. Release the process mapping and active slot
 	 even if handler execution fails."
+
 	| process identifier |
 	process := Processor activeProcess.
-	identifier := (job at: 'kind') = 0 ifTrue: [ job at: 'id' ] ifFalse: [ nil ].
-	lock critical: [ processDepths at: process put: (job at: 'depth') + 1 ].
+	identifier := job trackedCallIdentifier.
+	lock critical: [ processDepths at: process put: job depth + 1 ].
 	[ connection processScheduled: job ] ensure: [
 		lock critical: [
 			processDepths removeKey: process ifAbsent: [ ].
@@ -103,6 +104,7 @@ PRCRequestScheduler >> execute: job lane: lane [
 			lane = 'interactive' ifTrue: [ activeInteractive := activeInteractive - 1 ].
 			lane = 'bulk' ifTrue: [ activeBulk := activeBulk - 1 ].
 			completed := completed + 1 ] ]
+
 ]
 
 { #category : 'initialization' }
@@ -155,6 +157,12 @@ PRCRequestScheduler >> outgoingDepth [
 	^ lock critical: [ processDepths at: Processor activeProcess ifAbsent: [ 0 ] ]
 ]
 
+{ #category : 'cancellation' }
+PRCRequestScheduler >> registerActiveIdentifier: identifier [
+	activeJobs at: identifier put: false
+
+]
+
 { #category : 'lifecycle' }
 PRCRequestScheduler >> start [
 	"Create only the configured number of ordinary workers. Nested requests
@@ -187,9 +195,10 @@ PRCRequestScheduler >> submit: job [
 	 Root work enters a bounded lane queue; nested work runs immediately when
 	 capacity exists. Answer #queued, #nested, #overloaded, #depth or #closed.
 	 A callback that cannot enter fails fast rather than deadlocking a pool."
+
 	| result depth lane wakeup |
-	depth := job at: 'depth'.
-	lane := job at: 'lane'.
+	depth := job depth.
+	lane := job lane.
 	result := lock critical: [
 		running ifFalse: [ #closed ] ifTrue: [
 			depth > nestedLimit ifTrue: [
@@ -216,11 +225,15 @@ PRCRequestScheduler >> submit: job [
 		wakeup := lane = 'bulk' ifTrue: [ bulkWakeup ] ifFalse: [ interactiveWakeup ].
 		wakeup signal ].
 	^ result
+
 ]
 
 { #category : 'private' }
 PRCRequestScheduler >> trackActive: job [
-	(job at: 'kind') = 0 ifTrue: [ activeJobs at: (job at: 'id') put: false ]
+	"Only requests have a pending call whose reply can be suppressed."
+
+	job trackActiveIn: self
+
 ]
 
 { #category : 'private' }
