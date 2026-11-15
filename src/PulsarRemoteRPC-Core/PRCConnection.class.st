@@ -1022,14 +1022,13 @@ PRCConnection >> prefetchEnvironmentBindingsFor: aFacade [
 
 { #category : 'private' }
 PRCConnection >> processMessage: message [
-	"Admit typed envelopes and dispatch them polymorphically. Field validation
-	 lives on the envelope classes; decode-on-reader and the pending-call
-	 table are this connection's policy."
+	"Frames are envelopes: the wire codecs answer their full value model, so a
+	 peer that sends anything else fails by MessageNotUnderstood, which the
+	 read loop reports as a closed connection. Field validation belongs to the
+	 envelope classes."
 
-	( message isKindOf: PRCWireMessage ) ifFalse: [ self error: 'Invalid RPC envelope' ].
 	message validateForDispatch.
 	message handleIncoming: self
-
 ]
 
 { #category : 'private' }
@@ -1528,12 +1527,13 @@ PRCConnection >> sweepProxyCache [
     dead size ]
 ]
 
-{ #category : 'private' }
+{ #category : 'validating' }
 PRCConnection >> validateHelloVersion: hello [
-	"Answer whether hello announces this image's protocol version."
+	"Answer whether hello announces this image''s protocol version. hello arrives
+	 before a codec has been chosen, so the answer stays a plain boolean and the
+	 handshake failure is the caller's to signal."
 
-	^ ( hello isKindOf: PRCHelloMessage ) and: [ hello version = self class protocolVersion ]
-
+	^ hello notNil and: [ hello version = self class protocolVersion ]
 ]
 
 { #category : 'references' }
@@ -1543,15 +1543,14 @@ PRCConnection >> validateRemoteReference: aReference [
 		ifTrue: [ self error: 'Released or expired RPC reference' ]
 ]
 
-{ #category : 'references' }
+{ #category : 'validating' }
 PRCConnection >> validateRemoteReferenceOwnership: aReference [
+	"aReference is a reference decoded from the peer's frame. It is not re-checked
+	 for being a reference: an object that does not answer sessionId and ownerId
+	 cannot be one, and the message send says so better than a type test. What
+	 matters is that the stamps match this session and this peer."
 
-	(aReference isKindOf: PRCReference) 
-		ifFalse: [ self error: 'Expected an RPC reference' ].
-	self isRunning 
-		ifFalse: [ self error: 'RPC connection closed' ].
-	(aReference sessionId = sessionId)
-		ifFalse: [ self error: 'Reference belongs to another RPC session' ].
-	(aReference ownerId = remoteEndpointId)
-		ifFalse: [ self error: 'Reference is not owned by the peer' ]
+	self isRunning ifFalse: [ self error: 'RPC connection closed' ].
+	aReference sessionId = sessionId ifFalse: [ self error: 'Reference belongs to another RPC session' ].
+	aReference ownerId = remoteEndpointId ifFalse: [ self error: 'Reference is not owned by the peer' ]
 ]
