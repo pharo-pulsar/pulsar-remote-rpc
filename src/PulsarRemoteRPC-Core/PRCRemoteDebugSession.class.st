@@ -211,6 +211,12 @@ PRCRemoteDebugSession >> name [
 	^ label
 ]
 
+{ #category : 'accessing' }
+PRCRemoteDebugSession >> name: aString [ 
+	
+	label := aString
+]
+
 { #category : 'private' }
 PRCRemoteDebugSession >> notifyRemoteCompileError: aString notifying: anInteractionModel [
 	| message |
