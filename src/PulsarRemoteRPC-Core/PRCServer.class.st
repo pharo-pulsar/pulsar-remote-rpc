@@ -16,7 +16,7 @@ remote := PRCConnection connectTo: '127.0.0.1' port: 9000 dispatcher: PRCDispatc
 server stop.
 ```
 
-See `PRCConnection` for the per-session mechanics and the client side, `PRCDispatcher` for the handler registry, and `PRCRemoteObject` for what the connecting image actually sees. Optional services: `PRCClassCatalogService`, `PRCMethodCatalogService`, `PRCMethodChangeService`, `PRCTestService`, `PRCDebugService`.
+See `PRCConnection` for the per-session mechanics and the client side, `PRCDispatcher` for the handler registry, and `PRCRemoteObject` for what the connecting image actually sees. Optional services: `PRCClassCatalogService`, `PRCMethodCatalogService`, `PRCMethodChangeService`, `PRCTestService`, `PRCDebugService`. Stopping me stops accepting, closes the sessions I am still tracking, ends the accept loop and retires the announcement mirrors my dispatcher was running for them.
 "
 Class {
 	#name : 'PRCServer',
@@ -142,6 +142,21 @@ PRCServer >> printOn: stream [
 		ifNil: [ '[not initialized]' ]
 ]
 
+{ #category : 'lifecycle' }
+PRCServer >> releaseAcceptProcess [
+	"End the accept loop instead of waiting for it to notice. It polls with a bounded
+	 wait so it would stop by itself, but a caller that has just stopped the server
+	 wants the process gone now: while it lives it is a garbage-collection root, and
+	 it keeps this server and the session it was handing over reachable. The loop is
+	 never terminated when it is the one asking us to stop."
+
+	| current loop |
+	current := Processor activeProcess.
+	loop := process.
+	process := nil.
+	(loop notNil and: [ loop ~~ current and: [ loop isTerminated not ] ]) ifTrue: [ loop terminate ]
+]
+
 { #category : 'accessing' }
 PRCServer >> sessions [
 	"Answer a copy of the currently connected sessions so callers can inspect or close one without mutating the server’s internal collection."
@@ -163,9 +178,14 @@ PRCServer >> startOnPort: port [
 
 { #category : 'lifecycle' }
 PRCServer >> stop [
-	"Stop accepting clients and close the currently tracked sessions. Their export registries and pending requests are cleared by PRCConnection>>close."
+	"Stop accepting clients, close the sessions that are still tracked, end the
+	 listener process and let go of the announcement mirrors this server's dispatcher
+	 was running on their behalf. Export registries and pending requests are cleared
+	 by PRCConnection>>close."
 
 	running := false.
 	socket ifNotNil: [ socket destroy ].
-	self sessions do: [ :session | session close ]
+	self sessions do: [ :each | each close ].
+	self releaseAcceptProcess.
+	dispatcher retireAnnouncementServices
 ]

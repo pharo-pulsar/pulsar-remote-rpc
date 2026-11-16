@@ -390,6 +390,41 @@ PRCConnectionTest >> testEncodingErrorsDoNotBreakConnection [
 ]
 
 { #category : 'tests' }
+PRCConnectionTest >> testEverySessionOfAServerHearsOneCopyOfItsOwnChangeNotifications [
+	"One announcement mirror per dispatcher serves every session of that dispatcher, so
+	 a peer that connects second is not left out and neither peer is told twice. Before
+	 the mirror belonged to the dispatcher a second connection either doubled the
+	 traffic or replaced the first subscriber."
+
+	| secondClient secondDispatcher secondEvents secondArrived firstEvents firstArrived original protocol |
+	firstEvents := OrderedCollection new.
+	secondEvents := OrderedCollection new.
+	firstArrived := Semaphore new.
+	secondArrived := Semaphore new.
+	clientDispatcher register: 'Methods.changed' do: [ :payload |
+			firstEvents add: payload.
+			firstArrived signal ].
+	secondDispatcher := PRCDispatcher new.
+	secondClient := PRCConnection connectTo: '127.0.0.1' port: server port dispatcher: secondDispatcher.
+	secondClient autoDebugFailures: false.
+	secondDispatcher register: 'Methods.changed' do: [ :payload |
+			secondEvents add: payload.
+			secondArrived signal ].
+	original := (PRCEditFixture >> #value) sourceCode.
+	protocol := (PRCEditFixture protocolOfSelector: #value) name.
+	[
+		PRCEditFixture compile: 'value ^ 13' classified: protocol.
+		self deny: (firstArrived waitTimeoutMilliseconds: 3000).
+		self deny: (secondArrived waitTimeoutMilliseconds: 3000).
+		self assert: (firstEvents select: [ :each | (each at: 'selector') = 'value' ]) size equals: 1.
+		self assert: (secondEvents select: [ :each | (each at: 'selector') = 'value' ]) size equals: 1 ] ensure: [
+			[ secondClient close ]
+				on: Error
+				do: [ :error | nil ].
+			PRCEditFixture compile: original classified: protocol ]
+]
+
+{ #category : 'tests' }
 PRCConnectionTest >> testExpiredOwnReferenceInResponseFailsOnlyThatCall [
 	| now reference call |
 	now := 1000.
@@ -651,6 +686,35 @@ PRCConnectionTest >> testHelloWithoutCodecAnnouncementKeepsMessagePack [
 			 ('endpoint' -> 'bbb') } ) ).
 	self assert: frame codec class equals: PRCMessagePackCodec
 
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testInboundChangeNotificationsAreAppliedToTheSessionThatReceivedThem [
+	"A notification says what the peer changed, and every session caches that peer's
+	 classes for itself. If the handler captured one connection instead of using the
+	 session the frame arrived on, the wrong session's catalogs would go stale and this
+	 one would keep answering from a cache the peer has already invalidated."
+
+	| arrived payload |
+	arrived := PRCNotificationStub new.
+	payload := Dictionary new
+		           at: 'kind' put: 'class';
+		           at: 'change' put: 'modified';
+		           at: 'className' put: 'PRCEditFixture';
+		           yourself.
+	server dispatcher dispatch: 'Classes.changed' with: payload in: arrived.
+	self assert: arrived classChanges size equals: 1.
+	self assert: (arrived classChanges first at: 'className') equals: 'PRCEditFixture'.
+	self assert: arrived methodChanges isEmpty.
+	arrived := PRCNotificationStub new.
+	server dispatcher
+		dispatch: 'Methods.changed'
+		with: (Dictionary new
+				 at: 'selector' put: 'value';
+				 yourself)
+		in: arrived.
+	self assert: arrived methodChanges size equals: 1.
+	self assert: arrived classChanges isEmpty
 ]
 
 { #category : 'tests' }

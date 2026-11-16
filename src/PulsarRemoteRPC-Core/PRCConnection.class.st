@@ -18,7 +18,7 @@ collection size.
 remote close.
 ```
 
-See PRCServer for the listening side, PRCDispatcher for the handlers each end serves, `PRCRemoteObject` and `PRCReference` for what travels the wire, and `PRCRemoteError` for structured failures raised across the session (including held failures, via PRCFailureHold and PRCDebugSession).
+See PRCServer for the listening side, PRCDispatcher for the handlers each end serves, `PRCRemoteObject` and `PRCReference` for what travels the wire, and `PRCRemoteError` for structured failures raised across the session (including held failures, via PRCFailureHold and PRCDebugSession). Closing me also ends the reader, maintenance and worker loops I started and releases what I had learned about the peer, because a live process keeps everything it touches reachable.
 "
 Class {
 	#name : 'PRCConnection',
@@ -300,35 +300,54 @@ PRCConnection >> close [
 	self closeWithReason: 'RPC connection closed'
 ]
 
-{ #category : 'private' }
+{ #category : 'closing' }
 PRCConnection >> closeWithReason: reason [
-	"Change state and clear every session-owned root exactly once; destroy the socket to unblock reads and fail all pending callers outside stateLock. Live debug sessions are terminated so no debugged worker survives the connection. Run close callbacks only for a previously open session."
+	"Change state and clear every session-owned root exactly once; destroy the
+	 socket, fail the callers that are waiting on it, then take the loops down. Live
+	 debug sessions are shut down so no debugged worker survives the connection. The
+	 close callback belongs to a session that no longer exists, so it is dropped in
+	 every case and run only when the session was actually open."
+	| outstanding wasOpen debugSessionsToClose callbacks |
+	
+	debugSessionsToClose := stateLock critical: [
+		| values |
+		values := (debugSessions ifNil: [ Dictionary new ]) values asArray.
+		debugSessions := Dictionary new.
+		values ].
 
-	| outstanding wasOpen sessions |
-	sessions := stateLock critical: [
-			            | values |
-			            values := (debugSessions ifNil: [ Dictionary new ]) values asArray.
-			            debugSessions := Dictionary new.
-			            values ].
 	outstanding := stateLock critical: [
-			               | values |
-			               wasOpen := running.
-			               running := false.
-			               values := pending values asArray.
-			               pending removeAll.
-			               objectRegistry clear.
-			               referenceTracker clear.
-			               proxiesById removeAll.
-			               values ].
+		| values |
+		wasOpen := running.
+		running := false.
+		values := pending values asArray.
+		pending removeAll.
+		objectRegistry clear.
+		referenceTracker clear.
+		proxiesById removeAll.
+		values ].
+
+	self releaseReadCaches.
 	socket destroy.
+	
+	outstanding do: [ :call | 
+		call failWith: (PRCRemoteError 
+			localCode: 'ConnectionClosed' 
+			message: reason) ].
+	
 	scheduler stop.
 	maintenanceWakeup signal.
-	sessions do: [ :each |
-			[ each shutdown ]
-				on: Error
-				do: [ :ignored | nil ] ].
-	outstanding do: [ :call | call failWith: (PRCRemoteError localCode: 'ConnectionClosed' message: reason) ].
-	wasOpen ifTrue: [ onClose ifNotNil: [ onClose value ] ]
+	self releaseProcesses.
+
+	debugSessionsToClose do: [ :each |
+		[ each shutdown ]
+		on: Error
+		do: [ :ignored | nil ] ].
+
+	callbacks := onClose.
+	onClose := nil.
+	
+	wasOpen ifTrue: [ 
+		callbacks ifNotNil: [ callbacks value ] ]
 ]
 
 { #category : 'accessing' }
@@ -711,8 +730,8 @@ PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
 	PRCClassCatalogService installOn: dispatcher.
 
 	dispatcher register: 'RPC.diagnostics' withSessionDo: [ :ignored :session | session diagnostics ].
-	dispatcher register: 'Classes.changed' do: [ :payload | self remoteClassChanged: payload ].
-	dispatcher register: 'Methods.changed' do: [ :payload | self remoteMethodChanged: payload ].
+	dispatcher register: 'Classes.changed' withSessionDo: [ :payload :arriving | arriving remoteClassChanged: payload ].
+	dispatcher register: 'Methods.changed' withSessionDo: [ :payload :arriving | arriving remoteMethodChanged: payload ].
 
 	running := false
 ]
@@ -1166,6 +1185,45 @@ PRCConnection >> releaseHeldFailure: anId [
 	| hold |
 	hold := stateLock critical: [ heldFailures at: anId ifAbsent: [ nil ] ].
 	^ hold notNil and: [ hold release ]
+]
+
+{ #category : 'closing' }
+PRCConnection >> releaseProcesses [
+	"End the two loops this session forked for itself. Neither one notices a closed
+	 socket by itself: a reader parked in Socket>>waitForDataIfClosed: is never woken
+	 by destroy, and the maintenance loop can be inside a send to a socket that no
+	 longer exists. A live process is a garbage-collection root, so a leftover loop
+	 keeps this session, its dispatcher and every class catalog it cached reachable
+	 forever. close is also reached from the reader's own error handler, so the
+	 process running us is never terminated."
+
+	| current |
+	current := Processor activeProcess.
+	{
+		readerProcess.
+		maintenanceProcess } do: [ :each |
+		(each notNil and: [ each ~~ current and: [ each isTerminated not ] ]) ifTrue: [ each terminate ] ].
+	readerProcess := nil.
+	maintenanceProcess := nil
+]
+
+{ #category : 'closing' }
+PRCConnection >> releaseReadCaches [
+	"Drop what this session learned about the peer: its class catalogs, its
+	 environment bindings, the things it was prefetching and the failures it parked.
+	 None of it can be refreshed or answered once the socket is gone, and releasing
+	 it here is what keeps a session that something else still references from
+	 holding the peer's whole class catalog alive behind it."
+
+	catalogCacheLock critical: [ remoteClasses removeAll ].
+	environmentLock critical: [ environmentBindings removeAll ].
+	prefetchLock critical: [ prefetching := Set new ].
+	stateLock critical: [
+			failureRegistry := Dictionary new.
+			failureContexts := Dictionary new.
+			heldFailures := Dictionary new.
+			failureOrder := OrderedCollection new.
+			failureCounter := 0 ]
 ]
 
 { #category : 'announcements' }

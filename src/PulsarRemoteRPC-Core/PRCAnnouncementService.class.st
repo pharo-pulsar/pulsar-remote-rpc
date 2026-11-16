@@ -60,6 +60,15 @@ PRCAnnouncementService >> installOn: aDispatcher [
 	^ self registerOn: aDispatcher
 ]
 
+{ #category : 'subscriptions' }
+PRCAnnouncementService >> isListening [
+	"Am I subscribed to this image's announcer right now? I start listening with the
+	 first subscriber and stop with the last one going away, so the answer says
+	 whether an edit in this image would be pushed out over the wire at all."
+
+	^ listening
+]
+
 { #category : 'notifying' }
 PRCAnnouncementService >> notificationStream [
 	"Name of the stream this service pushes its payloads on."

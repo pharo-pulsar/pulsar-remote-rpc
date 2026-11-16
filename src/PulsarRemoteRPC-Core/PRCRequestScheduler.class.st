@@ -8,7 +8,7 @@ Client image:
     remote call: 'slowOperation' with: nil
         timeoutMilliseconds: 30000 lane: 'bulk'.
 
-The scheduler is internal to PRCConnection. A timeout or explicit cancel removes queued work; running handlers are allowed to finish and their answers are suppressed. Each worker clears its last job before waiting again so callbacks are not retained accidentally.
+The scheduler is internal to PRCConnection. A timeout or explicit cancel removes queued work; running handlers are allowed to finish and their answers are suppressed. Each worker clears its last job before waiting again so callbacks are not retained accidentally. Stopping me wakes the workers and waits, within a bound, for the idle ones to actually leave their loop.
 "
 Class {
 	#name : 'PRCRequestScheduler',
@@ -176,17 +176,25 @@ PRCRequestScheduler >> start [
 			lane: 'bulk' ] forkAt: Processor userBackgroundPriority) ]
 ]
 
-{ #category : 'lifecycle' }
+{ #category : 'controlling' }
 PRCRequestScheduler >> stop [
-	"Drop queued work and wake idle workers. Active application handlers are not
-	 forcibly terminated; the closed connection prevents any further reply."
+	"Drop queued work and wake the workers so they leave their loop. A handler that is
+	 already running is not forcibly ended: the closed connection makes its reply go
+	 nowhere, and unwinding application code from underneath the RPC layer would be
+	 worse than waiting for it. Waiting for the parked workers to actually leave is
+	 what makes close observable rather than eventual - a woken worker that has not
+	 been scheduled yet is still a live process, and a live process roots this
+	 scheduler, and through it the session, its dispatcher and every catalog that
+	 session cached."
+
 	lock critical: [
-		running := false.
-		interactiveQueue removeAll.
-		bulkQueue removeAll.
-		activeJobs removeAll ].
+			running := false.
+			interactiveQueue removeAll.
+			bulkQueue removeAll.
+			activeJobs removeAll ].
 	interactiveWorkers size timesRepeat: [ interactiveWakeup signal ].
-	bulkWorkers size timesRepeat: [ bulkWakeup signal ]
+	bulkWorkers size timesRepeat: [ bulkWakeup signal ].
+	self waitForWorkersToLeave
 ]
 
 { #category : 'scheduling' }
@@ -236,6 +244,21 @@ PRCRequestScheduler >> trackActive: job [
 
 ]
 
+{ #category : 'controlling' }
+PRCRequestScheduler >> waitForWorkersToLeave [
+	"Give every worker that is not the caller a bounded chance to be scheduled and
+	 leave its loop. The wait has to actually block: a worker runs at background
+	 priority, so yielding my own priority is not enough to let it run at all. A worker
+	 that is inside an application handler is allowed to stay - close must not wait for
+	 application code - which is why this is bounded."
+
+	| attempts |
+	attempts := 20.
+	[ self workersStillRunning and: [ attempts > 0 ] ] whileTrue: [
+			attempts := attempts - 1.
+			(Delay forMilliseconds: 5) wait ]
+]
+
 { #category : 'private' }
 PRCRequestScheduler >> workFrom: queue wakeup: semaphore lane: lane [
 	"Consume the selected lane's queue. Semaphore signals can outlive a queued
@@ -257,4 +280,15 @@ PRCRequestScheduler >> workFrom: queue wakeup: semaphore lane: lane [
 			self execute: job lane: lane.
 			"An idle worker must not root its last request's arguments or callbacks."
 			job := nil ] ]
+]
+
+{ #category : 'controlling' }
+PRCRequestScheduler >> workersStillRunning [
+
+	| current |
+	current := Processor activeProcess.
+	^ interactiveWorkers , bulkWorkers anySatisfy: [ :each |
+			  [ each ~~ current and: [ each isTerminated not ] ]
+				  on: Exception
+				  do: [ :e | false ] ]
 ]

@@ -11,7 +11,7 @@ server dispatcher register: 'ping' do: [ :ignored | 'pong' ].
 remote call: 'ping' with: nil timeoutMilliseconds: 3000.  ""=> 'pong'""
 ```
 
-See `PRCServer>>#dispatcher` for the server side and `PRCConnection` for the client side, including how arriving requests are scheduled and how `call:with:timeoutMilliseconds:` invokes a peer operation.
+See `PRCServer>>#dispatcher` for the server side and `PRCConnection` for the client side, including how arriving requests are scheduled and how `call:with:timeoutMilliseconds:` invokes a peer operation. A session that installed a handler or an announcement mirror on me can take it back with unregister: and retireAnnouncementServices; a server stops doing that for its dispatcher when it stops.
 "
 Class {
 	#name : 'PRCDispatcher',
@@ -118,4 +118,36 @@ PRCDispatcher >> register: methodName withSessionDo: aBlock [
 	 peer. Re-registering the same name replaces the previous handler."
 	methodName isString ifFalse: [ self error: 'RPC method name must be a string' ].
 	lock critical: [ handlers at: methodName put: aBlock ]
+]
+
+{ #category : 'registering' }
+PRCDispatcher >> retireAnnouncementServices [
+	"Stop the announcement mirrors installed on me and forget them. They subscribe to
+	 this image's announcer on behalf of my sessions, so a dispatcher that no longer
+	 serves anybody must not leave them watching: each one drops its subscribers and
+	 unsubscribes itself, and I forget the pair so a later session installs its own."
+	| services |
+	
+	services := lock critical: [
+		| values |
+		values := announcementServices 
+			ifNotNil: [ announcementServices values asArray ]
+			ifNil: [ #() ].
+		announcementServices := nil.
+		values ].
+
+	services do: [ :each |
+		[ each retire ]
+		on: Error
+		do: [ :ignored | nil ] ]
+]
+
+{ #category : 'registering' }
+PRCDispatcher >> unregister: methodName [
+	"Take away the handler this dispatcher answers for a name, answering the handler
+	 it removed, if any. A handler that was installed for one connection has to be
+	 removable by whoever installed it; without this a dispatcher would keep the
+	 last handler of every name forever."
+
+	^ lock critical: [ handlers removeKey: methodName ifAbsent: [ nil ] ]
 ]
