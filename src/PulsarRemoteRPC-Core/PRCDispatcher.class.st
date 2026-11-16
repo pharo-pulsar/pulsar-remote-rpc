@@ -1,5 +1,5 @@
 "
-The per-endpoint registry of named RPC operations this image is prepared to answer. Every connection has a dispatcher on each side — the server owns one, and a client brings one when it connects — so either image can be called: requests from the peer always arrive in the local dispatcher, which is also where handlers for callbacks and remote-tool services live next to the core object, collection and block services that install themselves automatically. A handler receives the decoded request parameters; the session-aware form also receives the connection the request arrived on, which is how a handler publishes exports owned by that session, sends notifications, or registers close callbacks.
+The per-endpoint registry of named RPC operations this image is prepared to answer. Every connection has a dispatcher on each side — the server owns one, and a client brings one when it connects — so either image can be called: requests from the peer always arrive in the local dispatcher, which is also where handlers for callbacks and remote-tool services live next to the core object, collection and block services that install themselves automatically. A dispatcher also keeps the announcement-mirror services installed on it (see PRCAnnouncementService), one of each kind, because they notify the sessions of this dispatcher while the image announcer that feeds them is shared by everybody: one service per dispatcher is what keeps a single edit from reaching a session twice. A handler receives the decoded request parameters; the session-aware form also receives the connection the request arrived on, which is how a handler publishes exports owned by that session, sends notifications, or registers close callbacks.
 
 Handlers never run on the connection's reader process. The connection decodes the request, admits it to bounded handler capacity, and invokes the handler in its own process with the parameters and the receiving connection; the handler's answer becomes the response to the caller. Unknown operation names signal an error, and re-registering a name replaces the previous handler. Registration is thread-safe, and a running handler may itself register operations or call back into the peer, because handler execution never holds the registry lock. Operations can also be dispatched locally, without a wire, for tests.
 
@@ -18,11 +18,43 @@ Class {
 	#superclass : 'Object',
 	#instVars : [
 		'handlers',
-		'lock'
+		'lock',
+		'announcementServices'
 	],
 	#category : 'PulsarRemoteRPC-Core',
 	#package : 'PulsarRemoteRPC-Core'
 }
+
+{ #category : 'accessing' }
+PRCDispatcher >> announcementServiceAt: aClass ifAbsentPut: aBlock [
+	"Answer the service of aClass this dispatcher already runs, installing the one
+	 aBlock builds only when there is none."
+
+	^ self announcementServices at: aClass ifAbsentPut: aBlock
+]
+
+{ #category : 'accessing' }
+PRCDispatcher >> announcementServiceAt: aClass install: aBlock [
+	"Make the service aBlock builds the one this dispatcher routes to for aClass,
+	 answering the service it replaces, if any. The bookkeeping lives here because
+	 the replaced service has no way to learn that it was superseded."
+
+	| previous |
+	previous := self announcementServices at: aClass ifAbsent: [ nil ].
+	self announcementServices at: aClass put: aBlock value.
+	^ previous
+]
+
+{ #category : 'accessing' }
+PRCDispatcher >> announcementServices [
+	"The announcement-mirror services this dispatcher routes its subscribe and
+	 unsubscribe operations to, keyed by service class. They belong to the
+	 dispatcher because they notify the sessions built on it, and this image has one
+	 announcer for everybody: one service per dispatcher is what keeps a single
+	 edit from reaching a session twice."
+
+	^ announcementServices ifNil: [ announcementServices := Dictionary new ]
+]
 
 { #category : 'dispatching' }
 PRCDispatcher >> dispatch: methodName with: parameters [

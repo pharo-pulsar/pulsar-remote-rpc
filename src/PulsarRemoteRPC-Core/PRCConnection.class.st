@@ -687,36 +687,33 @@ PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
 	failureContexts := Dictionary new.
 	heldFailures := Dictionary new.
 	failureOrder := OrderedCollection new.
-	failureCounter := 0. 
+	failureCounter := 0.
 	debugSessions := Dictionary new.
 	autoDebugFailures := true.
-	remoteClasses := Dictionary new. 
-	prefetchEnabled := true. 
-	prefetching := Set new. 
-	prefetchLock := Mutex new. 
-	catalogTtlMilliseconds := 60000. 
-	environmentBindings := Dictionary new. 
-	environmentLock := Mutex new. 
+	remoteClasses := Dictionary new.
+	prefetchEnabled := true.
+	prefetching := Set new.
+	prefetchLock := Mutex new.
+	catalogTtlMilliseconds := 60000.
+	environmentBindings := Dictionary new.
+	environmentLock := Mutex new.
 	catalogCacheLock := Mutex new.
 	PRCObjectService installOn: dispatcher.
-	PRCCollectionService installOn: dispatcher. 
-	PRCBlockService installOn: dispatcher. 
-	PRCClassService installOn: dispatcher. 
-	PRCEnvironmentService installOn: dispatcher. 
-	PRCClassChangeService installOn: dispatcher. 
-	PRCEvaluatorService installOn: dispatcher. 
-	PRCDebugSessionService installOn: dispatcher. PRCMethodCatalogService installOn: dispatcher. PRCClassCatalogService installOn: dispatcher.
-	
-	dispatcher 
-		register: 'RPC.diagnostics' 
-		withSessionDo: [ :ignored :session | session diagnostics ]. 
-	dispatcher 
-		register: 'Classes.changed' 
-		do: [ :payload | self remoteClassChanged: payload ].
-	dispatcher 
-		register: 'Methods.changed' 
-		do: [ :payload | self remoteMethodChanged: payload ]. 
-	
+	PRCCollectionService installOn: dispatcher.
+	PRCBlockService installOn: dispatcher.
+	PRCClassService installOn: dispatcher.
+	PRCEnvironmentService installOn: dispatcher.
+	PRCClassChangeService installIfAbsentOn: dispatcher.
+	PRCMethodChangeService installIfAbsentOn: dispatcher.
+	PRCEvaluatorService installOn: dispatcher.
+	PRCDebugSessionService installOn: dispatcher.
+	PRCMethodCatalogService installOn: dispatcher.
+	PRCClassCatalogService installOn: dispatcher.
+
+	dispatcher register: 'RPC.diagnostics' withSessionDo: [ :ignored :session | session diagnostics ].
+	dispatcher register: 'Classes.changed' do: [ :payload | self remoteClassChanged: payload ].
+	dispatcher register: 'Methods.changed' do: [ :payload | self remoteMethodChanged: payload ].
+
 	running := false
 ]
 
@@ -1464,12 +1461,12 @@ PRCConnection >> start [
 	| hello |
 	[
 		hello := self exchangeHello.
-		( self validateHelloVersion: hello ) ifFalse: [
-				self error: 'Incompatible RPC protocol version ' , ( [ hello version printString ]
-						          on: Exception
-						          do: [ :e | '?' ] ) , ' (expected ' , self class protocolVersion printString , ')' ].
+		(self validateHelloVersion: hello) ifFalse: [
+				self error: 'Incompatible RPC protocol version ' , ([ hello version printString ]
+						 on: Exception
+						 do: [ :e | '?' ]) , ' (expected ' , self class protocolVersion printString , ')' ].
 		remoteEndpointId := hello endpoint.
-		( remoteEndpointId isString and: [ remoteEndpointId isEmpty not and: [ remoteEndpointId ~= localEndpointId ] ] ) ifFalse: [
+		(remoteEndpointId isString and: [ remoteEndpointId isEmpty not and: [ remoteEndpointId ~= localEndpointId ] ]) ifFalse: [
 			self error: 'Invalid RPC endpoint identity' ].
 		sessionId := localEndpointId < remoteEndpointId
 			             ifTrue: [ localEndpointId , ':' , remoteEndpointId ]
@@ -1486,13 +1483,13 @@ PRCConnection >> start [
 		readerProcess := [ self readLoop ] forkAt: Processor userBackgroundPriority.
 		maintenanceProcess := [ self maintenanceLoop ] forkAt: Processor userBackgroundPriority.
 		self subscribeToRemoteClassChanges.
+		self subscribeToRemoteMethodChanges.
 		^ self ]
 		on: Error
 		do: [ :error |
 				scheduler stop.
 				socket destroy.
 				error pass ]
-
 ]
 
 { #category : 'private' }
@@ -1522,8 +1519,28 @@ PRCConnection >> startDebugSessionFor: anException request: identifier boundary:
 
 { #category : 'announcements' }
 PRCConnection >> subscribeToRemoteClassChanges [
+	"Ask the peer to mirror this image's class announcements back to us on Classes.changed, so our
+	 catalogs for its classes go stale at the right moment and we re-read only what
+	 changed. Method announcements travel on their own stream: send
+	 subscribeToRemoteMethodChanges when this image also wants those. A peer that
+	 does not run the service answers an error, which costs nothing here."
+
 	[ self call: 'Classes.subscribe' with: nil timeoutMilliseconds: 3000 ]
-		on: Error do: [ :error | nil ]
+		on: Error
+		do: [ :error | nil ]
+]
+
+{ #category : 'announcements' }
+PRCConnection >> subscribeToRemoteMethodChanges [
+	"Ask the peer to mirror its method announcements onto Methods.changed. This is
+	 opt-in and separate from subscribeToRemoteClassChanges because a method edit is
+	 the commonest edit there is: an image that only browses class definitions does
+	 not need every compile its peer makes. Both streams carry a class name, so both
+	 invalidate the same catalog entries on this side."
+
+	[ self call: 'Methods.subscribe' with: nil timeoutMilliseconds: 3000 ]
+		on: Error
+		do: [ :error | nil ]
 ]
 
 { #category : 'maintenance' }

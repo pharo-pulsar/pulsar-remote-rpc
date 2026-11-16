@@ -14,6 +14,5 @@ PRCEditFixture class >> answer [
 ]
 
 { #category : 'examples' }
-PRCEditFixture >> value [
-	^ 1
+PRCEditFixture >> value [ ^ 1
 ]

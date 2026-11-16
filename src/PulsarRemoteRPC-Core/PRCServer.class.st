@@ -3,7 +3,7 @@ Opens a loopback-only TCP endpoint that makes this image the owning side of a Pu
 
 Each accepted socket becomes an independent PRCConnection session with its own export table, reference lifetimes and dispatcher view; sessions never share published objects, and closing one releases only its own. The server is the admission policy: it caps how many sessions it keeps (16 by default), refuses excess connections before the handshake, and a failing handshake never takes down the listener; handler capacity for later sessions can be tuned per session. Stopping the server stops accepting and closes every session, which clears their export registries and pending requests.
 
-The core services — the object proxy protocol, collection paging and block invocation — are installed automatically on every session. The richer catalog, method-change, test-execution and debugger services are opt-in on the server's dispatcher, before or after starting; each end may also register handlers of its own for requests that travel in the reverse direction.
+The core services — the object proxy protocol, collection paging and block invocation — are installed automatically on every session. The richer catalog, test-execution and debugger services are opt-in on the server's dispatcher, before or after starting; the class- and method-change mirrors (PRCClassChangeService, PRCMethodChangeService) install themselves with the core services, one per dispatcher, and say nothing until a peer sends Classes.subscribe or Methods.subscribe; each end may also register handlers of its own for requests that travel in the reverse direction.
 
 ```smalltalk
 ""Target image: publish the endpoint (port 0 lets the system pick one)""
@@ -65,25 +65,26 @@ PRCServer >> admit: acceptedSocket [
 	| session releaseSlot released |
 	released := false.
 	releaseSlot := [
-		lock critical: [
-			released ifFalse: [
-				released := true.
-				sessions remove: session ifAbsent: [ ].
-				acceptedCount := acceptedCount - 1 ] ] ].
+		               lock critical: [
+				               released ifFalse: [
+						               released := true.
+						               sessions remove: session ifAbsent: [ ].
+						               acceptedCount := acceptedCount - 1 ] ] ].
 	[
 		session := PRCConnection onSocket: acceptedSocket dispatcher: dispatcher.
 		handlerLimits ifNotNil: [
-			session handlersInteractive: handlerLimits first
-				bulk: handlerLimits second
-				queued: handlerLimits third
-				nested: handlerLimits fourth ].
+				session
+					handlersInteractive: handlerLimits first
+					bulk: handlerLimits second
+					queued: handlerLimits third
+					nested: handlerLimits fourth ].
 		session onClose: releaseSlot.
 		lock critical: [ sessions add: session ].
-		session start
-	] on: Error do: [ :error |
-		releaseSlot value.
-		acceptedSocket destroy ]
-
+		session start ]
+		on: Error
+		do: [ :error |
+				releaseSlot value.
+				acceptedSocket destroy ]
 ]
 
 { #category : 'accessing' }
@@ -149,7 +150,10 @@ PRCServer >> sessions [
 
 { #category : 'lifecycle' }
 PRCServer >> startOnPort: port [
-	"Bind a loopback listener and accept each connection into an independent session. Answer the server so callers can write server := PRCServer new startOnPort: 9000."
+	"Bind a loopback listener and accept each connection into an independent
+	 session. Answer the server so callers can write
+	 server := PRCServer new startOnPort: 9000."
+
 	socket := Socket newTCP: SocketAddressInformation addressFamilyINET4.
 	socket listenOn: port backlogSize: 16 interface: (NetNameResolver addressForName: '127.0.0.1').
 	running := true.
@@ -160,6 +164,7 @@ PRCServer >> startOnPort: port [
 { #category : 'lifecycle' }
 PRCServer >> stop [
 	"Stop accepting clients and close the currently tracked sessions. Their export registries and pending requests are cleared by PRCConnection>>close."
+
 	running := false.
 	socket ifNotNil: [ socket destroy ].
 	self sessions do: [ :session | session close ]

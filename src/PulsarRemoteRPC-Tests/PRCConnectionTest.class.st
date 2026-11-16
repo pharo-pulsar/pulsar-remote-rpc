@@ -218,6 +218,43 @@ PRCConnectionTest >> testClassDetailsCopiesMetadataWithoutNewReferences [
 ]
 
 { #category : 'tests' }
+PRCConnectionTest >> testClassEditsAndMethodEditsTravelOnSeparateStreams [
+	"One producer per event, and a peer that subscribes to one stream does not pay for
+	 the other: a comment edit reaches Classes.changed and a compile reaches
+	 Methods.changed, each carrying only its own kind. Both streams are already
+	 subscribed by the connection itself, so this installs nothing."
+
+	| classEvents methodEvents classArrived methodArrived comment original protocol payload |
+	classEvents := OrderedCollection new.
+	methodEvents := OrderedCollection new.
+	classArrived := Semaphore new.
+	methodArrived := Semaphore new.
+	clientDispatcher register: 'Classes.changed' do: [ :payload |
+			classEvents add: payload.
+			classArrived signal ].
+	clientDispatcher register: 'Methods.changed' do: [ :payload |
+			methodEvents add: payload.
+			methodArrived signal ].
+	comment := PRCEditFixture comment.
+	original := (PRCEditFixture >> #value) sourceCode.
+	protocol := (PRCEditFixture protocolOfSelector: #value) name.
+	[
+		PRCEditFixture comment: 'A comment used to prove the class stream works'.
+		self deny: (classArrived waitTimeoutMilliseconds: 3000).
+		payload := classEvents first.
+		self assert: (payload at: 'kind') equals: 'class'.
+		self assert: (payload at: 'change') equals: 'modified'.
+		self assert: methodEvents isEmpty.
+		PRCEditFixture compile: 'value ^ 11' classified: protocol.
+		self deny: (methodArrived waitTimeoutMilliseconds: 3000).
+		self assert: (methodEvents first at: 'kind') equals: 'method'.
+		self assert: (methodEvents first at: 'selector') equals: 'value'.
+		self assert: (classEvents select: [ :each | (each at: 'kind') = 'method' ]) isEmpty ] ensure: [
+			PRCEditFixture comment: comment.
+			PRCEditFixture compile: original classified: protocol ]
+]
+
+{ #category : 'tests' }
 PRCConnectionTest >> testClientCollectionArgumentRunsTargetSideIteration [
 	| fixture |
 	fixture := (client environment at: #PRCObjectFixture) new.
