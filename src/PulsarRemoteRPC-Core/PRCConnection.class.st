@@ -140,7 +140,7 @@ PRCConnection class >> onSocket: aSocket dispatcher: aDispatcher [
 { #category : 'accessing' }
 PRCConnection class >> protocolVersion [
 	"Source and object protocol must match exactly: peers reject any other version at hello."
-	^ 12
+	^ 13
 ]
 
 { #category : 'accessing' }
