@@ -92,6 +92,11 @@ PRCHelloMessage >> endpoint: anObject [
 
 ]
 
+{ #category : 'as yet unclassified' }
+PRCHelloMessage >> isHello [
+	^ true
+]
+
 { #category : 'accessing' }
 PRCHelloMessage >> shape [
 

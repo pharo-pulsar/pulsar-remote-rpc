@@ -48,6 +48,13 @@ PRCWireMessage >> handleIncoming: aConnection [
 	^ self subclassResponsibility
 ]
 
+{ #category : 'as yet unclassified' }
+PRCWireMessage >> isHello [
+	"Only the announcement answers true; the connection rejects a second hello before dispatch touches it."
+
+	^ false
+]
+
 { #category : 'wire' }
 PRCWireMessage >> observeAbandonedWith: aCodec [
 	"Walk my payload content looking for foreign descriptors to release."

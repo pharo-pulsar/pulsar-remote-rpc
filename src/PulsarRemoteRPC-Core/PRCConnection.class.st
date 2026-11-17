@@ -341,8 +341,9 @@ PRCConnection >> closeWithReason: reason [
 	 debug sessions are shut down so no debugged worker survives the connection. The
 	 close callback belongs to a session that no longer exists, so it is dropped in
 	 every case and run only when the session was actually open."
+
 	| outstanding wasOpen debugSessionsToClose callbacks |
-	
+
 	debugSessionsToClose := stateLock critical: [
 		| values |
 		values := (debugSessions ifNil: [ Dictionary new ]) values asArray.
@@ -362,25 +363,25 @@ PRCConnection >> closeWithReason: reason [
 
 	self releaseReadCaches.
 	socket destroy.
-	
-	outstanding do: [ :call | 
-		call failWith: (PRCRemoteError 
-			localCode: 'ConnectionClosed' 
-			message: reason) ].
-	
+
+	outstanding do: [ :call |
+		call failWith: ( PRCRemoteError
+			localCode: 'ConnectionClosed'
+			message: reason ) ].
+
 	scheduler stop.
 	maintenanceWakeup signal.
 	self releaseProcesses.
 
 	debugSessionsToClose do: [ :each |
 		[ each shutdown ]
-		on: Error
-		do: [ :ignored | nil ] ].
+			on: Error
+			do: [ :ignored | nil ] ].
 
 	callbacks := onClose.
 	onClose := nil.
-	
-	wasOpen ifTrue: [ 
+
+	wasOpen ifTrue: [
 		callbacks ifNotNil: [ callbacks value ] ]
 ]
 
@@ -466,12 +467,12 @@ PRCConnection >> environmentBindingsFor: aFacade [
 
 { #category : 'initialization' }
 PRCConnection >> exchangeHello [
-	"Announce this endpoint and read the peer's announcement. Hello crosses the
-	socket on the initial codec, so the legacy wire-map shape of
-	PRCHelloMessage is the bootstrap format both peers understand before
-	negotiation. The shape fingerprint rides along so Soil is only negotiated
-	with an image that has the same envelope definitions. Answer nil when the
-	peer did not send a hello."
+	"Announce this endpoint and read the peer''s announcement. Hello crosses the
+	 socket on the initial codec, so the legacy wire-map shape of
+	 PRCHelloMessage is the bootstrap format both peers understand before
+	 negotiation. The shape fingerprint rides along so Soil is only negotiated
+	 with an image that has the same envelope definitions. Anything that is not
+	 an announcement is refused on the wire before the socket goes away."
 
 	| raw |
 	frame write: ( PRCHelloMessage
@@ -481,6 +482,10 @@ PRCConnection >> exchangeHello [
 			shape: self class wireShapeFingerprint )
 		to: socket.
 	raw := frame readFrom: socket timeoutSeconds: 5.
+	( self looksLikeHello: raw ) ifFalse: [
+		self rejectHandshake: 'Protocol: expected hello frame, got '
+			, ( [ ( raw at: 'kind' ) asString ] on: Error do: [ :e | raw class name ] ).
+		self error: 'Expected hello frame' ].
 	^ PRCHelloMessage fromWireMap: raw
 ]
 
@@ -781,9 +786,11 @@ PRCConnection >> installNegotiatedCodec: hello [
 	only when both ends report the same wire shape fingerprint; a peer that
 	predates the shape key reports nil, which drops Soil and leaves STON,
 	whose named-key envelopes tolerate definition drift."
-
 	| localNames remoteNames baseNames chosenName |
-	localNames := self class wireCodecPreferences select: [ :name | ( PRCWireCodec wireCodecNamed: name ) notNil ].
+	
+	localNames := self class wireCodecPreferences 
+		select: [ :name | ( PRCWireCodec wireCodecNamed: name ) isNotNil ].
+	
 	remoteNames := hello codecNames asArray.
 	remoteNames isEmpty ifTrue: [ remoteNames := #( 'msgpack' ) ].
 	( hello shape = self class wireShapeFingerprint ) ifFalse: [
@@ -792,7 +799,10 @@ PRCConnection >> installNegotiatedCodec: hello [
 	baseNames := localEndpointId < remoteEndpointId
 		             ifTrue: [ localNames ]
 		             ifFalse: [ remoteNames ].
-	chosenName := baseNames detect: [ :name | ( localNames includes: name ) and: [ remoteNames includes: name ] ] ifNone: [ 'msgpack' ].
+	chosenName := baseNames 
+		detect: [ :name | ( localNames includes: name ) and: [ remoteNames includes: name ] ] 
+		ifNone: [ 'msgpack' ].
+	
 	frame codec: ( PRCWireCodec wireCodecNamed: chosenName ) new
 ]
 
@@ -894,6 +904,19 @@ PRCConnection >> loadEnvironmentBindingsFor: aFacade [
 
 { #category : 'accessing' }
 PRCConnection >> localEndpointId [ ^ localEndpointId
+]
+
+{ #category : 'as yet unclassified' }
+PRCConnection >> looksLikeHello: raw [
+	"Hello arrives either as the bootstrap wire map (legacy MessagePack keys)
+	 or, from a peer that already speaks an envelope dialect, as a real
+	 PRCHelloMessage. Anything else is not an announcement and must not be
+	 silently coerced into one."
+
+	| kind |
+	( [ raw isHello ] on: Error do: [ :e | false ] ) ifTrue: [ ^ true ].
+	kind := [ raw at: 'kind' ] on: Error do: [ :e | nil ].
+	^ kind = 'hello'
 ]
 
 { #category : 'accessing' }
@@ -1085,10 +1108,15 @@ PRCConnection >> prefetchEnvironmentBindingsFor: aFacade [
 { #category : 'private' }
 PRCConnection >> processMessage: message [
 	"Frames are envelopes: the wire codecs answer their full value model, so a
-	 peer that sends anything else fails by MessageNotUnderstood, which the
-	 read loop reports as a closed connection. Field validation belongs to the
-	 envelope classes."
+	 peer that sends anything else is a protocol violation. The old loop let it
+	 die as a MessageNotUnderstood teardown with nothing on the wire; now every
+	 such frame (and a duplicated hello) is refused with a named failure frame
+	 before the connection closes, so the peer can see why the session died."
 
+	( message respondsTo: #isHello ) ifFalse: [
+		^ self rejectHandshake: 'Protocol: message type not understood' ].
+	message isHello ifTrue: [
+		^ self rejectHandshake: 'Duplicate hello: session already established' ].
 	message validateForDispatch.
 	message handleIncoming: self
 ]
@@ -1190,6 +1218,27 @@ PRCConnection >> registerFailure: anError context: aContext [
 				failureRegistry removeKey: evicted ifAbsent: [ nil ].
 				failureContexts removeKey: evicted ifAbsent: [ nil ] ].
 			^ id ]
+]
+
+{ #category : 'as yet unclassified' }
+PRCConnection >> rejectHandshake: reasonString [
+	"Close the connection visibly: a failure frame naming the protocol error
+	 crosses the socket first, in the codec the session currently speaks, then
+	 the normal teardown runs. The write is best-effort: a peer that closed its
+	 side first only costs us the frame. A refusal keyed to a fresh identifier
+	 never reaches an application caller, so it stays transport noise."
+
+	| refusal |
+	refusal := PRCFailureMessage
+		id: UUID new asString
+		code: 'Protocol'
+		message: reasonString
+		failureId: nil
+		failureOwner: nil.
+	[ frame write: refusal to: socket ]
+		on: Error
+		do: [ :error | nil ].
+	self closeWithReason: reasonString
 ]
 
 { #category : 'private' }
@@ -1555,17 +1604,22 @@ PRCConnection >> start [
 	"Both peers write hello before reading it. Sorted endpoint IDs form the same
 	 session ID at both ends; a version mismatch closes the socket before any
 	 application request. Hello itself always travels the initial codec, so the
-	 negotiated codec only carries application frames."
+	 negotiated codec only carries application frames. Every handshake refusal
+	 answers with a failure frame first, never a silent hangup."
 
 	| hello |
 	[
 		hello := self exchangeHello.
 		(self validateHelloVersion: hello) ifFalse: [
-				self error: 'Incompatible RPC protocol version ' , ([ hello version printString ]
-						 on: Exception
-						 do: [ :e | '?' ]) , ' (expected ' , self class protocolVersion printString , ')' ].
+				| reason |
+				reason := 'Incompatible RPC protocol version ' , ( [ hello version printString ]
+							 on: Exception
+							 do: [ :e | '?' ]) , ' (expected ' , self class protocolVersion printString , ')'.
+				self rejectHandshake: reason.
+				self error: reason ].
 		remoteEndpointId := hello endpoint.
 		(remoteEndpointId isString and: [ remoteEndpointId isEmpty not and: [ remoteEndpointId ~= localEndpointId ] ]) ifFalse: [
+			self rejectHandshake: 'Invalid RPC endpoint identity'.
 			self error: 'Invalid RPC endpoint identity' ].
 		sessionId := localEndpointId < remoteEndpointId
 			             ifTrue: [ localEndpointId , ':' , remoteEndpointId ]
@@ -1582,13 +1636,13 @@ PRCConnection >> start [
 		readerProcess := [ self readLoop ] forkAt: Processor userBackgroundPriority.
 		maintenanceProcess := [ self maintenanceLoop ] forkAt: Processor userBackgroundPriority.
 		self subscribeToRemoteClassChanges.
-		self subscribeToRemoteMethodChanges.
-		^ self ]
-		on: Error
-		do: [ :error |
-				scheduler stop.
-				socket destroy.
-				error pass ]
+		self subscribeToRemoteMethodChanges
+	]
+	on: Error
+	do: [ :error |
+			scheduler stop.
+			socket destroy.
+			error pass ]
 ]
 
 { #category : 'private' }
