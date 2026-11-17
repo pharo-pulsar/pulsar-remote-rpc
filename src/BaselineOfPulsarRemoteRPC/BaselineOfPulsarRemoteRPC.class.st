@@ -14,7 +14,9 @@ BaselineOfPulsarRemoteRPC >> baseline: spec [
 	
 	spec for: #common do: [
 
-		spec package: 'PulsarRemoteRPC-Core'.
+		self soil: spec.
+
+		spec package: 'PulsarRemoteRPC-Core' with: [ spec requires: #( 'Soil' ) ].
 		spec package: 'PulsarRemoteRPC-Server' with: [ spec requires: #( 'PulsarRemoteRPC-Core' ) ].
 		spec package: 'PulsarRemoteRPC-Client' with: [ spec requires: #( 'PulsarRemoteRPC-Core' ) ].
 		spec
@@ -26,4 +28,13 @@ BaselineOfPulsarRemoteRPC >> baseline: spec [
 			group: 'tests' 		with: #( 'server' 'client' 'PulsarRemoteRPC-Tests' );
 			group: 'full' 		with: #( 'server' 'client'  'tests');
 			group: 'default' 	with: #( 'full' ) ]
+]
+
+{ #category : 'external projects' }
+BaselineOfPulsarRemoteRPC >> soil: spec [
+
+	spec baseline: 'Soil' with: [
+		spec 
+			repository: 'gitgub://ApptiveGrid/Soil:v5/src';
+			loads: 'Soil-Serializer' ]
 ]

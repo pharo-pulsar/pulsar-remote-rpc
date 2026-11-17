@@ -33,26 +33,3 @@ PRCStonCodec >> encode: anObject [
 	self validateWireValue: anObject depth: 0.
 	^ (STON toString: anObject) utf8Encoded
 ]
-
-{ #category : 'private' }
-PRCStonCodec >> validateWireValue: value depth: depth [
-	depth >= 64 ifTrue: [ self error: 'STON nesting limit exceeded' ].
-	( value isNil or: [ value == true or: [ value == false ] ] ) ifTrue: [ ^ self ].
-	( value isInteger or: [ value isSymbol or: [ value isCharacter or: [ value isFloat ] ] ] )
-		ifTrue: [ ^ self ].
-	( value isKindOf: String ) ifTrue: [ ^ self ].
-	( value isKindOf: ByteArray ) ifTrue: [ ^ self ].
-	( value isKindOf: Dictionary ) ifTrue: [
-		value keysAndValuesDo: [ :key :item |
-			( key isString or: [ key isSymbol ] ) ifFalse: [ self error: 'RPC map keys must be strings' ].
-			self validateWireValue: item depth: depth + 1 ].
-		^ self ].
-	( ( value isKindOf: Array ) or: [ value isKindOf: OrderedCollection ] ) ifTrue: [
-		value do: [ :item | self validateWireValue: item depth: depth + 1 ].
-		^ self ].
-	( value isKindOf: PRCWireObject ) ifTrue: [
-		value wireValidatableValues do: [ :item | self validateWireValue: item depth: depth + 1 ].
-		^ self ].
-	self error: 'Unsupported STON wire value: ' , value class name
-
-]

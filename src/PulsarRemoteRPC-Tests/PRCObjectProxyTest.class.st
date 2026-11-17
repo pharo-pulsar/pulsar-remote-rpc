@@ -237,10 +237,14 @@ self assert: owner exportedCount equals: 0
 
 { #category : 'tests' }
 PRCObjectProxyTest >> testFailedMessageEncodingRollsBackAutomaticExports [
+	"The request publishes live arguments and five max-size ByteArray values;
+	the 1MB frame limit then makes encoding fail with every codec, and the
+	publications must still roll back."
 
 	| fixture arguments |
 	fixture := self fixture.
-	arguments := Array new: 12000 withAll: Object new.
+	arguments := ( ( 1 to: 50 ) collect: [ :each | Object new ] )
+		, ( ( 1 to: 5 ) collect: [ :each | ByteArray new: 262144 ] ).
 	self should: [ client invoke: fixture selector: #echo: arguments: arguments ] raise: Error.
 	self assert: client exportedCount equals: 0.
 	self assert: fixture initializationCount equals: 1

@@ -65,6 +65,9 @@ Class {
 	#classVars : [
 		'TimeoutMilliseconds'
 	],
+	#classInstVars : [
+		'wireCodecPreferences'
+	],
 	#category : 'PulsarRemoteRPC-Core',
 	#package : 'PulsarRemoteRPC-Core'
 }
@@ -121,10 +124,11 @@ PRCConnection class >> defaultAutoOpenRemoteDebugger [
 	^ true
 ]
 
-{ #category : 'class initialization' }
+{ #category : 'initialize' }
 PRCConnection class >> initialize [
-	
-	TimeoutMilliseconds := 3000
+
+	TimeoutMilliseconds := 3000.
+	wireCodecPreferences := #( 'soil' 'ston' 'msgpack' )
 ]
 
 { #category : 'instance creation' }
@@ -141,11 +145,20 @@ PRCConnection class >> protocolVersion [
 
 { #category : 'accessing' }
 PRCConnection class >> wireCodecPreferences [
-	"Wire codec names this endpoint accepts, most preferred first. Hello announces
-	 this list and both ends install the first name both offer. Legacy peers that
-	 announce no list stay on msgpack, which must therefore remain listed."
+	"Wire codec names this endpoint accepts, most preferred first. Hello
+	announces this list and both ends install the first name both offer.
+	Legacy peers that announce no list stay on msgpack, which must therefore
+	remain listed."
 
-	^ #( 'ston' 'msgpack' )
+	^ wireCodecPreferences
+]
+
+{ #category : 'accessing' }
+PRCConnection class >> wireCodecPreferences: aNameList [
+	"Reorder or extend this endpoint's codec preferences; only future
+	negotiations see the change, never a live session."
+
+	wireCodecPreferences := aNameList copy
 ]
 
 { #category : 'accessing' }

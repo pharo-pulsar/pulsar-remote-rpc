@@ -61,19 +61,47 @@ PRCConnectionTest >> tearDown [
 ]
 
 { #category : 'tests' }
-PRCConnectionTest >> testApplicationFramesUseTheNegotiatedStonCodec [
-	"Both ends announce codec preferences in hello; STON wins and carries every application frame."
+PRCConnectionTest >> testApplicationFramesUseTheNegotiatedSoilCodec [
+	"The default preferences put Soil first, so the fixture pair must have
+	negotiated it already and an echo round-trips through Soil framing."
 
-	| frame value result |
-	frame := client instVarNamed: #frame.
-	self assert: frame codec class equals: PRCStonCodec.
+	| value result |
+	self assert: ( ( client instVarNamed: #frame ) codec class ) equals: PRCSoilCodec.
 	value := Dictionary newFrom: {
-			         ('name' -> 'élève').
-			         ('blob' -> #[ 0 1 255 ]).
-			         ('symbol' -> #pinned).
-			         ('items' -> #( 1 2 3 )) }.
+		('name' -> 'élève').
+		('blob' -> #[ 0 1 255 ]).
+		('symbol' -> #pinned).
+		('items' -> #( 1 2 3 )) }.
 	result := client call: 'echo' with: value timeoutMilliseconds: 3000.
 	self assert: result equals: value
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testApplicationFramesUseTheNegotiatedStonCodec [
+	"STON only wins when an endpoint pins it ahead of the default Soil; the
+	pair then carries every application frame in STON framing."
+
+	| stonServer stonClient value result |
+	stonServer := PRCServer new.
+	stonServer dispatcher register: 'ston-echo' do: [ :each | each ].
+	stonServer startOnPort: 0.
+	PRCConnection wireCodecPreferences: #( 'ston' 'msgpack' ).
+	[
+		stonClient := PRCConnection
+			connectTo: '127.0.0.1'
+			port: stonServer port
+			dispatcher: PRCDispatcher new.
+		self assert: ( ( stonClient instVarNamed: #frame ) codec class ) equals: PRCStonCodec.
+		value := Dictionary newFrom: {
+			('name' -> 'élève').
+			('blob' -> #[ 0 1 255 ]).
+			('symbol' -> #pinned).
+			('items' -> #( 1 2 3 )) }.
+		result := stonClient call: 'ston-echo' with: value timeoutMilliseconds: 3000.
+		self assert: result equals: value ] ensure: [
+		stonClient ifNotNil: [ :each | each close ].
+		stonServer stop.
+		PRCConnection initialize ]
 ]
 
 { #category : 'tests' }
