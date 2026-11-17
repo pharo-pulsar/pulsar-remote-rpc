@@ -49,10 +49,12 @@ PRCClassChangeService >> classPayloadFor: anAnnouncement change: changeString [
 	target := anAnnouncement classAffected.
 	environment := target environment.
 	^ Dictionary newFrom: {
-			  ('kind' -> 'class').
-			  ('change' -> changeString).
-			  ('className' -> target name asString).
-			  ('environmentKey' -> (environment ifNil: [ target name asString ] ifNotNil: [ :env | env identityHash printString ])) }
+		('kind' -> 'class').
+		('change' -> changeString).
+		('className' -> target name asString).
+		('environmentKey' -> (environment
+			ifNotNil: [ :env | env identityHash printString ]
+			ifNil: [ target name asString ])) }
 ]
 
 { #category : 'announcement handling' }

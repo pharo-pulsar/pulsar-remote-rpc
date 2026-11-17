@@ -139,8 +139,12 @@ PRCConnection class >> onSocket: aSocket dispatcher: aDispatcher [
 
 { #category : 'accessing' }
 PRCConnection class >> protocolVersion [
-	"Source and object protocol must match exactly: peers reject any other version at hello."
-	^ 13
+	"Source and object protocol must match exactly: peers reject any other
+	version at hello. Version 14 carries the wire-shape fingerprint in hello
+	and gates the Soil dialect on it, because Soil frames materialize the real
+	envelope classes and cannot survive a peer whose definitions drifted."
+
+	^ 14
 ]
 
 { #category : 'accessing' }
@@ -159,6 +163,23 @@ PRCConnection class >> wireCodecPreferences: aNameList [
 	negotiations see the change, never a live session."
 
 	wireCodecPreferences := aNameList copy
+]
+
+{ #category : 'accessing' }
+PRCConnection class >> wireShapeFingerprint [
+	"Digest the shape every Soil frame depends on: each wire object class with
+	its instance variables. Two images answer the same fingerprint exactly
+	when a Soil cluster built in one materializes in the other. MessagePack
+	and STON lower envelopes to named maps, so they need no match."
+
+	^ ( String streamContents: [ :stream |
+		( PRCWireObject withAllSubclasses asArray sort: [ :a :b | a name <= b name ] )
+			do: [ :each |
+				stream
+					nextPutAll: each name asString;
+					nextPut: $:;
+					nextPutAll: each instVarNames asString;
+					nextPut: $. ] ] ) hash
 ]
 
 { #category : 'accessing' }
@@ -446,19 +467,21 @@ PRCConnection >> environmentBindingsFor: aFacade [
 { #category : 'initialization' }
 PRCConnection >> exchangeHello [
 	"Announce this endpoint and read the peer's announcement. Hello crosses the
-	 socket on the initial codec, so the legacy wire-map shape of
-	 PRCHelloMessage is the bootstrap format both peers understand before
-	 negotiation. Answer nil when the peer did not send a hello."
+	socket on the initial codec, so the legacy wire-map shape of
+	PRCHelloMessage is the bootstrap format both peers understand before
+	negotiation. The shape fingerprint rides along so Soil is only negotiated
+	with an image that has the same envelope definitions. Answer nil when the
+	peer did not send a hello."
 
 	| raw |
 	frame write: ( PRCHelloMessage
 			version: self class protocolVersion
 			endpoint: localEndpointId
-			codecNames: ( self class wireCodecPreferences select: [ :name | ( PRCWireCodec wireCodecNamed: name ) notNil ] ) )
+			codecNames: ( self class wireCodecPreferences select: [ :name | ( PRCWireCodec wireCodecNamed: name ) notNil ] )
+			shape: self class wireShapeFingerprint )
 		to: socket.
 	raw := frame readFrom: socket timeoutSeconds: 5.
 	^ PRCHelloMessage fromWireMap: raw
-
 ]
 
 { #category : 'private' }
@@ -752,20 +775,25 @@ PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
 { #category : 'private' }
 PRCConnection >> installNegotiatedCodec: hello [
 	"Install the codec both peers announced before any application frame crosses
-	 the socket. Both ends compute the winner from the same preference list — the
-	 lower endpoint ID's — so they cannot pick different codecs. A peer that
-	 announced no list stays on msgpack."
+	the socket. Both ends compute the winner from the same two announcements,
+	so they cannot pick different codecs. A peer that announced no list stays
+	on msgpack. Soil frames are materialized instances, so it is selectable
+	only when both ends report the same wire shape fingerprint; a peer that
+	predates the shape key reports nil, which drops Soil and leaves STON,
+	whose named-key envelopes tolerate definition drift."
 
 	| localNames remoteNames baseNames chosenName |
 	localNames := self class wireCodecPreferences select: [ :name | ( PRCWireCodec wireCodecNamed: name ) notNil ].
 	remoteNames := hello codecNames asArray.
 	remoteNames isEmpty ifTrue: [ remoteNames := #( 'msgpack' ) ].
+	( hello shape = self class wireShapeFingerprint ) ifFalse: [
+		localNames := localNames copyWithout: 'soil'.
+		remoteNames := remoteNames copyWithout: 'soil' ].
 	baseNames := localEndpointId < remoteEndpointId
 		             ifTrue: [ localNames ]
 		             ifFalse: [ remoteNames ].
 	chosenName := baseNames detect: [ :name | ( localNames includes: name ) and: [ remoteNames includes: name ] ] ifNone: [ 'msgpack' ].
 	frame codec: ( PRCWireCodec wireCodecNamed: chosenName ) new
-
 ]
 
 { #category : 'accessing' }

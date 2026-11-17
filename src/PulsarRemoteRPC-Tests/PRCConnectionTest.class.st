@@ -699,6 +699,29 @@ PRCConnectionTest >> testHelloVersionMustMatchTheProtocolVersion [
 ]
 
 { #category : 'tests' }
+PRCConnectionTest >> testHelloWireMapCarriesOptionalWireShape [
+	"The shape key is optional in both directions: a legacy map parses to a nil
+	shape and a nil-shape announcement never writes the key."
+
+	| hello map |
+	hello := PRCHelloMessage
+		version: PRCConnection protocolVersion
+		endpoint: 'peer'
+		codecNames: #( 'soil' )
+		shape: PRCConnection wireShapeFingerprint.
+	map := hello asWireMap.
+	self assert: ( map at: 'shape' ) equals: PRCConnection wireShapeFingerprint.
+	self assert: ( ( PRCHelloMessage fromWireMap: map ) shape ) equals: PRCConnection wireShapeFingerprint.
+	self deny: ( ( PRCHelloMessage version: 1 endpoint: 'peer' codecNames: #( 'ston' ) ) asWireMap includesKey: 'shape' ).
+	self assert: ( ( PRCHelloMessage fromWireMap: ( Dictionary newFrom: {
+		('kind' -> 'hello').
+		('version' -> 1).
+		('endpoint' -> 'peer').
+		('codecs' -> #( 'ston' ) ) } ) ) shape ) isNil.
+	self assert: PRCConnection wireShapeFingerprint equals: PRCConnection wireShapeFingerprint
+]
+
+{ #category : 'tests' }
 PRCConnectionTest >> testHelloWithoutCodecAnnouncementKeepsMessagePack [
 	"A legacy hello names no codecs, so the frame must stay on the initial MessagePack codec."
 
@@ -1947,6 +1970,38 @@ PRCConnectionTest >> testSessionCapRejectsAndThenAdmitsNextClient [
 			(Delay forMilliseconds: 10) wait ].
 		self fail: 'First session was not removed' ]
 		ensure: [ first close. limited stop ]
+]
+
+{ #category : 'tests' }
+PRCConnectionTest >> testSoilNeedsMatchingWireShapeFingerprint [
+	"Soil frames are real instances, so they must be gated on the hello shape
+	fingerprint: a mismatched fingerprint or a legacy hello without the shape
+	key falls back to STON; a matching fingerprint selects Soil."
+
+	| connection frame |
+	connection := PRCConnection new.
+	frame := PRCFrame new.
+	connection instVarNamed: #frame put: frame.
+	connection instVarNamed: #localEndpointId put: 'aaa'.
+	connection instVarNamed: #remoteEndpointId put: 'bbb'.
+	connection installNegotiatedCodec: ( PRCHelloMessage
+		version: PRCConnection protocolVersion
+		endpoint: 'bbb'
+		codecNames: #( 'soil' 'ston' )
+		shape: 1717 ).
+	self assert: frame codec class equals: PRCStonCodec.
+	connection installNegotiatedCodec: ( PRCHelloMessage fromWireMap: ( Dictionary newFrom: {
+		('kind' -> 'hello').
+		('version' -> PRCConnection protocolVersion).
+		('endpoint' -> 'bbb').
+		('codecs' -> #( 'soil' 'ston' ) ) } ) ).
+	self assert: frame codec class equals: PRCStonCodec.
+	connection installNegotiatedCodec: ( PRCHelloMessage
+		version: PRCConnection protocolVersion
+		endpoint: 'bbb'
+		codecNames: #( 'soil' 'ston' )
+		shape: PRCConnection wireShapeFingerprint ).
+	self assert: frame codec class equals: PRCSoilCodec
 ]
 
 { #category : 'tests' }
