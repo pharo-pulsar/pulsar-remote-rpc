@@ -8,20 +8,6 @@ Class {
 	#package : 'PulsarRemoteRPC-Core'
 }
 
-{ #category : 'as yet unclassified' }
-PRCWireCodec class >> hexDump: aByteArray [
-	| stream |
-	stream := WriteStream on: String new.
-	( aByteArray first: ( 32 min: aByteArray size ) ) do: [ :each |
-		stream nextPutAll: ( each printStringHex paddedTo: 2 with: $0 ); nextPut: $  ].
-	^ stream contents
-]
-
-{ #category : 'as yet unclassified' }
-PRCWireCodec class >> logFrame: aString [
-	PRCConnection logEvent: aString
-]
-
 { #category : 'accessing' }
 PRCWireCodec class >> wireCodecClasses [
 	"Wire names are stable tokens; every name ever announced must stay

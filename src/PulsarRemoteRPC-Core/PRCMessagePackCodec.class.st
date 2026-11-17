@@ -11,16 +11,11 @@ Class {
 { #category : 'decoding' }
 PRCMessagePackCodec >> decode: bytes [
 	| stream value |
-	[
 	stream := bytes readStream.
 	value := self readFrom: stream depth: 0.
 	stream atEnd ifFalse: [ self error: 'Trailing MessagePack bytes' ].
 	(value isKindOf: Dictionary) ifTrue: [ (value includesKey: 't') ifTrue: [ ^ PRCWireMessage messageFromWireMap: value ] ].
-	^ value ]
-		on: Error
-		do: [ :error |
-			self class logFrame: ( 'msgpack DECODE FAILED n=' , bytes size printString , ' head=' , ( self class hexDump: bytes ) , ' ' , error class name asString , ': ' , ( [ error messageText asString ] on: Error do: [ :ignored | '?' ] ) ).
-			error pass ]
+	^ value
 ]
 
 { #category : 'encoding' }

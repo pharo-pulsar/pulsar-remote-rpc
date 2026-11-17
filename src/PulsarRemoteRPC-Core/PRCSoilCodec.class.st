@@ -12,20 +12,6 @@ Class {
 	#package : 'PulsarRemoteRPC-Core'
 }
 
-{ #category : 'as yet unclassified' }
-PRCSoilCodec class >> hexDump: aByteArray [
-	| stream |
-	stream := WriteStream on: String new.
-	( aByteArray first: ( 32 min: aByteArray size ) ) do: [ :each |
-		stream nextPutAll: ( each printStringHex paddedTo: 2 with: $0 ); nextPut: $  ].
-	^ stream contents
-]
-
-{ #category : 'as yet unclassified' }
-PRCSoilCodec class >> logFrame: aString [
-	PRCConnection logEvent: aString
-]
-
 { #category : 'codec' }
 PRCSoilCodec >> decode: aByteArray [
 	"Decode Soil standalone bytes into a wire value tree. The frame length
@@ -34,14 +20,8 @@ PRCSoilCodec >> decode: aByteArray [
 	 dispatch."
 
 	| value |
-	[
-		value := aByteArray soilMaterialize.
-		self validateWireValue: value depth: 0 ]
-		on: Error
-		do: [ :error |
-			self class logFrame: ( 'soil DECODE FAILED n=' , aByteArray size printString , ' head=' , ( self class hexDump: aByteArray ) , ' ' , error class name asString , ': ' , ( [ error messageText asString ] on: Error do: [ :ignored | '?' ] ) ).
-			error pass ].
-	self class logFrame: ( 'soil decode ' , aByteArray size printString , ' bytes -> ' , value class name asString ).
+	value := aByteArray soilMaterialize.
+	self validateWireValue: value depth: 0.
 	^ value
 ]
 
@@ -52,14 +32,6 @@ PRCSoilCodec >> encode: aWireValueTree [
 	 byte is written, so a live object graph fails here rather than reaching
 	 the socket."
 
-	| bytes |
-	[
-		self validateWireValue: aWireValueTree depth: 0.
-		bytes := aWireValueTree soilSerialize ]
-		on: Error
-		do: [ :error |
-			self class logFrame: ( 'soil ENCODE FAILED ' , aWireValueTree class name asString , ' ' , error class name asString , ': ' , ( [ error messageText asString ] on: Error do: [ :ignored | '?' ] ) ).
-			error pass ].
-	self class logFrame: ( 'soil encode ' , aWireValueTree class name asString , ' -> ' , bytes size printString , ' bytes' ).
-	^ bytes
+	self validateWireValue: aWireValueTree depth: 0.
+	^ aWireValueTree soilSerialize
 ]

@@ -53,7 +53,7 @@ PRCServer >> acceptLoop [
 						true ] ].
 				admitted ifFalse: [ accepted destroy ] ifTrue: [
 					[ self admit: accepted ] forkAt: Processor userBackgroundPriority ] ] ] ]
-	on: Error do: [ :ignored | running ifTrue: [ running := false ]. PRCConnection logEvent: ( 'acceptLoop died: ' , ignored class name asString , ': ' , ( [ ignored messageText asString ] on: Error do: [ :e2 | '?' ] ) ) ]
+	on: Error do: [ :ignored | running ifTrue: [ running := false ] ]
 ]
 
 { #category : 'lifecycle' }
@@ -64,11 +64,11 @@ PRCServer >> admit: acceptedSocket [
 	| session releaseSlot released |
 	released := false.
 	releaseSlot := [
-		               lock critical: [
-				               released ifFalse: [
-						               released := true.
-						               sessions remove: session ifAbsent: [ ].
-						               acceptedCount := acceptedCount - 1 ] ] ].
+	               lock critical: [
+		               released ifFalse: [
+			               released := true.
+			               sessions remove: session ifAbsent: [ ].
+			               acceptedCount := acceptedCount - 1 ] ] ].
 	[
 		session := PRCConnection onSocket: acceptedSocket dispatcher: dispatcher.
 		handlerLimits ifNotNil: [
@@ -82,7 +82,6 @@ PRCServer >> admit: acceptedSocket [
 		session start ]
 		on: Error
 		do: [ :error |
-			PRCConnection logError: 'admit failed:' exception: error.
 			releaseSlot value.
 			acceptedSocket destroy ]
 ]
@@ -170,14 +169,9 @@ PRCServer >> startOnPort: port [
 	 server := PRCServer new startOnPort: 9000."
 
 	socket := Socket newTCP: SocketAddressInformation addressFamilyINET4.
-	[ socket listenOn: port backlogSize: 16 interface: (NetNameResolver addressForName: '127.0.0.1') ]
-		on: Error
-		do: [ :error |
-			PRCConnection logEvent: ( 'bind FAILED port=' , port printString , ' ' , error class name asString , ': ' , ( [ error messageText asString ] on: Error do: [ :ignored | '?' ] ) ).
-			error pass ].
+	socket listenOn: port backlogSize: 16 interface: (NetNameResolver addressForName: '127.0.0.1').
 	running := true.
 	process := [ self acceptLoop ] forkAt: Processor userBackgroundPriority.
-	PRCConnection logEvent: ( 'listening on ' , port printString ).
 	^ self
 ]
 
