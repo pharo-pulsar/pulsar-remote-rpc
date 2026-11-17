@@ -141,11 +141,13 @@ PRCConnection class >> logError: label exception: error [
 	self logEvent: ( label , ' ' , error class name asString , ': ' , text , ' || STACK ' , ctx )
 ]
 
-{ #category : 'as yet unclassified' }
+{ #category : 'building' }
 PRCConnection class >> logEvent: aString [
 	"One-line trace on the VM standard output. Temporary diagnostic aid for
 	 cross-image sessions: the client cannot see why a server session died, and
 	 the server swallows handshake failures in forked processes."
+	 
+	 Stdio stdout << aString; lf; flush
 ]
 
 { #category : 'instance creation' }
