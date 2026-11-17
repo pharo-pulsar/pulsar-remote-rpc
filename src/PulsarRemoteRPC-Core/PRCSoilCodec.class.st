@@ -12,26 +12,54 @@ Class {
 	#package : 'PulsarRemoteRPC-Core'
 }
 
+{ #category : 'as yet unclassified' }
+PRCSoilCodec class >> hexDump: aByteArray [
+	| stream |
+	stream := WriteStream on: String new.
+	( aByteArray first: ( 32 min: aByteArray size ) ) do: [ :each |
+		stream nextPutAll: ( each printStringHex paddedTo: 2 with: $0 ); nextPut: $  ].
+	^ stream contents
+]
+
+{ #category : 'as yet unclassified' }
+PRCSoilCodec class >> logFrame: aString [
+	PRCConnection logEvent: aString
+]
+
 { #category : 'codec' }
 PRCSoilCodec >> decode: aByteArray [
 	"Decode Soil standalone bytes into a wire value tree. The frame length
-	bound by PRCFrame already limits the input; validation keeps a
-	materialized graph inside the wire value model before it can reach
-	dispatch."
+	 bound by PRCFrame already limits the input; validation keeps a
+	 materialized graph inside the wire value model before it can reach
+	 dispatch."
 
 	| value |
-	value := aByteArray soilMaterialize.
-	self validateWireValue: value depth: 0.
+	[
+		value := aByteArray soilMaterialize.
+		self validateWireValue: value depth: 0 ]
+		on: Error
+		do: [ :error |
+			self class logFrame: ( 'soil DECODE FAILED n=' , aByteArray size printString , ' head=' , ( self class hexDump: aByteArray ) , ' ' , error class name asString , ': ' , ( [ error messageText asString ] on: Error do: [ :ignored | '?' ] ) ).
+			error pass ].
+	self class logFrame: ( 'soil decode ' , aByteArray size printString , ' bytes -> ' , value class name asString ).
 	^ value
 ]
 
 { #category : 'codec' }
 PRCSoilCodec >> encode: aWireValueTree [
-	"Encode one wire value tree in Soil's standalone format: a registry
-	preamble followed by the serialized cluster. Validation runs before any
-	byte is written, so a live object graph fails here rather than reaching
-	the socket."
+	"Encode one wire value tree in Soil''s standalone format: a registry
+	 preamble followed by the serialized cluster. Validation runs before any
+	 byte is written, so a live object graph fails here rather than reaching
+	 the socket."
 
-	self validateWireValue: aWireValueTree depth: 0.
-	^ aWireValueTree soilSerialize
+	| bytes |
+	[
+		self validateWireValue: aWireValueTree depth: 0.
+		bytes := aWireValueTree soilSerialize ]
+		on: Error
+		do: [ :error |
+			self class logFrame: ( 'soil ENCODE FAILED ' , aWireValueTree class name asString , ' ' , error class name asString , ': ' , ( [ error messageText asString ] on: Error do: [ :ignored | '?' ] ) ).
+			error pass ].
+	self class logFrame: ( 'soil encode ' , aWireValueTree class name asString , ' -> ' , bytes size printString , ' bytes' ).
+	^ bytes
 ]

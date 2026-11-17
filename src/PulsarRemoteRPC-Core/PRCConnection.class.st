@@ -131,6 +131,23 @@ PRCConnection class >> initialize [
 	wireCodecPreferences := #( 'soil' 'ston' 'msgpack' )
 ]
 
+{ #category : 'as yet unclassified' }
+PRCConnection class >> logError: label exception: error [
+	"Trace an exception with its class, message and a bounded signaler stack."
+
+	| text ctx |
+	text := [ error messageText asString copyFrom: 1 to: 300 ] on: Error do: [ :ignored | '<?>' ].
+	ctx := [ :c | c ] value: ( [ ( error signalerContext stackToString copyFrom: 1 to: 900 ) ] on: Error do: [ :ignored | 'no context' ] ).
+	self logEvent: ( label , ' ' , error class name asString , ': ' , text , ' || STACK ' , ctx )
+]
+
+{ #category : 'as yet unclassified' }
+PRCConnection class >> logEvent: aString [
+	"One-line trace on the VM standard output. Temporary diagnostic aid for
+	 cross-image sessions: the client cannot see why a server session died, and
+	 the server swallows handshake failures in forked processes."
+]
+
 { #category : 'instance creation' }
 PRCConnection class >> onSocket: aSocket dispatcher: aDispatcher [
 	"Construct one session around an already accepted socket. PRCServer starts it after arranging close cleanup; direct clients normally use connectTo:port:dispatcher:."
@@ -344,6 +361,10 @@ PRCConnection >> closeWithReason: reason [
 
 	| outstanding wasOpen debugSessionsToClose callbacks |
 
+	[ self class logEvent: ( 'close reason=' , ( [ reason asString copyFrom: 1 to: 200 ] on: Error do: [ :ignored | '<?>' ] ) , ' from=' , ( [ thisContext sender method selector asString ] on: Error do: [ :ignored | '?' ] ) ) ]
+		on: Error
+		do: [ :ignored | nil ].
+
 	debugSessionsToClose := stateLock critical: [
 		| values |
 		values := (debugSessions ifNil: [ Dictionary new ]) values asArray.
@@ -481,10 +502,11 @@ PRCConnection >> exchangeHello [
 			codecNames: ( self class wireCodecPreferences select: [ :name | ( PRCWireCodec wireCodecNamed: name ) notNil ] )
 			shape: self class wireShapeFingerprint )
 		to: socket.
+	self class logEvent: ( 'hello sent version=' , self class protocolVersion printString , ' shape=' , self class wireShapeFingerprint printString , ' codec=' , frame codec class name asString ).
 	raw := frame readFrom: socket timeoutSeconds: 5.
+	self class logEvent: ( 'hello received ' , ( self helloFieldsFor: raw ) ).
 	( self looksLikeHello: raw ) ifFalse: [
-		self rejectHandshake: 'Protocol: expected hello frame, got '
-			, ( [ ( raw at: 'kind' ) asString ] on: Error do: [ :e | raw class name ] ).
+		self rejectHandshake: 'Protocol: expected hello frame, got ' , ( [ ( raw at: 'kind' ) asString ] on: Error do: [ :ignored | raw class name ] ).
 		self error: 'Expected hello frame' ].
 	^ PRCHelloMessage fromWireMap: raw
 ]
@@ -725,6 +747,19 @@ PRCConnection >> handlersInteractive: interactive bulk: bulk queued: queued nest
 	scheduler interactive: interactive bulk: bulk queued: queued nested: nested
 ]
 
+{ #category : 'as yet unclassified' }
+PRCConnection >> helloFieldsFor: raw [
+	"Describe a received announcement for the trace without assuming its shape
+	 (bootstrap wire map or materialized envelope)."
+
+	| kind version shape codecs |
+	[ kind := ( raw at: 'kind' ) asString ] on: Error do: [ :ignored | kind := raw class name ].
+	[ version := ( raw at: 'version' ) printString ] on: Error do: [ :ignored | version := '?' ].
+	[ shape := ( raw at: 'shape' ) printString ] on: Error do: [ :ignored | shape := '?' ].
+	[ codecs := ( raw at: 'codecs' ) printString ] on: Error do: [ :ignored | codecs := '?' ].
+	^ 'kind=' , kind , ' version=' , version , ' shape=' , shape , ' codecs=' , codecs
+]
+
 { #category : 'initialization' }
 PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
 
@@ -780,17 +815,18 @@ PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
 { #category : 'private' }
 PRCConnection >> installNegotiatedCodec: hello [
 	"Install the codec both peers announced before any application frame crosses
-	the socket. Both ends compute the winner from the same two announcements,
-	so they cannot pick different codecs. A peer that announced no list stays
-	on msgpack. Soil frames are materialized instances, so it is selectable
-	only when both ends report the same wire shape fingerprint; a peer that
-	predates the shape key reports nil, which drops Soil and leaves STON,
-	whose named-key envelopes tolerate definition drift."
+	 the socket. Both ends compute the winner from the same two announcements,
+	 so they cannot pick different codecs. A peer that announced no list stays
+	 on msgpack. Soil frames are materialized instances, so it is selectable
+	 only when both ends report the same wire shape fingerprint; a peer that
+	 predates the shape key reports nil, which drops Soil and leaves STON,
+	 whose named-key envelopes tolerate definition drift."
+
 	| localNames remoteNames baseNames chosenName |
-	
-	localNames := self class wireCodecPreferences 
+
+	localNames := self class wireCodecPreferences
 		select: [ :name | ( PRCWireCodec wireCodecNamed: name ) isNotNil ].
-	
+
 	remoteNames := hello codecNames asArray.
 	remoteNames isEmpty ifTrue: [ remoteNames := #( 'msgpack' ) ].
 	( hello shape = self class wireShapeFingerprint ) ifFalse: [
@@ -799,10 +835,10 @@ PRCConnection >> installNegotiatedCodec: hello [
 	baseNames := localEndpointId < remoteEndpointId
 		             ifTrue: [ localNames ]
 		             ifFalse: [ remoteNames ].
-	chosenName := baseNames 
-		detect: [ :name | ( localNames includes: name ) and: [ remoteNames includes: name ] ] 
+	chosenName := baseNames
+		detect: [ :name | ( localNames includes: name ) and: [ remoteNames includes: name ] ]
 		ifNone: [ 'msgpack' ].
-	
+	self class logEvent: ( 'negotiate local=' , localNames printString , ' remote=' , remoteNames printString , ' shapeMatch=' , ( hello shape = self class wireShapeFingerprint ) printString , ' chosen=' , chosenName ).
 	frame codec: ( PRCWireCodec wireCodecNamed: chosenName ) new
 ]
 
@@ -1113,6 +1149,7 @@ PRCConnection >> processMessage: message [
 	 such frame (and a duplicated hello) is refused with a named failure frame
 	 before the connection closes, so the peer can see why the session died."
 
+	self class logEvent: ( 'recv ' , message class name asString , ( [ ' method=' , message method printString ] on: Error do: [ :ignored | '' ] ) , ( [ ' id=' , message identifier printString ] on: Error do: [ :ignored | '' ] ) ).
 	( message respondsTo: #isHello ) ifFalse: [
 		^ self rejectHandshake: 'Protocol: message type not understood' ].
 	message isHello ifTrue: [
@@ -1169,7 +1206,9 @@ PRCConnection >> proxyFor: aReference [
 PRCConnection >> readLoop [
 	[ [ self isRunning ] whileTrue: [ self processMessage: (frame readFrom: socket) ] ]
 		on: Error
-		do: [ :error | self closeWithReason: error messageText ]
+		do: [ :error |
+			self class logError: 'readLoop error:' exception: error.
+			self closeWithReason: error messageText ]
 ]
 
 { #category : 'private' }
@@ -1229,6 +1268,7 @@ PRCConnection >> rejectHandshake: reasonString [
 	 never reaches an application caller, so it stays transport noise."
 
 	| refusal |
+	self class logEvent: 'refusal: ' , reasonString.
 	refusal := PRCFailureMessage
 		id: UUID new asString
 		code: 'Protocol'
@@ -1237,7 +1277,7 @@ PRCConnection >> rejectHandshake: reasonString [
 		failureOwner: nil.
 	[ frame write: refusal to: socket ]
 		on: Error
-		do: [ :error | nil ].
+		do: [ :error | self class logError: 'refusal write failed:' exception: error ].
 	self closeWithReason: reasonString
 ]
 
@@ -1635,11 +1675,13 @@ PRCConnection >> start [
 		scheduler start.
 		readerProcess := [ self readLoop ] forkAt: Processor userBackgroundPriority.
 		maintenanceProcess := [ self maintenanceLoop ] forkAt: Processor userBackgroundPriority.
+		self class logEvent: ( 'session open id=' , sessionId , ' codec=' , frame codec class name asString ).
 		self subscribeToRemoteClassChanges.
 		self subscribeToRemoteMethodChanges
 	]
 	on: Error
 	do: [ :error |
+			self class logError: 'start failed:' exception: error.
 			scheduler stop.
 			socket destroy.
 			error pass ]

@@ -7,3 +7,9 @@ Class {
 	#category : 'PulsarRemoteRPC-Core',
 	#package : 'PulsarRemoteRPC-Core'
 }
+
+{ #category : 'testing' }
+PRCWireObject >> isHello [
+
+	^ false
+]

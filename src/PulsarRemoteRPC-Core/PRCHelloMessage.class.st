@@ -92,7 +92,7 @@ PRCHelloMessage >> endpoint: anObject [
 
 ]
 
-{ #category : 'as yet unclassified' }
+{ #category : 'testing' }
 PRCHelloMessage >> isHello [
 	^ true
 ]

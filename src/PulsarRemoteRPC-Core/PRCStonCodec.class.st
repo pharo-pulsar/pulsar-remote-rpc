@@ -17,11 +17,16 @@ PRCStonCodec >> decode: aByteArray [
 	 bytes, which would turn a corrupt frame into a silent partial value."
 
 	| reader value |
+	[
 	reader := STONReader on: aByteArray utf8Decoded readStream.
 	value := reader next.
 	reader atEnd ifFalse: [ self error: 'Trailing data after STON wire value' ].
 	self validateWireValue: value depth: 0.
-	^ value
+	^ value ]
+		on: Error
+		do: [ :error |
+			self class logFrame: ( 'ston DECODE FAILED n=' , aByteArray size printString , ' head=' , ( self class hexDump: aByteArray ) , ' ' , error class name asString , ': ' , ( [ error messageText asString ] on: Error do: [ :ignored | '?' ] ) ).
+			error pass ]
 ]
 
 { #category : 'encoding' }
@@ -30,6 +35,13 @@ PRCStonCodec >> encode: anObject [
 	 the same bounded value model PRCMessagePackCodec writes, so a hostile or
 	 accidental object graph fails here rather than reaching the socket."
 
-	self validateWireValue: anObject depth: 0.
-	^ (STON toString: anObject) utf8Encoded
+	| bytes |
+	[
+		self validateWireValue: anObject depth: 0.
+		bytes := (STON toString: anObject) utf8Encoded ]
+		on: Error
+		do: [ :error |
+			self class logFrame: ( 'ston ENCODE FAILED ' , anObject class name asString , ' ' , error class name asString , ': ' , ( [ error messageText asString ] on: Error do: [ :ignored | '?' ] ) ).
+			error pass ].
+	^ bytes
 ]

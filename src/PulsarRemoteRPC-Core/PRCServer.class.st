@@ -53,8 +53,7 @@ PRCServer >> acceptLoop [
 						true ] ].
 				admitted ifFalse: [ accepted destroy ] ifTrue: [
 					[ self admit: accepted ] forkAt: Processor userBackgroundPriority ] ] ] ]
-		on: Error do: [ :ignored | running ifTrue: [ running := false ] ]
-
+	on: Error do: [ :ignored | running ifTrue: [ running := false ]. PRCConnection logEvent: ( 'acceptLoop died: ' , ignored class name asString , ': ' , ( [ ignored messageText asString ] on: Error do: [ :e2 | '?' ] ) ) ]
 ]
 
 { #category : 'lifecycle' }
@@ -73,18 +72,19 @@ PRCServer >> admit: acceptedSocket [
 	[
 		session := PRCConnection onSocket: acceptedSocket dispatcher: dispatcher.
 		handlerLimits ifNotNil: [
-				session
-					handlersInteractive: handlerLimits first
-					bulk: handlerLimits second
-					queued: handlerLimits third
-					nested: handlerLimits fourth ].
+			session
+				handlersInteractive: handlerLimits first
+				bulk: handlerLimits second
+				queued: handlerLimits third
+				nested: handlerLimits fourth ].
 		session onClose: releaseSlot.
 		lock critical: [ sessions add: session ].
 		session start ]
 		on: Error
 		do: [ :error |
-				releaseSlot value.
-				acceptedSocket destroy ]
+			PRCConnection logError: 'admit failed:' exception: error.
+			releaseSlot value.
+			acceptedSocket destroy ]
 ]
 
 { #category : 'accessing' }
@@ -170,9 +170,14 @@ PRCServer >> startOnPort: port [
 	 server := PRCServer new startOnPort: 9000."
 
 	socket := Socket newTCP: SocketAddressInformation addressFamilyINET4.
-	socket listenOn: port backlogSize: 16 interface: (NetNameResolver addressForName: '127.0.0.1').
+	[ socket listenOn: port backlogSize: 16 interface: (NetNameResolver addressForName: '127.0.0.1') ]
+		on: Error
+		do: [ :error |
+			PRCConnection logEvent: ( 'bind FAILED port=' , port printString , ' ' , error class name asString , ': ' , ( [ error messageText asString ] on: Error do: [ :ignored | '?' ] ) ).
+			error pass ].
 	running := true.
 	process := [ self acceptLoop ] forkAt: Processor userBackgroundPriority.
+	PRCConnection logEvent: ( 'listening on ' , port printString ).
 	^ self
 ]
 
