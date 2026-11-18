@@ -34,7 +34,9 @@ PRCInspectionCollector class >> on: anObject inspectionClass: aClass [
 
 { #category : 'collecting' }
 PRCInspectionCollector >> basicContextFromPragma: aPragma [
-	"Build the context locally and let the proxy run the panel's configuration method in this image. Forwarding it to the peer would send a UI presenter across the wire and can deadlock or auto-debug the peer."
+	"Build the context locally and let the proxy run the panel's configuration method 
+	 in this image. Forwarding it to the peer would send a UI presenter across the wire 
+	 and can deadlock or auto-debug the peer."
 	| context |
 	context := StInspectionContext fromPragma: aPragma.
 	context inspectedObject: self inspectedObject.
