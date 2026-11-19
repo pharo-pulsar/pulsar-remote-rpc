@@ -195,7 +195,7 @@ PRCConnection >> addOnClose: aBlock [
 	alreadyClosed ifTrue: [ aBlock value ]
 ]
 
-{ #category : 'rivate\'' }
+{ #category : 'private' }
 PRCConnection >> answerRequest: identifier method: method parameters: parameters [  
 
 	^ self answerRequest: identifier method: method parameters: parameters hold: nil
@@ -583,7 +583,7 @@ PRCConnection >> failureAt: anId [
 	^ stateLock critical: [ failureRegistry at: anId ifAbsent: [ nil ] ]
 ]
 
-{ #category : 'ccessing\'' }
+{ #category : 'accessing' }
 PRCConnection >> failureContextAt: anId [  
 	"Answer the frozen signaler stack kept for this connection's failure ID,
 	or nil when it was evicted or never captured. Object.error serves this
@@ -592,7 +592,7 @@ PRCConnection >> failureContextAt: anId [
 	^ stateLock critical: [ failureContexts at: anId ifAbsent: [ nil ] ]
 ]
 
-{ #category : 'ccessing\'' }
+{ #category : 'accessing' }
 PRCConnection >> failureContextDepthLimit [  
 	"Number of stack frames kept per captured failure stack, deepest first.
 	Keeps a deep failure from pinning the connection through its copies."
@@ -906,7 +906,7 @@ PRCConnection >> loadEnvironmentBindingsFor: aFacade [
 PRCConnection >> localEndpointId [ ^ localEndpointId
 ]
 
-{ #category : 'as yet unclassified' }
+{ #category : 'testing' }
 PRCConnection >> looksLikeHello: raw [
 	"Hello arrives either as the bootstrap wire map (legacy MessagePack keys)
 	 or, from a peer that already speaks an envelope dialect, as a real
@@ -1192,7 +1192,7 @@ PRCConnection >> registerDebugSession: aHandle [
 	self debugSessions at: aHandle identifier put: aHandle
 ]
 
-{ #category : 'rivate\'' }
+{ #category : 'private' }
 PRCConnection >> registerFailure: anError [  
 	"Keep a bounded tail of recent handler failures so the peer can resolve
 	the real exception lazily. Nothing is exported unless the peer asks."
@@ -1200,7 +1200,7 @@ PRCConnection >> registerFailure: anError [
 	^ self registerFailure: anError context: nil
 ]
 
-{ #category : 'rivate\'' }
+{ #category : 'private' }
 PRCConnection >> registerFailure: anError context: aContext [  
 	"Keep the failure and, when given one, the frozen signaler stack that was
 	copied where the failure was raised. Exception and stack are evicted
@@ -1220,7 +1220,7 @@ PRCConnection >> registerFailure: anError context: aContext [
 			^ id ]
 ]
 
-{ #category : 'as yet unclassified' }
+{ #category : 'private' }
 PRCConnection >> rejectHandshake: reasonString [
 	"Close the connection visibly: a failure frame naming the protocol error
 	 crosses the socket first, in the codec the session currently speaks, then
@@ -1525,13 +1525,13 @@ self send: ( PRCFailureMessage id: identifier code: code message: message failur
 
 ]
 
-{ #category : 'rivate\'' }
+{ #category : 'private' }
 PRCConnection >> sendFailure: anError request: identifier context: aContext [  
 
 	^ self sendFailure: anError request: identifier context: aContext hold: nil
 ]
 
-{ #category : 'rivate\'' }
+{ #category : 'private' }
 PRCConnection >> sendFailure: anError request: identifier context: aContext hold: holdMilliseconds [  
 	"Report a handler failure. The wire carries the code, a self-contained
 	message, and a failure locator: the exception itself is never sent unless
@@ -1583,7 +1583,7 @@ PRCConnection >> shouldAutoDebugMethod: methodName lane: lane [
 	^ scheduler outgoingDepth = 0
 ]
 
-{ #category : 'ccessing\'' }
+{ #category : 'accessing' }
 PRCConnection >> snapshotSignalerContextOf: anError [  
 	"Answer a detached copy of the failing stack while it is still intact
 	(answerRequest: calls this from the failure handler, before unwinding).
