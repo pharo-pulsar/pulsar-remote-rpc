@@ -22,7 +22,7 @@ PRCRequestMessage class >> fromWireMap: aDictionary [
 
 	| method |
 	method := aDictionary at: 'm'.
-	method isString ifFalse: [ self error: 'Invalid RPC method name' ].
+	method isString ifFalse: [ PRCMessageError signal: 'Invalid RPC method name' ].
 	^ self
 		  id: (aDictionary at: 'id' ifAbsent: [ nil ])
 		  method: method
@@ -170,11 +170,11 @@ PRCRequestMessage >> trackedCallIdentifier [
 { #category : 'decoding' }
 PRCRequestMessage >> validateForDispatch [
 
-	self method isString ifFalse: [ self error: 'Invalid RPC method name' ].
+	self method isString ifFalse: [ PRCMessageError signal: 'Invalid RPC method name' ].
 	((self depth isInteger and: [ self depth between: 0 and: 128 ]) and: [ self lane = 'interactive' or: [ self lane = 'bulk' ] ])
-		ifFalse: [ self error: 'Invalid RPC scheduling fields' ].
-	(self hold isNil or: [ self hold isInteger and: [ self hold > 0 ] ]) ifFalse: [ self error: 'Invalid RPC hold' ].
-	(self debug == true or: [ self debug == false ]) ifFalse: [ self error: 'Invalid RPC debug flag' ]
+		ifFalse: [ PRCMessageError signal: 'Invalid RPC scheduling fields' ].
+	(self hold isNil or: [ self hold isInteger and: [ self hold > 0 ] ]) ifFalse: [ PRCMessageError signal: 'Invalid RPC hold' ].
+	(self debug == true or: [ self debug == false ]) ifFalse: [ PRCMessageError signal: 'Invalid RPC debug flag' ]
 ]
 
 { #category : 'decoding' }

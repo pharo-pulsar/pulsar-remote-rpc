@@ -379,7 +379,7 @@ server startOnPort: 0.
 client close.
 client := PRCConnection connectTo: '127.0.0.1' port: server port dispatcher: clientDispatcher.
 self should: [ old at: #Object ] raise: Error.
-self should: [ client proxyFor: old ] raise: Error.
+self should: [ client proxyFor: old ] raise: PRCReferenceError.
 self assert: (client environment at: #Object) name identicalTo: #Object
 ]
 

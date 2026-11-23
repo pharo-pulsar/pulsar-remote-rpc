@@ -60,8 +60,8 @@ PRCDebugSession >> connection [
 { #category : 'accessing' }
 PRCDebugSession >> contextAt: aFrameId [
 	(aFrameId isInteger and: [ aFrameId > 0 ])
-		ifFalse: [ self error: 'Invalid debug frame identifier' ].
-	^ frames at: aFrameId ifAbsent: [ self error: 'Unknown or stale debug frame' ]
+		ifFalse: [ PRCInvalidParametersError signal: 'Invalid debug frame identifier' ].
+	^ frames at: aFrameId ifAbsent: [ PRCDebugTargetUnknown signal: 'Unknown or stale debug frame' ]
 ]
 
 { #category : 'accessing' }
@@ -94,7 +94,7 @@ PRCDebugSession >> finishWithValue: aValue [
 						                state := #returned.
 						                true ]
 				                ifFalse: [ false ] ].
-	shouldFinish ifFalse: [ self error: 'Remote debug session is no longer live' ].
+	shouldFinish ifFalse: [ PRCDebugSessionNotLive signal: 'Remote debug session is no longer live' ].
 	[ requestId ifNotNil: [ connection send: (PRCResultMessage id: requestId value: aValue) ] ]
 		on: Error
 		do: [ :ignored | nil ].
@@ -108,7 +108,7 @@ PRCDebugSession >> finishWithValue: aValue [
 { #category : 'accessing' }
 PRCDebugSession >> frameDescriptorFor: aContext index: anIndex [
 	| id frame homeId |
-	id := frameIds at: aContext ifAbsent: [ self error: 'Unknown debug frame' ].
+	id := frameIds at: aContext ifAbsent: [ PRCDebugTargetUnknown signal: 'Unknown debug frame' ].
 	homeId := nil.
 	aContext isBlockContext ifTrue: [
 		| home |
@@ -219,7 +219,7 @@ PRCDebugSession >> proceed [
 		state = #live
 			ifTrue: [ state := #proceeded. true ]
 			ifFalse: [ false ] ].
-	shouldResume ifFalse: [ self error: 'Remote debug session is no longer live' ].
+	shouldResume ifFalse: [ PRCDebugSessionNotLive signal: 'Remote debug session is no longer live' ].
 	self unregister.
 	process resume.
 	^ true
@@ -255,7 +255,7 @@ PRCDebugSession >> requestId [
 
 { #category : 'accessing' }
 PRCDebugSession >> requireLive [
-	state = #live ifFalse: [ self error: 'Remote debug session is no longer live' ]
+	state = #live ifFalse: [ PRCDebugSessionNotLive signal: 'Remote debug session is no longer live' ]
 ]
 
 { #category : 'stepping' }
@@ -292,7 +292,7 @@ PRCDebugSession >> returnExpression: aString frame: aFrameId [
 		| frameContext |
 		self requireLive.
 		(aString isString and: [ aString isEmpty not ])
-			ifFalse: [ self error: 'Expected a return value expression' ].
+			ifFalse: [ PRCInvalidParametersError signal: 'Expected a return value expression' ].
 		frameContext := self contextAt: aFrameId.
 		OpalEvaluator new
 			context: frameContext;
@@ -322,9 +322,9 @@ PRCDebugSession >> stackPageFrom: start count: count [
 	| contexts page index |
 	self requireLive.
 	(start isInteger and: [ start >= 1 ])
-		ifFalse: [ self error: 'Invalid debug stack start' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Invalid debug stack start' ].
 	(count isInteger and: [ count > 0 ])
-		ifFalse: [ self error: 'Invalid debug stack count' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Invalid debug stack count' ].
 	contexts := self contextsUpToBoundary.
 	self rebuildFrameMaps: contexts.
 	page := OrderedCollection new.

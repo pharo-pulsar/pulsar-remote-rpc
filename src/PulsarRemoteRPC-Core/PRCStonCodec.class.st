@@ -19,7 +19,7 @@ PRCStonCodec >> decode: aByteArray [
 	| reader value |
 	reader := STONReader on: aByteArray utf8Decoded readStream.
 	value := reader next.
-	reader atEnd ifFalse: [ self error: 'Trailing data after STON wire value' ].
+	reader atEnd ifFalse: [ PRCWireValueError signal: 'Trailing data after STON wire value' ].
 	self validateWireValue: value depth: 0.
 	^ value
 ]

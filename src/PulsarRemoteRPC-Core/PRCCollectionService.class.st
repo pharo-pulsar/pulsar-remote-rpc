@@ -24,7 +24,7 @@ PRCCollectionService class >> dictionaryAt: parameters in: session [
 	| dictionary key codec prepared |
 	dictionary := parameters at: 'receiver'.
 	( dictionary isKindOf: Dictionary )
-		ifFalse: [ self error: 'Remote object is not a dictionary' ].
+		ifFalse: [ PRCInvalidTargetError signal: 'Remote object is not a dictionary' ].
 	key := parameters at: 'key'.
 	( dictionary includesKey: key )
 		ifFalse: [ ^ Dictionary newFrom: { 'found' -> false } ].
@@ -34,7 +34,7 @@ PRCCollectionService class >> dictionaryAt: parameters in: session [
 		in: session
 		codec: codec
 		availableBytes: self maxPageBytes.
-	prepared ifNil: [ self error: 'Dictionary value exceeds the page byte limit' ].
+	prepared ifNil: [ PRCWireValueError signal: 'Dictionary value exceeds the page byte limit' ].
 	^ Dictionary newFrom: { 'found' -> true. 'value' -> prepared first }
 ]
 
@@ -83,13 +83,13 @@ PRCCollectionService class >> dictionaryPage: parameters in: session prepare: aB
 	| dictionary start count size associations stop items index bytesUsed codec prepared |
 	dictionary := parameters at: 'receiver'.
 	( dictionary isKindOf: Dictionary )
-		ifFalse: [ self error: 'Remote object is not a dictionary' ].
+		ifFalse: [ PRCInvalidTargetError signal: 'Remote object is not a dictionary' ].
 	start := parameters at: 'start' ifAbsent: [ nil ].
 	count := parameters at: 'count' ifAbsent: [ nil ].
 	size := dictionary size.
 	( start isInteger and: [ count isInteger and: [ count > 0
 		and: [ start between: 1 and: size + 1 ] ] ] )
-		ifFalse: [ self error: 'Invalid dictionary page range' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Invalid dictionary page range' ].
 	associations := dictionary associations.
 	stop := ( start + ( count min: self maxPageItems ) - 1 ) min: size.
 	items := OrderedCollection new.
@@ -104,7 +104,7 @@ PRCCollectionService class >> dictionaryPage: parameters in: session prepare: aB
 			value: self maxPageBytes - bytesUsed.
 		prepared
 			ifNil: [
-				items isEmpty ifTrue: [ self error: 'Dictionary page item exceeds byte limit' ].
+				items isEmpty ifTrue: [ PRCWireValueError signal: 'Dictionary page item exceeds byte limit' ].
 				stop := index - 1 ]
 			ifNotNil: [ :encoded |
 				items add: encoded first.
@@ -152,7 +152,7 @@ PRCCollectionService class >> itemFor: value in: session codec: codec availableB
 		encodedSize > available ifTrue: [ ^ nil ].
 		reference := session export: value ].
 	encodedSize := (codec encode: (reference asWireValueWithGeneration: 16rFFFFFFFFFFFFFFFF)) size.
-	encodedSize > available ifTrue: [ self error: 'Collection page item exceeds byte limit' ].
+	encodedSize > available ifTrue: [ PRCWireValueError signal: 'Collection page item exceeds byte limit' ].
 	^ { reference. encodedSize }
 ]
 
@@ -170,13 +170,13 @@ PRCCollectionService class >> page: parameters in: session [
 	| identifier collection start count size stop items index bytesUsed codec prepared |
 	collection := parameters at: 'receiver'.
 	(collection isKindOf: SequenceableCollection)
-		ifFalse: [ self error: 'Remote object is not a sequenceable collection' ].
+		ifFalse: [ PRCInvalidTargetError signal: 'Remote object is not a sequenceable collection' ].
 	start := parameters at: 'start' ifAbsent: [ nil ].
 	count := parameters at: 'count' ifAbsent: [ nil ].
 	size := collection size.
 	(start isInteger and: [ count isInteger and: [ count > 0
 		and: [ start between: 1 and: size + 1 ] ] ])
-		ifFalse: [ self error: 'Invalid collection page range' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Invalid collection page range' ].
 	stop := (start + (count min: self maxPageItems) - 1) min: size.
 	items := OrderedCollection new.
 	index := start.
@@ -186,7 +186,7 @@ PRCCollectionService class >> page: parameters in: session [
 		prepared := self itemFor: (collection at: index)
 			in: session codec: codec availableBytes: self maxPageBytes - bytesUsed.
 		prepared ifNil: [
-			items isEmpty ifTrue: [ self error: 'Collection page item exceeds byte limit' ].
+			items isEmpty ifTrue: [ PRCWireValueError signal: 'Collection page item exceeds byte limit' ].
 			stop := index - 1 ] ifNotNil: [
 			items add: prepared first.
 			bytesUsed := bytesUsed + prepared second.

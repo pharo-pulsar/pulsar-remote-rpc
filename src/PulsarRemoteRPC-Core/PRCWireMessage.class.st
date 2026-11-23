@@ -15,7 +15,7 @@ PRCWireMessage class >> messageFromWireMap: aDictionary [
 	 per-class fromWireMap: and in validateForDispatch."
 
 	| kind |
-	kind := aDictionary at: 't' ifAbsent: [ self error: 'Missing RPC message type' ].
+	kind := aDictionary at: 't' ifAbsent: [ PRCMessageError signal: 'Missing RPC message type' ].
 	kind = 0 ifTrue: [ ^ PRCRequestMessage fromWireMap: aDictionary ].
 	kind = 2 ifTrue: [ ^ PRCNotificationMessage fromWireMap: aDictionary ].
 	kind = 1 ifTrue: [
@@ -23,7 +23,7 @@ PRCWireMessage class >> messageFromWireMap: aDictionary [
 				ifTrue: [ ^ PRCResultMessage fromWireMap: aDictionary ]
 				ifFalse: [ ^ PRCFailureMessage fromWireMap: aDictionary ] ].
 	kind = 3 ifTrue: [ ^ PRCCancelMessage fromWireMap: aDictionary ].
-	self error: 'Invalid RPC message type'
+	PRCMessageError signal: 'Invalid RPC message type'
 ]
 
 { #category : 'accessing' }

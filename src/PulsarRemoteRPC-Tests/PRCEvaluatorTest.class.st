@@ -103,7 +103,7 @@ PRCEvaluatorTest >> testLocalReceiversKeepLocalEvaluation [
 { #category : 'tests' }
 PRCEvaluatorTest >> testLocallyCompiledMethodsAreRefused [
 	"The old path must fail locally with a clear message instead of a peer primitive crash."
-	self should: [ self remoteCollection withArgs: #() executeMethod: ( Object >> #yourself ) ] raise: Error
+	self should: [ self remoteCollection withArgs: #() executeMethod: ( Object >> #yourself ) ] raise: PRCInvalidTargetError
 ]
 
 { #category : 'tests' }

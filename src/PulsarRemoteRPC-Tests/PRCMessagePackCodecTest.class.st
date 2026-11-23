@@ -20,20 +20,20 @@ PRCMessagePackCodecTest >> testKnownMessagePackBytes [
 PRCMessagePackCodecTest >> testMalformedTypedValuesAreRejected [
 | codec |
 codec := PRCMessagePackCodec new.
-self should: [ codec decode: #[199 4 1 97] ] raise: Error.
-self should: [ codec decode: #[199 1 127 0] ] raise: Error.
-self should: [ codec decode: #[214 2 0 17 0 0] ] raise: Error.
-self should: [ codec decode: #[214 2 0 0 216 0] ] raise: Error
+self should: [ codec decode: #[199 4 1 97] ] raise: PRCWireValueError.
+self should: [ codec decode: #[199 1 127 0] ] raise: PRCWireValueError.
+self should: [ codec decode: #[214 2 0 17 0 0] ] raise: PRCWireValueError.
+self should: [ codec decode: #[214 2 0 0 216 0] ] raise: PRCWireValueError
 ]
 
 { #category : 'tests' }
 PRCMessagePackCodecTest >> testRejectsMalformedAndUnsupportedValues [
 	| codec |
 	codec := PRCMessagePackCodec new.
-	self should: [ codec decode: #[218 0 4 65] ] raise: Error.
-	self should: [ codec decode: #[192 0] ] raise: Error.
-	self should: [ codec encode: Object new ] raise: Error.
-	self should: [ codec encode: 18446744073709551616 ] raise: Error
+	self should: [ codec decode: #[218 0 4 65] ] raise: PRCWireValueError.
+	self should: [ codec decode: #[192 0] ] raise: PRCWireValueError.
+	self should: [ codec encode: Object new ] raise: PRCWireValueError.
+	self should: [ codec encode: 18446744073709551616 ] raise: PRCWireValueError
 ]
 
 { #category : 'tests' }

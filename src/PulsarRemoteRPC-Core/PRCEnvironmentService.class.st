@@ -15,7 +15,7 @@ PRCEnvironmentService class >> bindings: parameters in: session [
 	"Answer the environment binding names as a few chunk strings (LF separated)."
 	| target environment names |
 	target := parameters at: 'receiver'.
-	( target isKindOf: Behavior ) ifFalse: [ self error: 'Remote object is not a class' ].
+	( target isKindOf: Behavior ) ifFalse: [ PRCInvalidTargetError signal: 'Remote object is not a class' ].
 	environment := target environment.
 	names := ( ( environment classNames collect: [ :each | each asString ] )
 		, ( environment nonClassNames collect: [ :each | each asString ] )

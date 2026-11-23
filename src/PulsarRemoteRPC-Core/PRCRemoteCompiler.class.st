@@ -25,7 +25,7 @@ PRCRemoteCompiler >> evaluateWithErrorsDo: anErrorBlock [
 		ifTrue: [ ^ super evaluateWithErrorsDo: anErrorBlock ].
 	response := target prcConnection remoteEvaluate: self source on: target.
 	( response isArray and: [ response size = 2 ] )
-		ifFalse: [ ^ self error: 'Invalid remote evaluation response' ].
+		ifFalse: [ ^ PRCMessageError signal: 'Invalid remote evaluation response' ].
 	status := response first.
 	status = 'ok' ifTrue: [ ^ response second ].
 	status = 'compileError' ifTrue: [ ^ anErrorBlock cull: response second ].

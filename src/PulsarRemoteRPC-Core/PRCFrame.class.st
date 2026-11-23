@@ -32,7 +32,7 @@ PRCFrame >> encodedBytesFor: aValue [
 	| bytes size |
 	bytes := codec encode: aValue.
 	size := bytes size.
-	(size between: 1 and: maxFrameSize) ifFalse: [ self error: 'Frame exceeds size limit' ].
+	(size between: 1 and: maxFrameSize) ifFalse: [ PRCFrameError signal: 'Frame exceeds size limit' ].
 	^ bytes
 ]
 
@@ -45,7 +45,7 @@ PRCFrame >> initialize [
 
 { #category : 'accessing' }
 PRCFrame >> maxFrameSize: anInteger [
-	(anInteger between: 1 and: 16rFFFFFFFF) ifFalse: [ self error: 'Invalid frame limit' ].
+	(anInteger between: 1 and: 16rFFFFFFFF) ifFalse: [ PRCConfigurationError signal: 'Invalid frame limit' ].
 	maxFrameSize := anInteger
 ]
 
@@ -80,7 +80,7 @@ PRCFrame >> readFrom: socket [
 	header := self readExactly: 4 from: socket.
 	size := 0.
 	1 to: 4 do: [ :index | size := size + ((header at: index) bitShift: (index - 1) * 8) ].
-	(size between: 1 and: maxFrameSize) ifFalse: [ self error: 'Frame exceeds size limit' ].
+	(size between: 1 and: maxFrameSize) ifFalse: [ PRCFrameError signal: 'Frame exceeds size limit' ].
 	bytes := self readExactly: size from: socket.
 	^ codec decode: bytes
 ]
@@ -91,7 +91,7 @@ PRCFrame >> readFrom: socket timeoutSeconds: seconds [
 	header := self readExactly: 4 from: socket timeoutSeconds: seconds.
 	size := 0.
 	1 to: 4 do: [ :index | size := size + ((header at: index) bitShift: (index - 1) * 8) ].
-	(size between: 1 and: maxFrameSize) ifFalse: [ self error: 'Frame exceeds size limit' ].
+	(size between: 1 and: maxFrameSize) ifFalse: [ PRCFrameError signal: 'Frame exceeds size limit' ].
 	^ codec decode: (self readExactly: size from: socket timeoutSeconds: seconds)
 ]
 
@@ -106,7 +106,7 @@ PRCFrame >> writeBytes: bytes to: socket [
 	 TCP delayed acknowledgements and add tens of milliseconds per RPC."
 	| size packet |
 	size := bytes size.
-	(size between: 1 and: maxFrameSize) ifFalse: [ self error: 'Frame exceeds size limit' ].
+	(size between: 1 and: maxFrameSize) ifFalse: [ PRCFrameError signal: 'Frame exceeds size limit' ].
 	packet := ByteArray new: size + 4.
 	1 to: 4 do: [ :index | packet at: index put: ((size bitShift: (index - 1) * -8) bitAnd: 16rFF) ].
 	packet replaceFrom: 5 to: size + 4 with: bytes startingAt: 1.

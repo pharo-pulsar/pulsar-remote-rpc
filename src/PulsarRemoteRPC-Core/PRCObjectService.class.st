@@ -73,7 +73,7 @@ PRCObjectService class >> drop: entries in: session [
 
 (entries isArray and: [ entries size <= 1000 and: [ entries allSatisfy: [ :entry |
     entry isArray and: [ entry size = 2 and: [ entry allSatisfy: [ :number | number isInteger and: [ number > 0 ] ] ] ] ] ] ])
-    ifFalse: [ self error: 'Invalid reference-drop batch' ].
+    ifFalse: [ PRCInvalidParametersError signal: 'Invalid reference-drop batch' ].
 ^ session dropExportedReferences: entries
 ]
 
@@ -90,7 +90,7 @@ PRCObjectService class >> failure: parameters in: session [
 		ifTrue: [ parameters at: 'id' ifAbsent: [ nil ] ]
 		ifFalse: [ nil ].
 	failure := session failureAt: id.
-	failure ifNil: [ self error: 'Failure information expired' ].
+	failure ifNil: [ PRCReferenceExpired signal: 'Failure information expired' ].
 	result := Dictionary newFrom: { ('exception' -> (self resultFor: failure in: session)) }.
 	result at: 'held' put: (session isHoldingFailure: id).
 	context := session failureContextAt: id.
@@ -111,7 +111,7 @@ PRCObjectService class >> failureRelease: parameters in: session [
 		ifTrue: [ parameters at: 'id' ifAbsent: [ nil ] ]
 		ifFalse: [ nil ].
 	(id isString and: [ id isEmpty not ])
-		ifFalse: [ self error: 'Expected a failure ID string' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Expected a failure ID string' ].
 	^ session releaseHeldFailure: id
 ]
 
@@ -137,7 +137,7 @@ PRCObjectService class >> invoke: parameters in: session [
 	selector := parameters at: 'selector'.
 	arguments := parameters at: 'arguments'.
 	( selector isString and: [ selector isEmpty not and: [ arguments isArray ] ] )
-		ifFalse: [ self error: 'Invalid selector or argument array' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Invalid selector or argument array' ].
 	arguments := arguments collect: [ :each | session objectFor: each ].
 	result := [ ( Object >> #perform:withArguments: ) valueWithReceiver: target arguments: { selector asSymbol. arguments } ]
 		on: BlockCannotReturn
@@ -223,11 +223,11 @@ PRCObjectService class >> release: parameters in: session [
 PRCObjectService class >> renew: parameters in: session [
 
 	| identifiers |
-	(parameters isKindOf: Dictionary) ifFalse: [ self error: 'Invalid renewal parameters' ].
+	(parameters isKindOf: Dictionary) ifFalse: [ PRCInvalidParametersError signal: 'Invalid renewal parameters' ].
 	identifiers := parameters at: 'ids' ifAbsent: [ nil ].
 	(identifiers isArray and: [ identifiers size <= 1000
 		and: [ identifiers allSatisfy: [ :identifier | identifier isInteger and: [ identifier > 0 ] ] ] ])
-		ifFalse: [ self error: 'Invalid renewal batch' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Invalid renewal batch' ].
 	^ session renewExportedIds: identifiers
 ]
 
@@ -241,13 +241,13 @@ PRCObjectService class >> resultFor: result in: session [
 PRCObjectService class >> targetIdFrom: parameters in: session [
 
 	| identifier |
-	(parameters isKindOf: Dictionary) ifFalse: [ self error: 'Invalid object operation parameters' ].
+	(parameters isKindOf: Dictionary) ifFalse: [ PRCInvalidParametersError signal: 'Invalid object operation parameters' ].
 	((parameters at: 'session' ifAbsent: [ nil ]) = session sessionId
 		and: [ (parameters at: 'owner' ifAbsent: [ nil ]) = session localEndpointId ])
-		ifFalse: [ self error: 'Object reference belongs to another session or owner' ].
+		ifFalse: [ PRCReferenceInvalid signal: 'Object reference belongs to another session or owner' ].
 	identifier := parameters at: 'target' ifAbsent: [ nil ].
 	(identifier isInteger and: [ identifier > 0 ])
-		ifFalse: [ self error: 'Invalid object reference id' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Invalid object reference id' ].
 	^ identifier
 ]
 

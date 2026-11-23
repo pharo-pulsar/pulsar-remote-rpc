@@ -251,7 +251,7 @@ PRCRemoteContext >> tempNamed: aName [
 	| entries |
 	entries := self argumentEntries , self temporaryEntries.
 	^ (entries detect: [ :each | (each at: 'name') asString = aName asString ] ifNone: [ nil ])
-		ifNil: [ self error: 'Unknown remote temporary: ' , aName asString ]
+		ifNil: [ PRCDebugTargetUnknown signal: 'Unknown remote temporary: ' , aName asString ]
 		ifNotNil: [ :entry | entry at: 'value' ifAbsent: [ nil ] ]
 ]
 

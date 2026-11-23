@@ -95,7 +95,7 @@ PRCConnection class >> connectTo: host port: port dispatcher: aDispatcher [
             dispatcher: PRCDispatcher new."
 	| socket connection |
 
-	(#('127.0.0.1' 'localhost') includes: host) ifFalse: [ self error: 'RPC permits loopback connections only' ].
+	(#('127.0.0.1' 'localhost') includes: host) ifFalse: [ PRCConfigurationError signal: 'RPC permits loopback connections only' ].
 	
 	socket := Socket newTCP: SocketAddressInformation addressFamilyINET4.
 	
@@ -435,7 +435,7 @@ PRCConnection >> dispatcher [
 { #category : 'private' }
 PRCConnection >> dropExportedReferences: entries [
 ^ stateLock critical: [
-    running ifFalse: [ self error: 'RPC connection closed' ].
+    running ifFalse: [ PRCConnectionClosed signal: 'RPC connection closed' ].
     objectRegistry dropReferences: entries ]
 ]
 
@@ -485,7 +485,7 @@ PRCConnection >> exchangeHello [
 	( self looksLikeHello: raw ) ifFalse: [
 		self rejectHandshake: 'Protocol: expected hello frame, got '
 			, ( [ ( raw at: 'kind' ) asString ] on: Error do: [ :ignored | raw class name ] ).
-		self error: 'Expected hello frame' ].
+		PRCMessageError signal: 'Expected hello frame' ].
 	^ PRCHelloMessage fromWireMap: raw
 ]
 
@@ -557,7 +557,7 @@ PRCConnection >> export: anObject [
 | identifier |
 (PRCRemoteObject isProxy: anObject) ifTrue: [ ^ self referenceFor: anObject ].
 identifier := stateLock critical: [
-    running ifFalse: [ self error: 'RPC connection closed' ].
+    running ifFalse: [ PRCConnectionClosed signal: 'RPC connection closed' ].
     objectRegistry idFor: anObject ].
 ^ PRCReference session: sessionId owner: localEndpointId id: identifier
     metadata: ( PRCReference metadataFor: anObject )
@@ -923,7 +923,7 @@ PRCConnection >> looksLikeHello: raw [
 PRCConnection >> maintenanceIntervalMilliseconds: anInteger [
 	"Set the optional lease-renewal interval in milliseconds (10 through 60000) and wake maintenance. Collected references are checked at least once per bounded maintenance wait, regardless of the renewal interval."
 	(anInteger isInteger and: [ anInteger between: 10 and: 60000 ])
-		ifFalse: [ self error: 'Invalid RPC maintenance interval' ].
+		ifFalse: [ PRCConfigurationError signal: 'Invalid RPC maintenance interval' ].
 	maintenanceIntervalMilliseconds := anInteger.
 	maintenanceWakeup signal
 ]
@@ -983,7 +983,7 @@ self send: ( PRCNotificationMessage method: methodName parameters: parameters
 { #category : 'references' }
 PRCConnection >> objectAtExportedId: anIdentifier [
 	^ stateLock critical: [
-		running ifFalse: [ self error: 'RPC connection closed' ].
+		running ifFalse: [ PRCConnectionClosed signal: 'RPC connection closed' ].
 		objectRegistry objectAt: anIdentifier ]
 ]
 
@@ -1155,7 +1155,7 @@ PRCConnection >> proxyFor: aReference [
 	referenceTracker track: descriptor.
 	^ stateLock critical: [
 		| slot proxy |
-		running ifFalse: [ self error: 'RPC connection closed' ].
+		running ifFalse: [ PRCConnectionClosed signal: 'RPC connection closed' ].
 		slot := proxiesById at: descriptor identifier ifAbsentPut: [ WeakArray new: 1 ].
 		proxy := slot at: 1.
 		proxy ifNil: [
@@ -1261,7 +1261,7 @@ referenceTracker revokeId: descriptor identifier.
 { #category : 'references' }
 PRCConnection >> releaseExportedId: anIdentifier [
 	^ stateLock critical: [
-		running ifFalse: [ self error: 'RPC connection closed' ].
+		running ifFalse: [ PRCConnectionClosed signal: 'RPC connection closed' ].
 		objectRegistry releaseId: anIdentifier ]
 ]
 
@@ -1397,7 +1397,7 @@ PRCConnection >> removePending: aCall [
 { #category : 'references' }
 PRCConnection >> renewExportedIds: identifiers [
 	^ stateLock critical: [
-		running ifFalse: [ self error: 'RPC connection closed' ].
+		running ifFalse: [ PRCConnectionClosed signal: 'RPC connection closed' ].
 		objectRegistry renewIds: identifiers ]
 ]
 
@@ -1449,12 +1449,12 @@ PRCConnection >> request: methodName with: parameters lane: lane hold: holdMilli
 	 process. Auto-debug marks top-level interactive calls when enabled."
 
 	| call identifier message effectiveDebug |
-	(#( 'interactive' 'bulk' ) includes: lane) ifFalse: [ self error: 'Invalid RPC request lane' ].
-	(debug == true or: [ debug == false ]) ifFalse: [ self error: 'Invalid RPC debug flag' ].
+	(#( 'interactive' 'bulk' ) includes: lane) ifFalse: [ PRCInvalidParametersError signal: 'Invalid RPC request lane' ].
+	(debug == true or: [ debug == false ]) ifFalse: [ PRCMessageError signal: 'Invalid RPC debug flag' ].
 	effectiveDebug := debug or: [ self shouldAutoDebugMethod: methodName lane: lane ].
 	call := PRCPendingCall new.
 	identifier := stateLock critical: [
-			              running ifFalse: [ self error: 'RPC connection closed' ].
+			              running ifFalse: [ PRCConnectionClosed signal: 'RPC connection closed' ].
 			              nextId := nextId + 1.
 			              pending at: nextId put: call.
 			              nextId ].
@@ -1501,7 +1501,7 @@ PRCConnection >> send: message [
 	"Serialize whole frames under sendLock. Record publications while encoding; undo them if bytes cannot be produced. Once writing starts, a socket error closes the session because delivery is uncertain."
 sendLock critical: [
     | publications bytes |
-    self isRunning ifFalse: [ self error: 'RPC connection closed' ].
+    self isRunning ifFalse: [ PRCConnectionClosed signal: 'RPC connection closed' ].
     publications := Dictionary new.
     [ bytes := frame encodedBytesFor: (referenceCodec encode: message publications: publications) ]
         on: Error do: [ :error |
@@ -1616,11 +1616,11 @@ PRCConnection >> start [
 							 on: Exception
 							 do: [ :e | '?' ]) , ' (expected ' , self class protocolVersion printString , ')'.
 				self rejectHandshake: reason.
-				self error: reason ].
+				PRCMessageError signal: reason ].
 		remoteEndpointId := hello endpoint.
 		(remoteEndpointId isString and: [ remoteEndpointId isEmpty not and: [ remoteEndpointId ~= localEndpointId ] ]) ifFalse: [
 			self rejectHandshake: 'Invalid RPC endpoint identity'.
-			self error: 'Invalid RPC endpoint identity' ].
+			PRCMessageError signal: 'Invalid RPC endpoint identity' ].
 		sessionId := localEndpointId < remoteEndpointId
 			             ifTrue: [ localEndpointId , ':' , remoteEndpointId ]
 			             ifFalse: [ remoteEndpointId , ':' , localEndpointId ].
@@ -1723,7 +1723,7 @@ PRCConnection >> validateHelloVersion: hello [
 PRCConnection >> validateRemoteReference: aReference [
 	self validateRemoteReferenceOwnership: aReference.
 	(referenceTracker isRevokedId: aReference identifier)
-		ifTrue: [ self error: 'Released or expired RPC reference' ]
+		ifTrue: [ PRCReferenceExpired signal: 'Released or expired RPC reference' ]
 ]
 
 { #category : 'validating' }
@@ -1734,9 +1734,9 @@ PRCConnection >> validateRemoteReferenceOwnership: aReference [
 	 matters is that the stamps match this session and this peer."
 
 	self isRunning ifFalse: [ 
-		self error: 'RPC connection closed' ].
+		PRCConnectionClosed signal: 'RPC connection closed' ].
 	aReference sessionId = sessionId ifFalse: [ 
-		self error: 'Reference belongs to another RPC session' ].
+		PRCReferenceInvalid signal: 'Reference belongs to another RPC session' ].
 	aReference ownerId = remoteEndpointId ifFalse: [ 
-		self error: 'Reference is not owned by the peer' ]
+		PRCReferenceInvalid signal: 'Reference is not owned by the peer' ]
 ]

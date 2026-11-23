@@ -25,7 +25,7 @@ PRCFrameTest >> testRejectsOversizedAndTruncatedFrame [
 	socket := PRCTestSocket new.
 	frame := PRCFrame new.
 	socket bytes: #[1 0 16 0].
-	self should: [ frame readFrom: socket ] raise: Error.
+	self should: [ frame readFrom: socket ] raise: PRCFrameError.
 	socket bytes: #[4 0 0 0 163 97].
 	self should: [ frame readFrom: socket ] raise: Error
 ]

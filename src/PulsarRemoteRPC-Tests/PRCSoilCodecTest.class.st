@@ -20,12 +20,12 @@ PRCSoilCodecTest >> testAnnouncedUnderStableWireName [
 PRCSoilCodecTest >> testRejectsMalformedAndUnsupportedValues [
 	| codec |
 	codec := PRCSoilCodec new.
-	self should: [ codec decode: (Object new soilSerialize) ] raise: Error.
+	self should: [ codec decode: (Object new soilSerialize) ] raise: PRCWireValueError.
 	self should: [ codec decode: #( 255 254 253 ) ] raise: Error.
 	self should: [ codec decode: ByteArray new ] raise: Error.
-	self should: [ codec encode: Object new ] raise: Error.
-	self should: [ codec encode: (Dictionary newFrom: { (Object new -> 1) }) ] raise: Error.
-	self should: [ codec encode: (Set with: 1) ] raise: Error
+	self should: [ codec encode: Object new ] raise: PRCWireValueError.
+	self should: [ codec encode: (Dictionary newFrom: { (Object new -> 1) }) ] raise: PRCWireValueError.
+	self should: [ codec encode: (Set with: 1) ] raise: PRCWireValueError
 ]
 
 { #category : 'tests' }

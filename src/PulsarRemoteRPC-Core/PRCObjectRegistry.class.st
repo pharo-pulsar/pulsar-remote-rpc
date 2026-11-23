@@ -118,7 +118,7 @@ leaseMilliseconds := nil
 { #category : 'private' }
 PRCObjectRegistry >> leaseMilliseconds: anInteger [
 (anInteger isInteger and: [ anInteger between: 1 and: 600000 ])
-    ifFalse: [ self error: 'Invalid RPC lease duration' ].
+    ifFalse: [ PRCConfigurationError signal: 'Invalid RPC lease duration' ].
 lock critical: [ leaseMilliseconds := anInteger ]
 ]
 
@@ -127,11 +127,11 @@ PRCObjectRegistry >> objectAt: anIdentifier [
 ^ lock critical: [
     | now |
     (objectsById includesKey: anIdentifier)
-        ifFalse: [ self error: 'Unknown or released RPC reference' ].
+        ifFalse: [ PRCReferenceExpired signal: 'Unknown or released RPC reference' ].
     now := clock value.
     (self expiredId: anIdentifier at: now) ifTrue: [
         self removeIdUnlocked: anIdentifier.
-        self error: 'Expired RPC reference' ].
+        PRCReferenceExpired signal: 'Expired RPC reference' ].
     lastRenewedById at: anIdentifier put: now.
     objectsById at: anIdentifier ]
 ]
@@ -143,7 +143,7 @@ PRCObjectRegistry >> publishId: identifier into: publications [
     | entry previous |
     entry := publications at: identifier ifAbsent: [ nil ].
     entry ifNil: [
-        previous := generationsById at: identifier ifAbsent: [ self error: 'Released RPC reference' ].
+        previous := generationsById at: identifier ifAbsent: [ PRCReferenceExpired signal: 'Released RPC reference' ].
         nextGeneration := nextGeneration + 1.
         entry := { previous. nextGeneration }.
         generationsById at: identifier put: nextGeneration.

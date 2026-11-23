@@ -90,7 +90,7 @@ PRCPendingCall >> wait [
 
 	semaphore wait.
 	^ lock critical: [
-			  completed ifFalse: [ self error: 'RPC call was interrupted' ].
+			  completed ifFalse: [ PRCCallInterrupted signal: 'RPC call was interrupted' ].
 			  failure ifNotNil: [ failure signal ].
 			  value ]
 ]
@@ -103,7 +103,7 @@ PRCPendingCall >> waitForMilliseconds: milliseconds [
 
 	semaphore waitTimeoutMilliseconds: milliseconds.
 	^ lock critical: [
-			  completed ifFalse: [ self error: 'RPC timeout' ].
+			  completed ifFalse: [ PRCCallTimeout signal: 'RPC timeout' ].
 			  failure ifNotNil: [ failure signal ].
 			  value ]
 ]

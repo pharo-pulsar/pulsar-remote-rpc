@@ -13,7 +13,7 @@ PRCMessagePackCodec >> decode: bytes [
 	| stream value |
 	stream := bytes readStream.
 	value := self readFrom: stream depth: 0.
-	stream atEnd ifFalse: [ self error: 'Trailing MessagePack bytes' ].
+	stream atEnd ifFalse: [ PRCWireValueError signal: 'Trailing MessagePack bytes' ].
 	(value isKindOf: Dictionary) ifTrue: [ (value includesKey: 't') ifTrue: [ ^ PRCWireMessage messageFromWireMap: value ] ].
 	^ value
 ]
@@ -29,7 +29,7 @@ PRCMessagePackCodec >> encode: anObject [
 { #category : 'decoding' }
 PRCMessagePackCodec >> readArray: count from: stream depth: depth [
 	| result |
-	count > (stream size - stream position) ifTrue: [ self error: 'Invalid MessagePack array length' ].
+	count > (stream size - stream position) ifTrue: [ PRCWireValueError signal: 'Invalid MessagePack array length' ].
 	result := Array new: count.
 	1 to: count do: [ :index | result at: index put: (self readFrom: stream depth: depth + 1) ].
 	^ result
@@ -37,13 +37,13 @@ PRCMessagePackCodec >> readArray: count from: stream depth: depth [
 
 { #category : 'decoding' }
 PRCMessagePackCodec >> readByte: stream [
-	stream atEnd ifTrue: [ self error: 'Truncated MessagePack value' ].
+	stream atEnd ifTrue: [ PRCWireValueError signal: 'Truncated MessagePack value' ].
 	^ stream next
 ]
 
 { #category : 'decoding' }
 PRCMessagePackCodec >> readBytes: count from: stream [
-	count > (stream size - stream position) ifTrue: [ self error: 'Truncated MessagePack value' ].
+	count > (stream size - stream position) ifTrue: [ PRCWireValueError signal: 'Truncated MessagePack value' ].
 	^ stream next: count
 ]
 
@@ -55,15 +55,15 @@ type = 1 ifTrue: [ ^ (self readBytes: size from: stream) utf8Decoded asSymbol ].
 (type = 2 and: [ size = 4 ]) ifTrue: [
     codePoint := self readUnsigned: 4 from: stream.
     (codePoint <= 16r10FFFF and: [ (codePoint between: 16rD800 and: 16rDFFF) not ])
-        ifFalse: [ self error: 'Invalid Character code point' ].
+        ifFalse: [ PRCWireValueError signal: 'Invalid Character code point' ].
     ^ Character value: codePoint ].
-self error: 'Unsupported RPC extension'
+PRCWireValueError signal: 'Unsupported RPC extension'
 ]
 
 { #category : 'decoding' }
 PRCMessagePackCodec >> readFrom: stream depth: depth [
 	| code size result |
-	depth >= 64 ifTrue: [ self error: 'MessagePack nesting limit exceeded' ].
+	depth >= 64 ifTrue: [ PRCWireValueError signal: 'MessagePack nesting limit exceeded' ].
 	code := self readByte: stream.
 	code <= 127 ifTrue: [ ^ code ].
 	code >= 224 ifTrue: [ ^ code - 256 ].
@@ -96,17 +96,17 @@ PRCMessagePackCodec >> readFrom: stream depth: depth [
 	code = 16rDD ifTrue: [ ^ self readArray: (self readUnsigned: 4 from: stream) from: stream depth: depth ].
 	code = 16rDE ifTrue: [ ^ self readMap: (self readUnsigned: 2 from: stream) from: stream depth: depth ].
 	code = 16rDF ifTrue: [ ^ self readMap: (self readUnsigned: 4 from: stream) from: stream depth: depth ].
-	self error: 'Unsupported MessagePack type'
+	PRCWireValueError signal: 'Unsupported MessagePack type'
 ]
 
 { #category : 'decoding' }
 PRCMessagePackCodec >> readMap: count from: stream depth: depth [
 	| result key |
-	count > ((stream size - stream position) // 2) ifTrue: [ self error: 'Invalid MessagePack map length' ].
+	count > ((stream size - stream position) // 2) ifTrue: [ PRCWireValueError signal: 'Invalid MessagePack map length' ].
 	result := Dictionary new: count.
 	count timesRepeat: [
 		key := self readFrom: stream depth: depth + 1.
-		key isString ifFalse: [ self error: 'RPC map keys must be strings' ].
+		key isString ifFalse: [ PRCWireValueError signal: 'RPC map keys must be strings' ].
 		result at: key put: (self readFrom: stream depth: depth + 1) ].
 	^ result
 ]
@@ -122,7 +122,7 @@ PRCMessagePackCodec >> readUnsigned: count from: stream [
 { #category : 'encoding' }
 PRCMessagePackCodec >> write: value on: stream depth: depth [
 
-	depth >= 64 ifTrue: [ self error: 'MessagePack nesting limit exceeded' ].
+	depth >= 64 ifTrue: [ PRCWireValueError signal: 'MessagePack nesting limit exceeded' ].
 	value ifNil: [
 			stream nextPut: 16rC0.
 			^ self ].
@@ -153,7 +153,7 @@ PRCMessagePackCodec >> write: value on: stream depth: depth [
 				code32: 16rDF
 				on: stream.
 			value keysAndValuesDo: [ :key :item |
-					( key isString or: [ key isSymbol ] ) ifFalse: [ self error: 'RPC map keys must be strings' ].
+					( key isString or: [ key isSymbol ] ) ifFalse: [ PRCWireValueError signal: 'RPC map keys must be strings' ].
 					self write: key asString on: stream depth: depth + 1.
 					self write: item on: stream depth: depth + 1 ].
 			^ self ].
@@ -169,7 +169,7 @@ PRCMessagePackCodec >> write: value on: stream depth: depth [
 			^ self ].
 	( value isKindOf: PRCWireObject ) ifTrue: [
 			^ self write: value asWireMap on: stream depth: depth ].
-	self error: 'Unsupported RPC value: ' , value class name
+	PRCWireValueError signal: 'Unsupported RPC value: ' , value class name
 
 ]
 
@@ -205,7 +205,7 @@ PRCMessagePackCodec >> writeInteger: value on: stream [
 		value >= -32768 ifTrue: [ stream nextPut: 16rD1. ^ self writeUnsigned: (value bitAnd: 16rFFFF) bytes: 2 on: stream ].
 		value >= -2147483648 ifTrue: [ stream nextPut: 16rD2. ^ self writeUnsigned: (value bitAnd: 16rFFFFFFFF) bytes: 4 on: stream ].
 		value >= -9223372036854775808 ifTrue: [ stream nextPut: 16rD3. ^ self writeUnsigned: (value bitAnd: 16rFFFFFFFFFFFFFFFF) bytes: 8 on: stream ] ].
-	self error: 'Integer outside MessagePack 64-bit range'
+	PRCWireValueError signal: 'Integer outside MessagePack 64-bit range'
 ]
 
 { #category : 'encoding' }
@@ -213,7 +213,7 @@ PRCMessagePackCodec >> writeLength: length fixLimit: limit fixBase: base code16:
 	length <= limit ifTrue: [ stream nextPut: base + length. ^ self ].
 	length <= 16rFFFF ifTrue: [ stream nextPut: code16. ^ self writeUnsigned: length bytes: 2 on: stream ].
 	length <= 16rFFFFFFFF ifTrue: [ stream nextPut: code32. ^ self writeUnsigned: length bytes: 4 on: stream ].
-	self error: 'MessagePack length exceeds 32-bit range'
+	PRCWireValueError signal: 'MessagePack length exceeds 32-bit range'
 ]
 
 { #category : 'encoding' }

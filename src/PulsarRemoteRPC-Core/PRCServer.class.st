@@ -98,7 +98,7 @@ PRCServer >> handlersInteractive: interactive bulk: bulk queued: queued nested: 
 	 1 bulk, 64 queued and 8 nested handlers."
 	({ interactive. bulk. queued. nested } allSatisfy: [ :each |
 		each isInteger and: [ each between: 1 and: 128 ] ])
-		ifFalse: [ self error: 'Invalid RPC handler limits' ].
+		ifFalse: [ PRCConfigurationError signal: 'Invalid RPC handler limits' ].
 	handlerLimits := { interactive. bulk. queued. nested }
 ]
 
@@ -117,7 +117,7 @@ PRCServer >> initialize [
 PRCServer >> maxSessions: anInteger [
 	"Bound established sessions and handshakes before starting their workers."
 	(anInteger isInteger and: [ anInteger between: 1 and: 128 ])
-		ifFalse: [ self error: 'Invalid RPC session limit' ].
+		ifFalse: [ PRCConfigurationError signal: 'Invalid RPC session limit' ].
 	lock critical: [ maxSessions := anInteger ]
 ]
 

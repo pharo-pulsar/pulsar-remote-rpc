@@ -360,7 +360,7 @@ PRCRemoteDebugSession >> selector [
 { #category : 'accessing' }
 PRCRemoteDebugSession >> sessionCall: aMethod with: aDictionary [
 	| parameters |
-	self isLive ifFalse: [ self error: 'Remote debug session is no longer live' ].
+	self isLive ifFalse: [ PRCDebugSessionNotLive signal: 'Remote debug session is no longer live' ].
 	parameters := Dictionary new.
 	parameters at: 'sessionId' put: identifier.
 	aDictionary keysAndValuesDo: [ :key :value | parameters at: key put: value ].

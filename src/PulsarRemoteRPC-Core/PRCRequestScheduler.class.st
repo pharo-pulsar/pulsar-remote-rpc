@@ -138,9 +138,9 @@ PRCRequestScheduler >> initializeOn: aConnection [
 PRCRequestScheduler >> interactive: interactive bulk: bulk queued: queued nested: nested [
 	({ interactive. bulk. queued. nested } allSatisfy: [ :each |
 		each isInteger and: [ each between: 1 and: 128 ] ])
-		ifFalse: [ self error: 'Invalid RPC handler limits' ].
+		ifFalse: [ PRCConfigurationError signal: 'Invalid RPC handler limits' ].
 	lock critical: [
-		running ifTrue: [ self error: 'Configure handler limits before starting the session' ].
+		running ifTrue: [ PRCConfigurationError signal: 'Configure handler limits before starting the session' ].
 		interactiveLimit := interactive.
 		bulkLimit := bulk.
 		queueLimit := queued.

@@ -37,10 +37,10 @@ PRCBlockService class >> invokeBlock: parameters in: session [
 	| block arguments result |
 	block := parameters at: 'receiver'.
 	( block isKindOf: BlockClosure )
-		ifFalse: [ self error: 'Remote object is not a block' ].
+		ifFalse: [ PRCInvalidTargetError signal: 'Remote object is not a block' ].
 	arguments := parameters at: 'arguments' ifAbsent: [ #() ].
 	( arguments isKindOf: Array )
-		ifFalse: [ self error: 'Block arguments must be an array' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Block arguments must be an array' ].
 	arguments := arguments collect: [ :each | session objectFor: each ].
 	result := [ block valueWithArguments: arguments ]
 		on: BlockCannotReturn
@@ -53,7 +53,7 @@ PRCBlockService class >> numArgs: parameters in: session [
 	| block |
 	block := parameters at: 'receiver'.
 	( block isKindOf: BlockClosure )
-		ifFalse: [ self error: 'Remote object is not a block' ].
+		ifFalse: [ PRCInvalidTargetError signal: 'Remote object is not a block' ].
 	^ self resultFor: block numArgs in: session
 ]
 

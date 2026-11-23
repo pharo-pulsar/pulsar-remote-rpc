@@ -13,12 +13,12 @@ PRCStonCodecTest >> testRejectsMalformedAndUnsupportedValues [
 
 	| codec |
 	codec := PRCStonCodec new.
-	self should: [ codec decode: (STON toString: Object new) utf8Encoded ] raise: Error.
+	self should: [ codec decode: (STON toString: Object new) utf8Encoded ] raise: PRCWireValueError.
 	self should: [ codec decode: #[ 255 254 253 ] ] raise: Error.
-	self should: [ codec decode: '[]]' utf8Encoded ] raise: Error.
-	self should: [ codec encode: Object new ] raise: Error.
-	self should: [ codec encode: (Dictionary newFrom: { (Object new -> 1) }) ] raise: Error.
-	self should: [ codec encode: (Set with: 1) ] raise: Error
+	self should: [ codec decode: '[]]' utf8Encoded ] raise: PRCWireValueError.
+	self should: [ codec encode: Object new ] raise: PRCWireValueError.
+	self should: [ codec encode: (Dictionary newFrom: { (Object new -> 1) }) ] raise: PRCWireValueError.
+	self should: [ codec encode: (Set with: 1) ] raise: PRCWireValueError
 ]
 
 { #category : 'tests' }

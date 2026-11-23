@@ -18,7 +18,7 @@ PRCDebugSessionService class >> frameIdFrom: parameters in: session [
 	handle := self handleFrom: parameters in: session.
 	frameId := parameters at: 'frameId' ifAbsent: [ nil ].
 	(frameId isInteger and: [ frameId > 0 ])
-		ifFalse: [ self error: 'Invalid debug frame identifier' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Invalid debug frame identifier' ].
 	^ Array with: handle with: frameId
 ]
 
@@ -26,12 +26,12 @@ PRCDebugSessionService class >> frameIdFrom: parameters in: session [
 PRCDebugSessionService class >> handleFrom: parameters in: session [
 	| identifier handle |
 	(parameters isKindOf: Dictionary)
-		ifFalse: [ self error: 'Expected debug session parameters' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Expected debug session parameters' ].
 	identifier := parameters at: 'sessionId' ifAbsent: [ nil ].
 	(identifier isString and: [ identifier isEmpty not ])
-		ifFalse: [ self error: 'Expected a debug session ID string' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Expected a debug session ID string' ].
 	handle := session debugSessionAt: identifier.
-	handle ifNil: [ self error: 'Unknown or expired debug session' ].
+	handle ifNil: [ PRCDebugError signal: 'Unknown or expired debug session' ].
 	^ handle
 ]
 
@@ -70,7 +70,7 @@ PRCDebugSessionService class >> return: parameters in: session [
 	pair := self frameIdFrom: parameters in: session.
 	expression := parameters at: 'expression' ifAbsent: [ nil ].
 	(expression isString and: [ expression isEmpty not ])
-		ifFalse: [ self error: 'Expected a return value expression' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Expected a return value expression' ].
 	^ (pair first) returnExpression: expression frame: (pair second)
 ]
 
@@ -82,7 +82,7 @@ PRCDebugSessionService class >> stack: parameters in: session [
 	count := parameters at: 'count' ifAbsent: [ 32 ].
 	((start isInteger and: [ start between: 1 and: PRCDebugService maxStackFrames + 1 ])
 		and: [ count isInteger and: [ count > 0 ] ])
-		ifFalse: [ self error: 'Invalid debug stack page range' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Invalid debug stack page range' ].
 	^ handle stackPageFrom: start count: (count min: PRCDebugService maxStackPageItems)
 ]
 

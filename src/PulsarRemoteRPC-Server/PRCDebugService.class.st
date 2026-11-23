@@ -83,9 +83,9 @@ PRCDebugService >> contextAt: index for: stop [
 	| context |
 	context := stop context.
 	1 to: index - 1 do: [ :ignored |
-		context ifNil: [ self error: 'Unknown debug frame' ].
+		context ifNil: [ PRCDebugTargetUnknown signal: 'Unknown debug frame' ].
 		context := context sender ].
-	context ifNil: [ self error: 'Unknown debug frame' ].
+	context ifNil: [ PRCDebugTargetUnknown signal: 'Unknown debug frame' ].
 	^ context
 ]
 
@@ -141,17 +141,17 @@ PRCDebugService >> inspectFrame: parameters in: session [
 	"For this session’s live stopId and one-based frame index, answer receiver, arguments and bounded temporaries. Complex values are exported as references for inspection."
 	| identifier index |
 	(parameters isKindOf: Dictionary)
-		ifFalse: [ self error: 'Expected debug frame parameters' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Expected debug frame parameters' ].
 	identifier := parameters at: 'stopId' ifAbsent: [ nil ].
 	index := parameters at: 'index' ifAbsent: [ nil ].
 	(identifier isString and: [ identifier isEmpty not ])
-		ifFalse: [ self error: 'Expected a debug stop ID string' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Expected a debug stop ID string' ].
 	(index isInteger and: [ index between: 1 and: self class maxStackFrames ])
-		ifFalse: [ self error: 'Invalid debug frame index' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Invalid debug frame index' ].
 	^ lock critical: [
 		| stop context |
-		stop := stops at: identifier ifAbsent: [ self error: 'Unknown debug stop' ].
-		stop session == session ifFalse: [ self error: 'Debug stop belongs to another session' ].
+		stop := stops at: identifier ifAbsent: [ PRCDebugTargetUnknown signal: 'Unknown debug stop' ].
+		stop session == session ifFalse: [ PRCDebugError signal: 'Debug stop belongs to another session' ].
 		context := self contextAt: index for: stop.
 		self valuesFor: context index: index stop: stop in: session ]
 ]
@@ -226,7 +226,7 @@ PRCDebugService >> pauseFor: exception test: test runId: runId in: session [
 { #category : 'accessing' }
 PRCDebugService >> pauseMilliseconds: anInteger [
 	(anInteger isInteger and: [ anInteger > 0 ])
-		ifFalse: [ self error: 'Invalid debug pause duration' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Invalid debug pause duration' ].
 	pauseMilliseconds := anInteger
 ]
 
@@ -235,11 +235,11 @@ PRCDebugService >> release: identifier in: session [
 	"Remove and release a stop owned by this connection, waking the waiting test worker. This lets SUnit finish handling the exception; it is not a debugger resume or step command."
 	| stop |
 	(identifier isString and: [ identifier isEmpty not ])
-		ifFalse: [ self error: 'Expected a debug stop ID string' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Expected a debug stop ID string' ].
 	stop := lock critical: [
 		| found |
-		found := stops at: identifier ifAbsent: [ self error: 'Unknown debug stop' ].
-		found session == session ifFalse: [ self error: 'Debug stop belongs to another session' ].
+		found := stops at: identifier ifAbsent: [ PRCDebugTargetUnknown signal: 'Unknown debug stop' ].
+		found session == session ifFalse: [ PRCDebugError signal: 'Debug stop belongs to another session' ].
 		stops removeKey: identifier.
 		found ].
 	^ stop release
@@ -291,19 +291,19 @@ PRCDebugService >> stack: parameters in: session [
 	"For this session’s live stopId, answer one bounded stack page starting at a one-based frame index. Reject unknown, foreign or released stops."
 	| identifier start count |
 	(parameters isKindOf: Dictionary)
-		ifFalse: [ self error: 'Expected debug stack parameters' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Expected debug stack parameters' ].
 	identifier := parameters at: 'stopId' ifAbsent: [ nil ].
 	start := parameters at: 'start' ifAbsent: [ nil ].
 	count := parameters at: 'count' ifAbsent: [ nil ].
 	(identifier isString and: [ identifier isEmpty not ])
-		ifFalse: [ self error: 'Expected a debug stop ID string' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Expected a debug stop ID string' ].
 	((start isInteger and: [ start between: 1 and: self class maxStackFrames + 1 ])
 		and: [ count isInteger and: [ count > 0 ] ])
-		ifFalse: [ self error: 'Invalid debug stack page range' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Invalid debug stack page range' ].
 	^ lock critical: [
 		| stop |
-		stop := stops at: identifier ifAbsent: [ self error: 'Unknown debug stop' ].
-		stop session == session ifFalse: [ self error: 'Debug stop belongs to another session' ].
+		stop := stops at: identifier ifAbsent: [ PRCDebugTargetUnknown signal: 'Unknown debug stop' ].
+		stop session == session ifFalse: [ PRCDebugError signal: 'Debug stop belongs to another session' ].
 		self stackFrom: start count: (count min: self class maxStackPageItems)
 			for: stop ]
 ]
@@ -336,21 +336,21 @@ PRCDebugService >> startTest: parameters in: session [
 	"Validate the selected TestCase and selector, register disconnect cleanup, fork its run, and answer a runId immediately. The client receives Debug.stopped and Debug.completed notifications separately."
 	| className selectorName testClass selector runId |
 	(parameters isKindOf: Dictionary)
-		ifFalse: [ self error: 'Expected debug test parameters' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Expected debug test parameters' ].
 	className := parameters at: 'class' ifAbsent: [ nil ].
 	selectorName := parameters at: 'selector' ifAbsent: [ nil ].
 	((className isString and: [ className isEmpty not ]) and: [
 		selectorName isString and: [ selectorName isEmpty not ] ])
-		ifFalse: [ self error: 'Expected test class and selector strings' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Expected test class and selector strings' ].
 	testClass := Smalltalk allClasses
 		detect: [ :each | each name asString = className ]
-		ifNone: [ self error: 'Unknown test class: ', className ].
+		ifNone: [ PRCInvalidTargetError signal: 'Unknown test class: ', className ].
 	(testClass inheritsFrom: TestCase)
-		ifFalse: [ self error: 'Class is not a TestCase subclass' ].
+		ifFalse: [ PRCInvalidTargetError signal: 'Class is not a TestCase subclass' ].
 	selector := testClass testSelectors
 		detect: [ :each | each asString = selectorName ]
-		ifNone: [ self error: 'Unknown test selector: ', selectorName ].
-	session isRunning ifFalse: [ self error: 'RPC connection closed' ].
+		ifNone: [ PRCInvalidTargetError signal: 'Unknown test selector: ', selectorName ].
+	session isRunning ifFalse: [ PRCConnectionClosed signal: 'RPC connection closed' ].
 	self watch: session.
 	runId := UUID new asString.
 	[ self run: testClass selector: selector runId: runId in: session ]

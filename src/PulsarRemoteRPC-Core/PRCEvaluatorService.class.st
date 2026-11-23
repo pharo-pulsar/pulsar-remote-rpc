@@ -17,7 +17,7 @@ PRCEvaluatorService class >> evaluate: parameters in: session [
 	target := parameters at: 'receiver'.
 	source := parameters at: 'source'.
 	( target isNil or: [ source isString not ] )
-		ifTrue: [ self error: 'Invalid evaluation request' ].
+		ifTrue: [ PRCInvalidParametersError signal: 'Invalid evaluation request' ].
 	evaluator := OpalEvaluator new.
 	evaluator receiver: target.
 	[ result := evaluator evaluate: source ]

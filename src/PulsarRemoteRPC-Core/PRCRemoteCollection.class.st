@@ -260,7 +260,7 @@ PRCRemoteCollection >> prcPageSize [
 PRCRemoteCollection >> prcPageSize: anInteger [
 	"Set the maximum number of items requested by do: per page (1 through 128). Individual pages may be shorter to meet the byte budget."
 	(anInteger isInteger and: [ anInteger between: 1 and: 128 ])
-		ifFalse: [ self error: 'Invalid remote collection page size' ].
+		ifFalse: [ PRCConfigurationError signal: 'Invalid remote collection page size' ].
 	pageSize := anInteger
 ]
 

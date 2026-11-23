@@ -35,7 +35,7 @@ PRCClassCatalogService >> classesBlock: aBlock [
 PRCClassCatalogService >> commentFor: aClass [
 	| comment |
 	(aClass isKindOf: Class)
-		ifFalse: [ self error: 'Expected a class reference' ].
+		ifFalse: [ PRCInvalidTargetError signal: 'Expected a class reference' ].
 	comment := aClass comment.
 	^ comment ifNotNil: [ comment asString ]
 ]
@@ -43,7 +43,7 @@ PRCClassCatalogService >> commentFor: aClass [
 { #category : 'operations' }
 PRCClassCatalogService >> detailsFor: aClass [
 	(aClass isKindOf: Class)
-		ifFalse: [ self error: 'Expected a class reference' ].
+		ifFalse: [ PRCInvalidTargetError signal: 'Expected a class reference' ].
 	^ Dictionary newFrom: {
 		'name' -> aClass name asString.
 		'superclass' -> (aClass superclass ifNotNil: [ :parent | parent name asString ]).
@@ -77,10 +77,10 @@ PRCClassCatalogService >> open: parameters in: session [
 	| names package classes |
 	parameters ifNotNil: [
 		(parameters isKindOf: Dictionary)
-			ifFalse: [ self error: 'Expected class catalog parameters' ] ].
+			ifFalse: [ PRCInvalidParametersError signal: 'Expected class catalog parameters' ] ].
 	package := parameters ifNil: [ nil ] ifNotNil: [ parameters at: 'package' ifAbsent: [ nil ] ].
 	(package isNil or: [ package isString and: [ package isEmpty not ] ])
-		ifFalse: [ self error: 'Expected a package name string' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Expected a package name string' ].
 	classes := classesBlock value.
 	package ifNotNil: [
 		classes := classes select: [ :aClass | aClass packageName asString = package ] ].
@@ -107,10 +107,10 @@ PRCClassCatalogService >> resolve: name in: session [
 	"Look up a current class by exact name and export the actual class, not a name snapshot. The client can turn its returned descriptor into a proxy using remote proxyFor:."
 	| aClass |
 	(name isString and: [ name isEmpty not ])
-		ifFalse: [ self error: 'Expected a class name string' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Expected a class name string' ].
 	aClass := classesBlock value
 		detect: [ :each | each name asString = name ]
-		ifNone: [ self error: 'Unknown class: ', name ].
+		ifNone: [ PRCInvalidTargetError signal: 'Unknown class: ', name ].
 	^ session export: aClass
 ]
 
@@ -118,7 +118,7 @@ PRCClassCatalogService >> resolve: name in: session [
 PRCClassCatalogService >> subclassesOf: aClass in: session [
 	| names |
 	(aClass isKindOf: Class)
-		ifFalse: [ self error: 'Expected a class reference' ].
+		ifFalse: [ PRCInvalidTargetError signal: 'Expected a class reference' ].
 	names := (((classesBlock value select: [ :each | each superclass == aClass ])
 		collect: [ :each | each name asString ]) asSortedCollection) asArray.
 	^ session export: names

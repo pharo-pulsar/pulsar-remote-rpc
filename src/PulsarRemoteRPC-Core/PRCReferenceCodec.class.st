@@ -50,7 +50,7 @@ PRCReferenceCodec >> decode: aValue depth: depth [
 	 envelopes pass through: their payload slots are decoded by the handler
 	 that admits the message."
 
-depth >= 64 ifTrue: [ self error: 'RPC nesting limit exceeded' ].
+depth >= 64 ifTrue: [ PRCWireValueError signal: 'RPC nesting limit exceeded' ].
 (aValue isKindOf: PRCWireObject) ifTrue: [ ^ aValue wireDecodeWith: self depth: depth ].
 (aValue isKindOf: Dictionary) ifTrue: [
     (aValue includesKey: '$prc') ifTrue: [
@@ -71,21 +71,21 @@ PRCReferenceCodec >> decodeCopiedValue: aDictionary depth: depth [
 	just as they would anywhere else in a message."
 | class items keys values result |
 ( aDictionary size = 3 or: [ aDictionary size = 4 ] )
-	ifFalse: [ self error: 'Invalid copied-value node' ].
+	ifFalse: [ PRCWireValueError signal: 'Invalid copied-value node' ].
 class := PRCObjectService copyValueClassFor: ( aDictionary at: 'class' ifAbsent: [ nil ] ).
-class ifNil: [ self error: 'Unsupported copied-value class' ].
+class ifNil: [ PRCWireValueError signal: 'Unsupported copied-value class' ].
 class == Dictionary ifTrue: [
-	keys := aDictionary at: 'keys' ifAbsent: [ self error: 'Invalid copied-value node' ].
-	values := aDictionary at: 'values' ifAbsent: [ self error: 'Invalid copied-value node' ].
+	keys := aDictionary at: 'keys' ifAbsent: [ PRCWireValueError signal: 'Invalid copied-value node' ].
+	values := aDictionary at: 'values' ifAbsent: [ PRCWireValueError signal: 'Invalid copied-value node' ].
 	( keys isArray and: [ values isArray and: [ keys size = values size ] ] )
-		ifFalse: [ self error: 'Invalid copied-value node' ].
+		ifFalse: [ PRCWireValueError signal: 'Invalid copied-value node' ].
 	result := Dictionary new: keys size.
 	1 to: keys size do: [ :index |
 		result at: ( self decode: ( keys at: index ) depth: depth + 1 )
 			put: ( self decode: ( values at: index ) depth: depth + 1 ) ].
 	^ result ].
-items := aDictionary at: 'items' ifAbsent: [ self error: 'Invalid copied-value node' ].
-items isArray ifFalse: [ self error: 'Invalid copied-value node' ].
+items := aDictionary at: 'items' ifAbsent: [ PRCWireValueError signal: 'Invalid copied-value node' ].
+items isArray ifFalse: [ PRCWireValueError signal: 'Invalid copied-value node' ].
 items := items collect: [ :each | self decode: each depth: depth + 1 ].
 ^ class == Array
 	ifTrue: [ Array withAll: items ]
@@ -101,16 +101,16 @@ PRCReferenceCodec >> decodeReference: aDictionary [
 | owner identifier metadata reference generation |
 (aDictionary size = 6 and: [ (aDictionary at: '$prc') = 'ref'
     and: [ (aDictionary at: 'session' ifAbsent: [ nil ]) = sessionId ] ])
-    ifFalse: [ self error: 'Invalid or foreign RPC reference' ].
+    ifFalse: [ PRCReferenceInvalid signal: 'Invalid or foreign RPC reference' ].
 owner := aDictionary at: 'owner'.
 identifier := aDictionary at: 'id'.
 metadata := aDictionary at: 'meta'.
 generation := aDictionary at: 'generation'.
 (owner isString and: [ identifier isInteger and: [ identifier > 0
     and: [ (metadata isKindOf: Dictionary) and: [ generation isInteger and: [ generation > 0 ] ] ] ] ])
-    ifFalse: [ self error: 'Invalid RPC reference fields' ].
+    ifFalse: [ PRCReferenceInvalid signal: 'Invalid RPC reference fields' ].
 owner = localEndpointId ifTrue: [ ^ registry objectAt: identifier ].
-owner = remoteEndpointId ifFalse: [ self error: 'Unknown RPC reference owner' ].
+owner = remoteEndpointId ifFalse: [ PRCReferenceInvalid signal: 'Unknown RPC reference owner' ].
 reference := PRCReference session: sessionId owner: owner id: identifier metadata: metadata.
 reference generation: generation.
 tracker ifNotNil: [ tracker track: reference ].
@@ -129,10 +129,10 @@ PRCReferenceCodec >> decodeReferenceValue: aReference [
 	(ownerId isString and: [
 			 identifier isInteger and: [
 				 identifier > 0 and: [ (metadata isKindOf: Dictionary) and: [ generation isInteger and: [ generation > 0 ] ] ] ] ]) ifFalse: [
-		self error: 'Invalid RPC reference fields' ].
-	aReference sessionId = sessionId ifFalse: [ self error: 'Invalid or foreign RPC reference' ].
+		PRCReferenceInvalid signal: 'Invalid RPC reference fields' ].
+	aReference sessionId = sessionId ifFalse: [ PRCReferenceInvalid signal: 'Invalid or foreign RPC reference' ].
 	ownerId = localEndpointId ifTrue: [ ^ registry objectAt: identifier ].
-	ownerId = remoteEndpointId ifFalse: [ self error: 'Unknown RPC reference owner' ].
+	ownerId = remoteEndpointId ifFalse: [ PRCReferenceInvalid signal: 'Unknown RPC reference owner' ].
 	tracker ifNotNil: [ tracker track: aReference ].
 	^ aReference
 ]
@@ -143,7 +143,7 @@ PRCReferenceCodec >> encode: aValue depth: depth publications: publications [
 	 one application value. Wire objects encode themselves through the wire
 	 protocol; the session policy they call back into lives in this codec."
 
-depth >= 64 ifTrue: [ self error: 'RPC nesting limit exceeded' ].
+depth >= 64 ifTrue: [ PRCWireValueError signal: 'RPC nesting limit exceeded' ].
 (PRCRemoteObject isProxy: aValue) ifTrue: [
     ^ self encode: aValue prcReference depth: depth publications: publications ].
 (PRCObjectService isInstance: aValue of: PRCValueTransfer) ifTrue: [
@@ -152,7 +152,7 @@ depth >= 64 ifTrue: [ self error: 'RPC nesting limit exceeded' ].
 (aValue isKindOf: PRCWireObject) ifTrue: [
     ^ aValue wireEncodeWith: self depth: depth publications: publications ].
 (aValue isKindOf: Dictionary) ifTrue: [
-    (aValue includesKey: '$prc') ifTrue: [ self error: 'Reserved RPC map key' ].
+    (aValue includesKey: '$prc') ifTrue: [ PRCMessageError signal: 'Reserved RPC map key' ].
     ((PRCRemoteObject localClassOf: aValue) == Dictionary
         and: [ (aValue keys anySatisfy: [ :key | (key isString or: [ key isSymbol ]) not ] )
             and: [ PRCObjectService isCopyValue: aValue ] ] )
@@ -291,9 +291,9 @@ PRCReferenceCodec >> tracker: aTracker [
 { #category : '\'private\'' }
 PRCReferenceCodec >> validate: aReference [
 
-aReference sessionId = sessionId ifFalse: [ self error: 'Reference belongs to another RPC session' ].
+aReference sessionId = sessionId ifFalse: [ PRCReferenceInvalid signal: 'Reference belongs to another RPC session' ].
 aReference ownerId = localEndpointId ifTrue: [ registry objectAt: aReference identifier. ^ self ].
-aReference ownerId = remoteEndpointId ifFalse: [ self error: 'Unknown RPC reference owner' ].
+aReference ownerId = remoteEndpointId ifFalse: [ PRCReferenceInvalid signal: 'Unknown RPC reference owner' ].
 (tracker notNil and: [ tracker isRevokedId: aReference identifier ])
-    ifTrue: [ self error: 'Released or expired RPC reference' ]
+    ifTrue: [ PRCReferenceExpired signal: 'Released or expired RPC reference' ]
 ]

@@ -59,7 +59,7 @@ PRCMethodCatalogService >> compile: parameters in: session [
 	source := parameters at: 'source' ifAbsent: [ nil ].
 	expected := parameters at: 'expectedRevision' ifAbsent: [ nil ].
 	(source isString and: [ expected isString and: [ expected size = 64 ] ])
-		ifFalse: [ self error: 'Expected source and a SHA-256 revision' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Expected source and a SHA-256 revision' ].
 	^ compileLock critical: [
 		self compile: source expected: expected selector: selector in: target ]
 ]
@@ -91,7 +91,7 @@ PRCMethodCatalogService >> create: parameters in: session [
 	protocol := parameters at: 'protocol' ifAbsent: [ nil ].
 	((source isString and: [ source isEmpty not ])
 		and: [ protocol isString and: [ protocol isEmpty not ] ])
-		ifFalse: [ self error: 'Expected method source and a protocol name' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Expected method source and a protocol name' ].
 	^ compileLock critical: [ self create: source classified: protocol in: target ]
 ]
 
@@ -132,7 +132,7 @@ PRCMethodCatalogService >> open: parameters in: session [
 	side := parameters at: 'side'.
 	protocol := parameters at: 'protocol' ifAbsent: [ nil ].
 	(protocol isNil or: [ protocol isString and: [ protocol isEmpty not ] ])
-		ifFalse: [ self error: 'Expected a protocol name string' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Expected a protocol name string' ].
 	selectors := selectorsBlock value: aClass value: side.
 	protocol ifNotNil: [
 		selectors := selectors select: [ :selector |
@@ -182,7 +182,7 @@ PRCMethodCatalogService >> remove: parameters in: session [
 	target := self targetFor: parameters.
 	expected := parameters at: 'expectedRevision' ifAbsent: [ nil ].
 	(expected isString and: [ expected size = 64 ])
-		ifFalse: [ self error: 'Expected a SHA-256 revision' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Expected a SHA-256 revision' ].
 	^ compileLock critical: [
 		selector := self selectorFrom: parameters in: target.
 		self remove: selector expected: expected in: target ]
@@ -198,10 +198,10 @@ PRCMethodCatalogService >> selectorFrom: parameters in: target [
 	| name |
 	name := parameters at: 'selector' ifAbsent: [ nil ].
 	(name isString and: [ name isEmpty not ])
-		ifFalse: [ self error: 'Expected a selector string' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Expected a selector string' ].
 	^ target selectors
 		detect: [ :each | each asString = name ]
-		ifNone: [ self error: 'Method is not defined on this side: ', name ]
+		ifNone: [ PRCUnknownMethodError signal: 'Method is not defined on this side: ', name ]
 ]
 
 { #category : 'accessing' }
@@ -221,10 +221,10 @@ PRCMethodCatalogService >> source: parameters in: session [
 PRCMethodCatalogService >> targetFor: parameters [
 	| aClass side |
 	(parameters isKindOf: Dictionary)
-		ifFalse: [ self error: 'Invalid method catalog parameters' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Invalid method catalog parameters' ].
 	aClass := parameters at: 'class' ifAbsent: [ nil ].
 	side := parameters at: 'side' ifAbsent: [ nil ].
 	((aClass isKindOf: Class) and: [ side = 'instance' or: [ side = 'class' ] ])
-		ifFalse: [ self error: 'Expected a class reference and instance or class side' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Expected a class reference and instance or class side' ].
 	^ side = 'instance' ifTrue: [ aClass ] ifFalse: [ aClass class ]
 ]

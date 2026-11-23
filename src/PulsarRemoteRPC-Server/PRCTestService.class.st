@@ -43,26 +43,26 @@ PRCTestService >> run: parameters in: session [
         The request remains pending until the suite finishes."
 	| className selectorName runId testClass selector suite result completed total |
 	(parameters isKindOf: Dictionary)
-		ifFalse: [ self error: 'Expected test parameters' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Expected test parameters' ].
 	className := parameters at: 'class' ifAbsent: [ nil ].
 	(className isString and: [ className isEmpty not ])
-		ifFalse: [ self error: 'Expected a test class name string' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Expected a test class name string' ].
 	selectorName := parameters at: 'selector' ifAbsent: [ nil ].
 	(selectorName isNil or: [ selectorName isString and: [ selectorName isEmpty not ] ])
-		ifFalse: [ self error: 'Expected a test selector string' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Expected a test selector string' ].
 	runId := parameters at: 'runId' ifAbsent: [ nil ].
 	(runId isNil or: [ runId isString and: [ runId isEmpty not ] ])
-		ifFalse: [ self error: 'Expected a run ID string' ].
+		ifFalse: [ PRCInvalidParametersError signal: 'Expected a run ID string' ].
 	runId ifNil: [ runId := UUID new asString ].
 	testClass := Smalltalk allClasses
 		detect: [ :each | each name asString = className ]
-		ifNone: [ self error: 'Unknown test class: ', className ].
+		ifNone: [ PRCInvalidTargetError signal: 'Unknown test class: ', className ].
 	(testClass inheritsFrom: TestCase)
-		ifFalse: [ self error: 'Class is not a TestCase subclass' ].
+		ifFalse: [ PRCInvalidTargetError signal: 'Class is not a TestCase subclass' ].
 	selectorName ifNil: [ suite := testClass suite ] ifNotNil: [
 		selector := testClass testSelectors
 			detect: [ :each | each asString = selectorName ]
-			ifNone: [ self error: 'Unknown test selector: ', selectorName ].
+			ifNone: [ PRCInvalidTargetError signal: 'Unknown test selector: ', selectorName ].
 		suite := TestSuite new.
 		suite addTest: (testClass selector: selector) ].
 	total := suite tests size.

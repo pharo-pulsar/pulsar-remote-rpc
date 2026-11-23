@@ -73,7 +73,7 @@ PRCDispatcher >> dispatch: methodName with: parameters in: aConnection [
 	 registration. PRCConnection calls this from a separate handler process."
 	| block |
 	block := lock critical: [ handlers at: methodName ifAbsent: [ nil ] ].
-	block ifNil: [ self error: 'Unknown RPC method: ', methodName ].
+	block ifNil: [ PRCUnknownMethodError signal: 'Unknown RPC method: ', methodName ].
 	^ block value: parameters value: aConnection
 ]
 
@@ -97,7 +97,7 @@ PRCDispatcher >> register: methodName do: aBlock [
 	     remote call: 'ping' with: nil timeoutMilliseconds: 3000.
 
 	 Use register:withSessionDo: when the handler also needs the connection."
-	methodName isString ifFalse: [ self error: 'RPC method name must be a string' ].
+	methodName isString ifFalse: [ PRCInvalidParametersError signal: 'RPC method name must be a string' ].
 	lock critical: [ handlers at: methodName put: [ :parameters :session | aBlock value: parameters ] ]
 ]
 
@@ -116,7 +116,7 @@ PRCDispatcher >> register: methodName withSessionDo: aBlock [
 
 	 The handler runs outside the reader process, so it may call back into the
 	 peer. Re-registering the same name replaces the previous handler."
-	methodName isString ifFalse: [ self error: 'RPC method name must be a string' ].
+	methodName isString ifFalse: [ PRCInvalidParametersError signal: 'RPC method name must be a string' ].
 	lock critical: [ handlers at: methodName put: aBlock ]
 ]
 

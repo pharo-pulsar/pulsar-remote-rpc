@@ -313,5 +313,5 @@ PRCRemoteObject >> tryPrimitive: arg1 withArgs: arg2 [
 { #category : 'evaluating' }
 PRCRemoteObject >> withArgs: anObject executeMethod: otherObject [
 	"A compiled method cannot cross images. Code must be evaluated at the receiver's home image with the Evaluator service; fail clearly here instead of sending a useless method reference."
-	^ self error: 'Cannot execute a locally compiled method on a remote receiver; use remote evaluation'
+	^ PRCInvalidTargetError signal: 'Cannot execute a locally compiled method on a remote receiver; use remote evaluation'
 ]

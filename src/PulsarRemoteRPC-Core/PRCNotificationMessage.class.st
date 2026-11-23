@@ -19,7 +19,7 @@ PRCNotificationMessage class >> fromWireMap: aDictionary [
 
 	| method |
 	method := aDictionary at: 'm'.
-	method isString ifFalse: [ self error: 'Invalid RPC method name' ].
+	method isString ifFalse: [ PRCMessageError signal: 'Invalid RPC method name' ].
 	^ self
 		  method: method
 		  parameters: (aDictionary at: 'p' ifAbsent: [ nil ])
@@ -134,9 +134,9 @@ PRCNotificationMessage >> trackedCallIdentifier [
 { #category : 'decoding' }
 PRCNotificationMessage >> validateForDispatch [
 
-	self method isString ifFalse: [ self error: 'Invalid RPC method name' ].
+	self method isString ifFalse: [ PRCMessageError signal: 'Invalid RPC method name' ].
 	((self depth isInteger and: [ self depth between: 0 and: 128 ]) and: [ self lane = 'interactive' or: [ self lane = 'bulk' ] ])
-		ifFalse: [ self error: 'Invalid RPC scheduling fields' ]
+		ifFalse: [ PRCMessageError signal: 'Invalid RPC scheduling fields' ]
 ]
 
 { #category : 'decoding' }

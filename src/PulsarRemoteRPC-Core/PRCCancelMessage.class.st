@@ -52,6 +52,6 @@ PRCCancelMessage >> identifier: anObject [
 { #category : 'decoding' }
 PRCCancelMessage >> validateForDispatch [
 
-	self identifier isInteger ifFalse: [ self error: 'Invalid RPC cancellation ID' ].
-	self identifier > 0 ifFalse: [ self error: 'Invalid RPC cancellation ID' ]
+	self identifier isInteger ifFalse: [ PRCMessageError signal: 'Invalid RPC cancellation ID' ].
+	self identifier > 0 ifFalse: [ PRCMessageError signal: 'Invalid RPC cancellation ID' ]
 ]
