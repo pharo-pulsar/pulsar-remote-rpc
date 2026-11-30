@@ -1633,8 +1633,13 @@ PRCConnection >> start [
 			                  tracker: referenceTracker.
 		running := true.
 		scheduler start.
-		readerProcess := [ self readLoop ] forkAt: Processor userBackgroundPriority.
-		maintenanceProcess := [ self maintenanceLoop ] forkAt: Processor userBackgroundPriority.
+		readerProcess := [ self readLoop ] 
+			forkAt: Processor userBackgroundPriority
+			named: f'[self className]-read: [socket remotePort], [socket statusString]'.
+		maintenanceProcess := [ self maintenanceLoop ] 
+			forkAt: Processor userBackgroundPriority
+			named: f'[self className]-maintenance: [socket remotePort], [socket statusString]'.
+		
 		self subscribeToRemoteClassChanges.
 		self subscribeToRemoteMethodChanges
 	]

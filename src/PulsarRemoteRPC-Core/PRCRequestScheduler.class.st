@@ -168,12 +168,26 @@ PRCRequestScheduler >> start [
 	"Create only the configured number of ordinary workers. Nested requests
 	 fork on admission, with an independent bound, to preserve callback progress."
 	lock critical: [ running := true ].
-	1 to: interactiveLimit do: [ :ignored |
-		interactiveWorkers add: ([ self workFrom: interactiveQueue wakeup: interactiveWakeup
-			lane: 'interactive' ] forkAt: Processor userBackgroundPriority) ].
-	1 to: bulkLimit do: [ :ignored |
-		bulkWorkers add: ([ self workFrom: bulkQueue wakeup: bulkWakeup
-			lane: 'bulk' ] forkAt: Processor userBackgroundPriority) ]
+	1 to: interactiveLimit do: [ :index |
+		interactiveWorkers add: (
+			[ 
+				self 
+					workFrom: interactiveQueue 
+					wakeup: interactiveWakeup
+					lane: 'interactive' 
+			] 
+			forkAt: Processor userBackgroundPriority
+			named: f'PRCRequestScheduler-interactiveWorker: [index]') ].
+	1 to: bulkLimit do: [ :index |
+		bulkWorkers add: (
+			[ 
+				self 
+					workFrom: bulkQueue 
+					wakeup: bulkWakeup 
+					lane: 'bulk' 
+			] 
+			forkAt: Processor userBackgroundPriority
+			named: f'PRCRequestScheduler-bulkWorker: [index]') ]
 ]
 
 { #category : 'controlling' }
