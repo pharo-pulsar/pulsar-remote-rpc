@@ -35,6 +35,6 @@ BaselineOfPulsarRemoteRPC >> soil: spec [
 
 	spec baseline: 'Soil' with: [
 		spec 
-			repository: 'gitgub://ApptiveGrid/Soil:v5/src';
+			repository: 'github://ApptiveGrid/Soil:v6/src';
 			loads: 'Soil-Serializer' ]
 ]
