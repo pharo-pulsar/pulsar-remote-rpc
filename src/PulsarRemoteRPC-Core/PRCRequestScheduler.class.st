@@ -177,7 +177,7 @@ PRCRequestScheduler >> start [
 					lane: 'interactive' 
 			] 
 			forkAt: Processor userBackgroundPriority
-			named: f'PRCRequestScheduler-interactiveWorker: [index]') ].
+			named: 'PRCRequestScheduler-interactiveWorker: ', index printString) ].
 	1 to: bulkLimit do: [ :index |
 		bulkWorkers add: (
 			[ 
@@ -187,7 +187,7 @@ PRCRequestScheduler >> start [
 					lane: 'bulk' 
 			] 
 			forkAt: Processor userBackgroundPriority
-			named: f'PRCRequestScheduler-bulkWorker: [index]') ]
+			named: 'PRCRequestScheduler-bulkWorker: ', index printString) ]
 ]
 
 { #category : 'controlling' }
