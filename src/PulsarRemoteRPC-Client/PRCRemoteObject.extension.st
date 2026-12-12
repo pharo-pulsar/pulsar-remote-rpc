@@ -14,6 +14,23 @@ PRCRemoteObject >> allModelInspectorNodes [
 ]
 
 { #category : '*PulsarRemoteRPC-Client' }
+PRCRemoteObject >> inpectionIr: aBuilder [
+	"Keep rendering local; compiled-code ir is not a core peer protocol."
+	| method |
+
+	method := self prcInspectionClass lookupSelector: #inpectionIr:.
+	(method notNil and: [ method methodClass == CompiledCode ]) ifTrue: [
+		^ self sourceNode ir inspectorPerform: #inpectionIr: with: aBuilder ].
+	^ self prcPerformMirrorInspection: #inpectionIr: with: aBuilder
+]
+
+{ #category : '*PulsarRemoteRPC-Client' }
+PRCRemoteObject >> inspectionAST: aBuilder [
+
+	^ self prcPerformMirrorInspection: #inspectionAST: with: aBuilder
+]
+
+{ #category : '*PulsarRemoteRPC-Client' }
 PRCRemoteObject >> inspectionContexts [
 	"Collect the inspector panels from the local mirror class; the collector asks this proxy which behavior it mirrors."
 	^ self prcInspectionCollector collectInspectionContexts
@@ -66,6 +83,17 @@ PRCRemoteObject >> inspectorPerform: aSelector with: anObject [
 	method := self prcInspectionMethodFor: aSelector asSymbol.
 	method ifNil: [ ^ connection invoke: self selector: aSelector arguments: { anObject } ].
 	^ method valueWithReceiver: self arguments: { anObject }
+]
+
+{ #category : '*PulsarRemoteRPC-Client' }
+PRCRemoteObject >> prcPerformMirrorInspection: selectorSymbol with: presenterBuilder [
+	"Run the mirror renderer without selecting this proxy's bridge again."
+	| method |
+
+	method := self prcInspectionClass lookupSelector: selectorSymbol.
+	method ifNil: [
+		Error signal: 'No local inspection method for ' , selectorSymbol asString ].
+	^ method valueWithReceiver: self arguments: { presenterBuilder }
 ]
 
 { #category : '*PulsarRemoteRPC-Client' }

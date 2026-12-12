@@ -31,6 +31,19 @@ PRCInspectionTest >> expectedTitlesFrom: anInspectedObject [
 ]
 
 { #category : 'helpers' }
+PRCInspectionTest >> inspectionPresenterFor: objectProxy titled: titleString [
+	| context builder |
+
+	context := objectProxy inspectionContexts
+		detect: [ :each | each title = titleString ].
+	self deny: (context isKindOf: StErrorContext).
+	builder := SpPresenterBuilder new
+		application: PulsarApplication running;
+		yourself.
+	^ context basicNewInspectionPresenter: builder
+]
+
+{ #category : 'helpers' }
 PRCInspectionTest >> inspectionProxy: remoteProxy withClassName: classNameString [
 	| original metadata descriptor |
 
@@ -48,18 +61,21 @@ PRCInspectionTest >> inspectionProxy: remoteProxy withClassName: classNameString
 
 { #category : 'helpers' }
 PRCInspectionTest >> recordInspectionInvocations [
-	"Reject local-only inspector helpers while allowing peer data queries."
+	"Reject IDE-only renderers and the optional compiled-code IR extension."
 	| selectors |
 
 	selectors := OrderedCollection new.
 	server dispatcher
 		register: 'Object.invoke'
 		withSessionDo: [ :parameters :session |
-			| selector |
+			| selector receiver |
 			selector := parameters at: 'selector'.
+			receiver := parameters at: 'receiver'.
 			selectors add: selector.
-			(#('inspectorIconName' 'hasPragmas') includes: selector) ifTrue: [
+			(#('inspectorIconName' 'hasPragmas' 'inspectionAST:' 'inpectionIr:' 'inspectionSource:') includes: selector) ifTrue: [
 				Error signal: 'Inspector helpers must be resolved locally' ].
+			(selector = 'ir' and: [ receiver isKindOf: CompiledCode ]) ifTrue: [
+				Error signal: 'Compiled-code IR must be read through sourceNode' ].
 			PRCObjectService invoke: parameters in: session ].
 	^ selectors
 ]
@@ -79,6 +95,22 @@ PRCInspectionTest >> tearDown [
 	[ client ifNotNil: [ client close ] ] on: Error do: [ :error | nil ].
 	[ server ifNotNil: [ server stop ] ] on: Error do: [ :error | nil ].
 	super tearDown
+]
+
+{ #category : 'tests' }
+PRCInspectionTest >> testASTNodePresenterStaysLocal [
+	| node selectors presenter exports |
+
+	node := ((client environment at: #OrderedCollection) compiledMethodAt: #add:) sourceNode.
+	selectors := self recordInspectionInvocations.
+	exports := client exportedCount.
+	presenter := self inspectionPresenterFor: node titled: 'AST'.
+	self assert: presenter class identicalTo: PulsarApplication running backend treeClass.
+	self assert: presenter roots first identicalTo: node.
+	self deny: node children isEmpty.
+	self deny: (presenter display value: node) isEmpty.
+	self assert: client exportedCount equals: exports.
+	self deny: (selectors includes: 'inspectionAST:')
 ]
 
 { #category : 'tests' }
@@ -119,6 +151,20 @@ PRCInspectionTest >> testCollectorIsTheInspectionExtensionPoint [
 	self assert: collector class == PRCInspectionCollector.
 	self assert: collector inspectedObject == proxy.
 	self assert: collector inspectionClass == OrderedCollection class
+]
+
+{ #category : 'tests' }
+PRCInspectionTest >> testIRNodePresenterStaysLocal [
+	| ir selectors presenter exports |
+
+	ir := ((client environment at: #OrderedCollection) compiledMethodAt: #add:) sourceNode ir.
+	selectors := self recordInspectionInvocations.
+	exports := client exportedCount.
+	presenter := self inspectionPresenterFor: ir titled: 'Symbolic'.
+	self assert: presenter class identicalTo: SpCodePresenter.
+	self assert: presenter text asString equals: ir longPrintString trimBoth.
+	self assert: client exportedCount equals: exports.
+	self deny: (selectors includes: 'inpectionIr:')
 ]
 
 { #category : 'tests' }
@@ -185,6 +231,13 @@ PRCInspectionTest >> testLocalPragmaInspectionSelectorsHaveProxyPolicies [
 ]
 
 { #category : 'tests' }
+PRCInspectionTest >> testLocalRendererSelectorsHaveProxyPolicies [
+
+	#(#inspectionAST: #inpectionIr:) do: [ :each |
+		self assert: (PRCRemoteObject proxyProtocolSelectors includes: each) ]
+]
+
+{ #category : 'tests' }
 PRCInspectionTest >> testMetaclassInspectorIconUsesLocalClassWithoutConnection [
 	| proxy |
 
@@ -203,6 +256,58 @@ PRCInspectionTest >> testMetaclassProxyUsesTheMetaclassPanels [
 ]
 
 { #category : 'tests' }
+PRCInspectionTest >> testMethodASTPresenterStaysLocal [
+	| proxy node selectors presenter exports |
+
+	proxy := (client environment at: #OrderedCollection) compiledMethodAt: #add:.
+	node := proxy sourceNode.
+	selectors := self recordInspectionInvocations.
+	exports := client exportedCount.
+	presenter := self inspectionPresenterFor: proxy titled: 'AST'.
+	self assert: presenter class identicalTo: PulsarApplication running backend treeClass.
+	self assert: presenter roots first identicalTo: node.
+	self deny: node children isEmpty.
+	self deny: (presenter display value: node) isEmpty.
+	self assert: client exportedCount equals: exports.
+	self deny: (selectors includes: 'inspectionAST:')
+]
+
+{ #category : 'tests' }
+PRCInspectionTest >> testMethodFacadeASTAndIRPresentersStayLocal [
+	| proxy facade selectors tree code exports |
+
+	proxy := (client environment at: #OrderedCollection) compiledMethodAt: #add:.
+	facade := PRCRemoteMethod on: nil remote: proxy.
+	selectors := self recordInspectionInvocations.
+	exports := client exportedCount.
+	tree := self inspectionPresenterFor: facade titled: 'AST'.
+	code := self inspectionPresenterFor: facade titled: 'IR'.
+	self assert: tree class identicalTo: PulsarApplication running backend treeClass.
+	self assert: tree roots first identicalTo: proxy sourceNode.
+	self assert: code class identicalTo: SpCodePresenter.
+	self assert: code text asString equals: proxy sourceNode ir longPrintString trimBoth.
+	self assert: client exportedCount equals: exports.
+	self deny: (selectors includes: 'inspectionAST:').
+	self deny: (selectors includes: 'inpectionIr:')
+]
+
+{ #category : 'tests' }
+PRCInspectionTest >> testMethodFacadeSourcePresenterStaysLocal [
+	| proxy facade selectors presenter exports |
+
+	proxy := (client environment at: #OrderedCollection) compiledMethodAt: #add:.
+	facade := PRCRemoteMethod on: proxy remote: proxy.
+	selectors := self recordInspectionInvocations.
+	exports := client exportedCount.
+	presenter := self inspectionPresenterFor: facade titled: 'Method Source'.
+	self assert: presenter class identicalTo: SpCodePresenter.
+	self assert: presenter text asString equals: proxy sourceCode.
+	self assert: presenter interactionModel method identicalTo: facade.
+	self assert: client exportedCount equals: exports.
+	self deny: (selectors includes: 'inspectionSource:')
+]
+
+{ #category : 'tests' }
 PRCInspectionTest >> testMethodHasPragmasIsComputedLocally [
 	| methodProxy selectors |
 
@@ -212,6 +317,21 @@ PRCInspectionTest >> testMethodHasPragmasIsComputedLocally [
 	self assert: methodProxy hasPragmas.
 	self assert: (selectors includes: 'pragmas').
 	self deny: (selectors includes: 'hasPragmas')
+]
+
+{ #category : 'tests' }
+PRCInspectionTest >> testMethodIRPresenterStaysLocal [
+	| proxy selectors presenter exports |
+
+	proxy := (client environment at: #OrderedCollection) compiledMethodAt: #add:.
+	selectors := self recordInspectionInvocations.
+	exports := client exportedCount.
+	presenter := self inspectionPresenterFor: proxy titled: 'IR'.
+	self assert: presenter class identicalTo: SpCodePresenter.
+	self assert: presenter text asString equals: proxy sourceNode ir longPrintString trimBoth.
+	self assert: client exportedCount equals: exports.
+	self assert: (selectors includes: 'sourceNode').
+	self deny: (selectors includes: 'inpectionIr:')
 ]
 
 { #category : 'tests' }
@@ -251,6 +371,21 @@ PRCInspectionTest >> testMethodProxyUsesTheCompiledMethodPanels [
 	proxy := ( client environment at: #OrderedCollection ) compiledMethodAt: #add:.
 	titles := ( proxy inspectionContexts collect: [ :each | each title ] ) asSortedCollection asArray.
 	self assert: titles equals: ( self expectedTitlesFrom: ( OrderedCollection methodDictionary at: #add: ) )
+]
+
+{ #category : 'tests' }
+PRCInspectionTest >> testMethodSourcePresenterStaysLocal [
+	| proxy selectors presenter exports |
+
+	proxy := (client environment at: #OrderedCollection) compiledMethodAt: #add:.
+	selectors := self recordInspectionInvocations.
+	exports := client exportedCount.
+	presenter := self inspectionPresenterFor: proxy titled: 'Method Source'.
+	self assert: presenter class identicalTo: SpCodePresenter.
+	self assert: presenter text asString equals: proxy sourceCode.
+	self assert: presenter interactionModel method identicalTo: proxy.
+	self assert: client exportedCount equals: exports.
+	self deny: (selectors includes: 'inspectionSource:')
 ]
 
 { #category : 'tests' }
