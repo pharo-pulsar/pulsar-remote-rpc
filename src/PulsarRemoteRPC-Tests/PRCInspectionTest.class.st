@@ -10,9 +10,58 @@ Class {
 }
 
 { #category : 'helpers' }
+PRCInspectionTest >> disconnectedInspectionProxyForClassNamed: classNameString kind: kindString [
+	| metadata descriptor |
+
+	metadata := Dictionary newFrom: {
+		'className' -> classNameString.
+		'kind' -> kindString }.
+	descriptor := PRCReference
+		session: 'inspection-test'
+		owner: 'peer'
+		id: 1
+		metadata: metadata.
+	^ PRCRemoteObject on: nil reference: descriptor
+]
+
+{ #category : 'helpers' }
 PRCInspectionTest >> expectedTitlesFrom: anInspectedObject [
 	"Titles the stock inspector shows for that local object, including panel activation."
 	^ ( ( StInspectionCollector on: anInspectedObject ) collectInspectionContexts collect: [ :each | each title ] ) asSortedCollection asArray
+]
+
+{ #category : 'helpers' }
+PRCInspectionTest >> inspectionProxy: remoteProxy withClassName: classNameString [
+	| original metadata descriptor |
+
+	original := remoteProxy prcReference.
+	metadata := original metadata.
+	metadata at: 'className' put: classNameString.
+	descriptor := PRCReference
+		session: original sessionId
+		owner: original ownerId
+		id: original identifier
+		metadata: metadata.
+	descriptor generation: original generation.
+	^ PRCRemoteObject on: client reference: descriptor
+]
+
+{ #category : 'helpers' }
+PRCInspectionTest >> recordInspectionInvocations [
+	"Reject local-only inspector helpers while allowing peer data queries."
+	| selectors |
+
+	selectors := OrderedCollection new.
+	server dispatcher
+		register: 'Object.invoke'
+		withSessionDo: [ :parameters :session |
+			| selector |
+			selector := parameters at: 'selector'.
+			selectors add: selector.
+			(#('inspectorIconName' 'hasPragmas') includes: selector) ifTrue: [
+				Error signal: 'Inspector helpers must be resolved locally' ].
+			PRCObjectService invoke: parameters in: session ].
+	^ selectors
 ]
 
 { #category : 'tests' }
@@ -30,6 +79,16 @@ PRCInspectionTest >> tearDown [
 	[ client ifNotNil: [ client close ] ] on: Error do: [ :error | nil ].
 	[ server ifNotNil: [ server stop ] ] on: Error do: [ :error | nil ].
 	super tearDown
+]
+
+{ #category : 'tests' }
+PRCInspectionTest >> testClassInspectorIconUsesLocalMetaclassWithoutConnection [
+	| proxy |
+
+	proxy := self
+		disconnectedInspectionProxyForClassNamed: 'OrderedCollection'
+		kind: 'class'.
+	self assert: proxy inspectorIconName equals: OrderedCollection class systemIconName
 ]
 
 { #category : 'tests' }
@@ -72,6 +131,70 @@ PRCInspectionTest >> testInactiveMethodPanelsAreHidden [
 ]
 
 { #category : 'tests' }
+PRCInspectionTest >> testInspectorIconDoesNotInvokePeer [
+	| proxy selectors |
+
+	proxy := (client environment at: #OrderedCollection) new.
+	selectors := self recordInspectionInvocations.
+	self assert: proxy inspectorIconName equals: OrderedCollection systemIconName.
+	self assert: selectors isEmpty
+]
+
+{ #category : 'tests' }
+PRCInspectionTest >> testInspectorIconFallsBackToObject [
+	| original proxy selectors |
+
+	self deny: (Smalltalk globals includesKey: #PRCInspectionMissingRemoteClass).
+	original := (client environment at: #ProtoObject) new.
+	proxy := self inspectionProxy: original withClassName: 'PRCInspectionMissingRemoteClass'.
+	selectors := self recordInspectionInvocations.
+	self assert: proxy prcInspectionClass identicalTo: Object.
+	self assert: proxy inspectorIconName equals: Object systemIconName.
+	self deny: (selectors includes: 'inspectorIconName')
+]
+
+{ #category : 'tests' }
+PRCInspectionTest >> testInspectorIconUsesLocalClassWithoutConnection [
+	| proxy |
+
+	{ OrderedCollection. Announcement. Exception. PackageTag } do: [ :each |
+		proxy := self
+			disconnectedInspectionProxyForClassNamed: each name asString
+			kind: nil.
+		self assert: proxy inspectorIconName equals: each systemIconName ]
+]
+
+{ #category : 'tests' }
+PRCInspectionTest >> testInspectorIconUsesNearestLocalSuperclass [
+	| original proxy selectors |
+
+	self deny: (Smalltalk globals includesKey: #PRCInspectionMissingRemoteClass).
+	original := (client environment at: #OrderedCollection) new.
+	proxy := self inspectionProxy: original withClassName: 'PRCInspectionMissingRemoteClass'.
+	selectors := self recordInspectionInvocations.
+	self assert: proxy prcInspectionClass identicalTo: SequenceableCollection.
+	self assert: proxy inspectorIconName equals: SequenceableCollection systemIconName.
+	self deny: (selectors includes: 'inspectorIconName')
+]
+
+{ #category : 'tests' }
+PRCInspectionTest >> testLocalPragmaInspectionSelectorsHaveProxyPolicies [
+
+	self assert: (PRCRemoteObject proxyProtocolSelectors includes: #inspectionPragmasContext:).
+	self assert: (PRCRemoteMethod proxyProtocolSelectors includes: #hasPragmas)
+]
+
+{ #category : 'tests' }
+PRCInspectionTest >> testMetaclassInspectorIconUsesLocalClassWithoutConnection [
+	| proxy |
+
+	proxy := self
+		disconnectedInspectionProxyForClassNamed: 'OrderedCollection'
+		kind: 'metaclass'.
+	self assert: proxy inspectorIconName equals: Metaclass systemIconName
+]
+
+{ #category : 'tests' }
 PRCInspectionTest >> testMetaclassProxyUsesTheMetaclassPanels [
 	| proxy titles |
 	proxy := ( client environment at: #OrderedCollection ) classSide.
@@ -80,11 +203,66 @@ PRCInspectionTest >> testMetaclassProxyUsesTheMetaclassPanels [
 ]
 
 { #category : 'tests' }
+PRCInspectionTest >> testMethodHasPragmasIsComputedLocally [
+	| methodProxy selectors |
+
+	methodProxy := (client environment at: #CompiledMethod) compiledMethodAt: #pragmas.
+	methodProxy := PRCRemoteMethod on: nil remote: methodProxy.
+	selectors := self recordInspectionInvocations.
+	self assert: methodProxy hasPragmas.
+	self assert: (selectors includes: 'pragmas').
+	self deny: (selectors includes: 'hasPragmas')
+]
+
+{ #category : 'tests' }
+PRCInspectionTest >> testMethodInspectorHidesPragmasWithoutPeerHelper [
+	| methodProxy selectors contexts titles |
+
+	methodProxy := (client environment at: #OrderedCollection) compiledMethodAt: #add:.
+	self assert: (PRCRemoteObject localClassOf: methodProxy) identicalTo: PRCRemoteObject.
+	selectors := self recordInspectionInvocations.
+	contexts := methodProxy inspectionContexts.
+	titles := contexts collect: [ :each | each title ].
+	self deny: (titles includes: 'Pragmas').
+	self deny: (titles includes: 'Items').
+	self deny: (contexts anySatisfy: [ :each | each isKindOf: StErrorContext ]).
+	self assert: (selectors includes: 'pragmas').
+	self deny: (selectors includes: 'hasPragmas')
+]
+
+{ #category : 'tests' }
+PRCInspectionTest >> testMethodInspectorShowsPragmasWithoutPeerHelper [
+	| methodProxy selectors contexts titles |
+
+	methodProxy := (client environment at: #CompiledMethod) compiledMethodAt: #pragmas.
+	self assert: (PRCRemoteObject localClassOf: methodProxy) identicalTo: PRCRemoteObject.
+	selectors := self recordInspectionInvocations.
+	contexts := methodProxy inspectionContexts.
+	titles := contexts collect: [ :each | each title ].
+	self assert: (titles includes: 'Pragmas').
+	self deny: (contexts anySatisfy: [ :each | each isKindOf: StErrorContext ]).
+	self assert: (selectors includes: 'pragmas').
+	self deny: (selectors includes: 'hasPragmas')
+]
+
+{ #category : 'tests' }
 PRCInspectionTest >> testMethodProxyUsesTheCompiledMethodPanels [
 	| proxy titles |
 	proxy := ( client environment at: #OrderedCollection ) compiledMethodAt: #add:.
 	titles := ( proxy inspectionContexts collect: [ :each | each title ] ) asSortedCollection asArray.
 	self assert: titles equals: ( self expectedTitlesFrom: ( OrderedCollection methodDictionary at: #add: ) )
+]
+
+{ #category : 'tests' }
+PRCInspectionTest >> testMethodWithoutPragmasIsComputedLocally [
+	| methodProxy selectors |
+
+	methodProxy := (client environment at: #OrderedCollection) compiledMethodAt: #add:.
+	methodProxy := PRCRemoteMethod on: nil remote: methodProxy.
+	selectors := self recordInspectionInvocations.
+	self deny: methodProxy hasPragmas.
+	self assert: (selectors includes: 'pragmas').
+	self deny: (selectors includes: 'hasPragmas')
 ]
 
 { #category : 'tests' }

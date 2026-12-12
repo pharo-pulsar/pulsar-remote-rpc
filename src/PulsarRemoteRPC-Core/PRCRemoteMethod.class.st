@@ -20,7 +20,8 @@ PRCRemoteMethod class >> on: aContext remote: aProxy [
 
 { #category : 'proxy protocol' }
 PRCRemoteMethod class >> proxyProtocolSelectors [
-	^ super proxyProtocolSelectors , #( #ast #context #context: #initialPC #isCompiledBlock #isCompiledMethod #method #methodClass #printOn: #protocolName #revision #selector #sourceCode )
+
+	^ super proxyProtocolSelectors , #( #ast #context #context: #hasPragmas #initialPC #isCompiledBlock #isCompiledMethod #method #methodClass #printOn: #protocolName #revision #selector #sourceCode )
 ]
 
 { #category : 'accessing' }

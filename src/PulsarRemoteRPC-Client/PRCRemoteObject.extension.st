@@ -27,6 +27,12 @@ PRCRemoteObject >> inspectionMeta: aBuilder [
 ]
 
 { #category : '*PulsarRemoteRPC-Client' }
+PRCRemoteObject >> inspectionPragmasContext: aContext [
+
+	aContext active: self pragmas notEmpty
+]
+
+{ #category : '*PulsarRemoteRPC-Client' }
 PRCRemoteObject >> inspectionRaw: aBuilder [
 	"Render raw state with field nodes built locally for the resolved class."
 
@@ -36,7 +42,7 @@ PRCRemoteObject >> inspectionRaw: aBuilder [
 { #category : '*PulsarRemoteRPC-Client' }
 PRCRemoteObject >> inspectorIconName [
 
-	^ connection invoke: self selector: #inspectorIconName arguments: #(  )
+	^ self prcInspectionClass systemIconName
 ]
 
 { #category : '*PulsarRemoteRPC-Client' }
