@@ -47,16 +47,18 @@ PRCRemoteClass >> bindingOf: aString [
 	^ self lookupVar: aString
 ]
 
-{ #category : 'accessing' }
+{ #category : 'class membership' }
 PRCRemoteClass >> class [
-	"Answer the metaclass facade; a metaclass facade answers the local Metaclass. Warm the facade catalog in the background."
 	| facade |
+
 	self isMeta ifTrue: [ ^ Metaclass ].
-	facade := self prcConnection
-		remoteClassNamed: ( self name , ' class' )
-		ifAbsent: [ self prcConnection invoke: self selector: #class arguments: #() ].
-	self prcConnection prefetchCatalogFor: facade.
-	^ facade
+	^ self prcInspect: [
+		facade := self prcConnection
+			remoteClassNamed: (self name , ' class')
+			ifAbsent: [ self prcConnection invoke: self selector: #class arguments: #() ].
+		self prcConnection prefetchCatalogFor: facade.
+		facade
+	] ifDisconnected: [ self prcLocalClass ]
 ]
 
 { #category : 'accessing' }
@@ -529,11 +531,16 @@ PRCRemoteClass >> sharedPools [
 { #category : 'accessing' }
 PRCRemoteClass >> superclass [
 	| superclassName |
-	superclassName := self prcSuperclassName.
-	superclassName isEmpty ifTrue: [ ^ nil ].
-	^ self prcConnection
-		remoteClassNamed: superclassName
-		ifAbsent: [ self prcConnection invoke: self selector: #superclass arguments: #() ]
+
+	^ self prcInspect: [
+		superclassName := self prcSuperclassName.
+		superclassName isEmpty
+			ifTrue: [ nil ]
+			ifFalse: [
+				self prcConnection
+					remoteClassNamed: superclassName
+					ifAbsent: [ self prcConnection invoke: self selector: #superclass arguments: #() ] ]
+	] ifDisconnected: [ nil ]
 ]
 
 { #category : 'accessing' }

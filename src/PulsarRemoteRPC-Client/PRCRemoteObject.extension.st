@@ -3,14 +3,13 @@ Extension { #name : 'PRCRemoteObject' }
 { #category : '*PulsarRemoteRPC-Client' }
 PRCRemoteObject >> allInspectorNodes [
 
-	^ super allInspectorNodes 
-	"^ connection invoke: self selector: #'allInspectorNodes' arguments: #() timeoutMilliseconds: 3000"
+	^ self prcInspect: [ super allInspectorNodes ] ifDisconnected: [ #() ]
 ]
 
 { #category : '*PulsarRemoteRPC-Client' }
 PRCRemoteObject >> allModelInspectorNodes [
 
-	^ super allModelInspectorNodes
+	^ self prcInspect: [ super allModelInspectorNodes ] ifDisconnected: [ #() ]
 ]
 
 { #category : '*PulsarRemoteRPC-Client' }
@@ -59,14 +58,15 @@ PRCRemoteObject >> inspectionRaw: aBuilder [
 { #category : '*PulsarRemoteRPC-Client' }
 PRCRemoteObject >> inspectorIconName [
 
-	^ self prcInspectionClass systemIconName
+	^ self prcInspect: [
+		self prcInspectionClass systemIconName
+	] ifDisconnected: [ self prcLocalInspectorIconName ]
 ]
 
 { #category : '*PulsarRemoteRPC-Client' }
 PRCRemoteObject >> inspectorNodes [
 
-	^ super  inspectorNodes
-	"^ connection invoke: self selector: #'inspectorNodes' arguments: #() timeoutMilliseconds: 3000"
+	^ self prcInspect: [ super inspectorNodes ] ifDisconnected: [ #() ]
 ]
 
 { #category : '*PulsarRemoteRPC-Client' }
@@ -83,6 +83,18 @@ PRCRemoteObject >> inspectorPerform: aSelector with: anObject [
 	method := self prcInspectionMethodFor: aSelector asSymbol.
 	method ifNil: [ ^ connection invoke: self selector: aSelector arguments: { anObject } ].
 	^ method valueWithReceiver: self arguments: { anObject }
+]
+
+{ #category : '*PulsarRemoteRPC-Client' }
+PRCRemoteObject >> prcLocalInspectorIconName [
+	| localClass kind |
+
+	kind := self prcRemoteKind.
+	kind = 'metaclass' ifTrue: [ ^ Metaclass systemIconName ].
+	localClass := PRCInspectionResolver classNamedOrNil: self prcRemoteClassName.
+	localClass ifNil: [ ^ nil ].
+	kind = 'class' ifTrue: [ localClass := localClass class ].
+	^ localClass systemIconName
 ]
 
 { #category : '*PulsarRemoteRPC-Client' }

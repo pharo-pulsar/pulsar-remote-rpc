@@ -117,7 +117,9 @@ PRCDebugSessionTest >> testClosingTheConnectionEndsTheLiveSession [
 	session := self waitForSession.
 	client close.
 	self deny: ( callSemaphore waitTimeoutMilliseconds: 5000 ).
-	self should: [ session frames ] raise: Error.
+	self deny: session isLive.
+	self assert: session frames isEmpty.
+	self assert: client remoteDebugSessions isEmpty.
 	( Delay forMilliseconds: 300 ) wait.
 	server sessions do: [ :each | self assert: each debugSessions isEmpty ]
 ]
@@ -271,7 +273,8 @@ PRCDebugSessionTest >> testErrorHandlerOpensTheRemoteSession [
 	stub := PRCDebugOpeningStub new.
 	error := PRCRemoteError code: 'RemoteDebugging' message: 'remote' failureId: nil owner: nil connection: nil.
 	error remoteSession: stub.
-	PulsarErrorHandler new handleError: error log: false.
+	[ error signal ] on: PRCRemoteError do: [ :e |
+		PulsarErrorHandler new handleError: e log: false ].
 	self assert: stub opened
 ]
 

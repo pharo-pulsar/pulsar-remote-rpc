@@ -9,6 +9,73 @@ Class {
 	#package : 'PulsarRemoteRPC-Tests'
 }
 
+{ #category : 'helpers' }
+PRCGilWaitTest >> assertDebuggerClosesOnPeerDisconnect: peerDisconnect presenterClass: presenterClass [
+	| started done closed remoteSession caller failure presenter window application before closeStart |
+
+	started := Semaphore new.
+	done := Semaphore new.
+	closed := Semaphore new.
+	application := PulsarApplication running.
+	before := self withGtk: [ application windows copy ].
+	server dispatcher register: 'closeDebugBoom' do: [ :ignored | 1 / 0 ].
+	client onDebugStarted: [ :session | remoteSession := session. started signal ].
+	caller := [
+		[ client call: 'closeDebugBoom' with: nil debug: true ]
+			on: Error do: [ :e | failure := e ].
+		done signal
+	] forkAt: Processor userBackgroundPriority.
+	[
+		self deny: (started waitTimeoutMilliseconds: 3000).
+		presenterClass = PRCRemoteDebugger
+			ifTrue: [
+				presenter := remoteSession openDebugger.
+				window := presenter ]
+			ifFalse: [
+				self withGtk: [
+					presenter := presenterClass newApplication: application.
+					presenter session: remoteSession.
+					window := presenter open ] ].
+		self withGtk: [
+			window isClosed
+				ifTrue: [ closed signal ]
+				ifFalse: [ window whenClosedDo: [ closed signal ] ] ].
+		peerDisconnect
+			ifTrue: [ server sessions first close ]
+			ifFalse: [ client close ].
+		self deny: (done waitTimeoutMilliseconds: 3000).
+		self deny: (closed waitTimeoutMilliseconds: 5000).
+		closeStart := Time millisecondClockValue.
+		[ (application windows includes: presenter) and: [ (Time millisecondsSince: closeStart) < 2000 ] ]
+			whileTrue: [ (Delay forMilliseconds: 5) wait ].
+		self deny: remoteSession isLive.
+		self assert: remoteSession announcer subscriptions isEmpty.
+		self assert: client remoteDebugSessions isEmpty.
+		self assert: (PulsarErrorHandler isExpectedDisconnection: failure).
+		self withGtk: [
+			PulsarErrorHandler new handleError: failure log: false.
+			self assert: application windows equals: before ].
+		self assert: client pendingCount equals: 0
+	] ensure: [
+		client close.
+		window ifNotNil: [ self withGtk: [ window close ] ].
+		caller isTerminated ifFalse: [ caller terminate ] ]
+]
+
+{ #category : 'helpers' }
+PRCGilWaitTest >> failSessionEnd: anAnnouncement [
+
+	Error signal: 'Expected failing end subscriber'
+]
+
+{ #category : 'helpers' }
+PRCGilWaitTest >> newRegisteredRemoteSession [
+
+	^ PRCRemoteDebugSession
+		on: (Dictionary newFrom: { 'sessionId' -> 'registry-test'. 'requestId' -> 1 })
+		connection: client
+]
+
 { #category : 'tests' }
 PRCGilWaitTest >> setUp [
 
@@ -27,6 +94,22 @@ PRCGilWaitTest >> tearDown [
 	client ifNotNil: [ client close ].
 	server ifNotNil: [ server stop ].
 	super tearDown
+]
+
+{ #category : 'tests' }
+PRCGilWaitTest >> testAlreadyEndedSessionDoesNotOpenAWindow [
+	| session presenter application before |
+
+	session := self newRegisteredRemoteSession.
+	session markEnded.
+	application := PulsarApplication running.
+	self withGtk: [
+		before := application windows copy.
+		presenter := PRCRemoteDebugger newApplication: application.
+		presenter session: session.
+		self assert: presenter open isNil.
+		self assert: application windows equals: before ].
+	self assert: session announcer subscriptions isEmpty
 ]
 
 { #category : 'tests' }
@@ -126,6 +209,28 @@ PRCGilWaitTest >> testFastTimedCallFromGtk [
 ]
 
 { #category : 'tests' }
+PRCGilWaitTest >> testLateSessionRegistrationIsRejected [
+
+	client close.
+	self deny: self newRegisteredRemoteSession isLive.
+	self assert: client remoteDebugSessions isEmpty
+]
+
+{ #category : 'tests' }
+PRCGilWaitTest >> testPendingCallGetsExplicitLocalCloseFailure [
+	| gate pending |
+
+	gate := Semaphore new.
+	server dispatcher register: 'closeBlocked' do: [ :ignored | gate wait. true ].
+	[
+		pending := client request: 'closeBlocked' with: nil.
+		client close.
+		self should: [ pending wait ] raise: PRCLocalConnectionClosed.
+		self assert: client pendingCount equals: 0
+	] ensure: [ gate signal ]
+]
+
+{ #category : 'tests' }
 PRCGilWaitTest >> testRawPendingWaitFromGtk [
 
 	self assert: (self withGtk: [
@@ -153,6 +258,113 @@ PRCGilWaitTest >> testRealTimeoutFromGtk [
 		self assert: client pendingCount equals: 0.
 		self assert: client timeoutScheduler size equals: 0
 	] ensure: [ gate signal ]
+]
+
+{ #category : 'tests' }
+PRCGilWaitTest >> testRegistrationAndCloseCanRace [
+	| lock registering closing done gate session |
+
+	lock := (PRCConnection slotNamed: #stateLock) read: client.
+	done := Semaphore new.
+	gate := Semaphore new.
+	lock critical: [
+		registering := [
+			gate wait.
+			[ session := self newRegisteredRemoteSession ] ensure: [ done signal ]
+		] fork.
+		closing := [
+			gate wait.
+			[ client close ] ensure: [ done signal ]
+		] fork.
+		gate signal; signal ].
+	[
+		2 timesRepeat: [ self deny: (done waitTimeoutMilliseconds: 3000) ].
+		self deny: session isLive.
+		self assert: client remoteDebugSessions isEmpty
+	] ensure: [
+		{ registering. closing } do: [ :each |
+			each isTerminated ifFalse: [ each terminate ] ] ]
+]
+
+{ #category : 'tests' }
+PRCGilWaitTest >> testRemoteDebuggerClosesOnLocalClose [
+
+	self assertDebuggerClosesOnPeerDisconnect: false presenterClass: PRCRemoteDebugger
+]
+
+{ #category : 'tests' }
+PRCGilWaitTest >> testRemoteDebuggerClosesOnPeerDisconnect [
+
+	self assertDebuggerClosesOnPeerDisconnect: true presenterClass: PRCRemoteDebugger
+]
+
+{ #category : 'tests' }
+PRCGilWaitTest >> testRemoteDebuggerEndsDuringWindowOpening [
+
+	self assertDebuggerClosesOnPeerDisconnect: false presenterClass: PRCRemoteDebuggerOpeningFixture
+]
+
+{ #category : 'tests' }
+PRCGilWaitTest >> testRemoteSessionEndReleasesRegistry [
+	| session |
+
+	session := self newRegisteredRemoteSession.
+	session markEnded.
+	self assert: client remoteDebugSessions isEmpty
+]
+
+{ #category : 'tests' }
+PRCGilWaitTest >> testRemoteSessionRegistryEndsOnClose [
+	| session |
+
+	session := self newRegisteredRemoteSession.
+	self assert: client remoteDebugSessions size equals: 1.
+	client registerRemoteDebugSession: session.
+	self assert: client remoteDebugSessions size equals: 1.
+	client close.
+	self deny: session isLive.
+	self assert: client remoteDebugSessions isEmpty
+]
+
+{ #category : 'tests' }
+PRCGilWaitTest >> testSharedDispatcherRegistersOnArrivingConnection [
+	| other shared session |
+
+	shared := PRCDispatcher new.
+	other := PRCConnection connectTo: '127.0.0.1' port: server port dispatcher: shared.
+	[
+		other onDebugStarted: [ :remote | session := remote ].
+		shared dispatch: 'Debug.started'
+			with: (Dictionary newFrom: { 'sessionId' -> 'arriving'. 'requestId' -> 1 })
+			in: client.
+		self assert: session connection identicalTo: client.
+		self assert: (client remoteDebugSessions anySatisfy: [ :each | each == session ]).
+		self assert: other remoteDebugSessions isEmpty
+	] ensure: [ other close ]
+]
+
+{ #category : 'tests' }
+PRCGilWaitTest >> testSocketWriteCloseBecomesExpectedRPCFailure [
+
+	(PRCConnection slotNamed: #frame) write: PRCWriteCloseFrameFixture new to: client.
+	self should: [ client request: 'gilEcho' with: 42 ] raise: PRCConnectionClosed.
+	self deny: client isRunning.
+	self assert: client pendingCount equals: 0
+]
+
+{ #category : 'tests' }
+PRCGilWaitTest >> testSubscriberFailureDoesNotAbortClose [
+	| first second |
+
+	first := self newRegisteredRemoteSession.
+	second := self newRegisteredRemoteSession.
+	first when: PRCRemoteDebugSessionEnded send: #failSessionEnd: to: self.
+	client close.
+	self deny: first isLive.
+	self deny: second isLive.
+	self assert: client remoteDebugSessions isEmpty.
+	self assert: client pendingCount equals: 0.
+	self assert: (PRCSystemHealth report at: 'liveSessions') <= 1
 ]
 
 { #category : 'tests' }

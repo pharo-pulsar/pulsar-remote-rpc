@@ -13,3 +13,9 @@ PRCConnectionClosed class >> description [
 
 	^ 'The RPC connection is closed.'
 ]
+
+{ #category : 'testing' }
+PRCConnectionClosed >> isExpectedDisconnection [
+
+	^ true
+]

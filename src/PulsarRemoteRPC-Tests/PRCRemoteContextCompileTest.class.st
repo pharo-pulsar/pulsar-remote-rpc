@@ -26,6 +26,18 @@ PRCRemoteContextCompileTest >> forgetDebugCleanup: aSession [
 ]
 
 { #category : 'testing' }
+PRCRemoteContextCompileTest >> forgetRemoteDebugSession: aSession [
+
+	^ self
+]
+
+{ #category : 'testing' }
+PRCRemoteContextCompileTest >> registerRemoteDebugSession: aSession [
+
+	^ self
+]
+
+{ #category : 'testing' }
 PRCRemoteContextCompileTest >> remoteClassNamed: aName ifAbsent: aBlock [
 
 	^ PRCContextEditFixture

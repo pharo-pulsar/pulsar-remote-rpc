@@ -58,10 +58,12 @@ PRCRemoteObject class >> proxyProtocolSelectors [
 	^ #(#allInspectorNodes #allModelInspectorNodes #allSelectorsToTestInMethodFinder #become: #becomeForward: #becomeForward:copyHash: #class #doesNotUnderstand: #evaluatorInitialText: #executeMethod: #flag: #fuelPointsTo: #initialize #insIsEqual: #inpectionIr: #inspectionAST: #inspectionContexts #inspectionMeta: #inspectionPragmasContext: #inspectionRaw: #inspectorIconName #inspectorNodes #inspectorPerform: #inspectorPerform:with: #instVarNamed: #instVarsInclude: #isImmediateObject #metaLinkOptions #nextInstance #nextObject #nonAnonymousClass #pointersTo #pointersToAmong: #pointersToExcept: #pointersToExcept:among: #pointsTo: #printOn: #printString #rFwithArgs:executeMethod: #rfIsEqual: #stDisplayString #tryPrimitive:withArgs: #withArgs:executeMethod:)
 ]
 
-{ #category : 'inherited forwarding' }
+{ #category : 'inspector' }
 PRCRemoteObject >> allSelectorsToTestInMethodFinder [
 
-	^ connection invoke: self selector: #allSelectorsToTestInMethodFinder arguments: #(  )
+	^ self prcInspect: [
+		connection invoke: self selector: #allSelectorsToTestInMethodFinder arguments: #()
+	] ifDisconnected: [ #() ]
 ]
 
 { #category : 'converting' }
@@ -90,15 +92,17 @@ PRCRemoteObject >> becomeForward: anObject copyHash: otherObject [
 			  otherObject }
 ]
 
-{ #category : 'accessing' }
+{ #category : 'class membership' }
 PRCRemoteObject >> class [
-	"Answer the local facade for the receiver's class. Completion and styling use the answer as a compile context, so it must stay in this image; the peer class is asked once, when its facade is first needed, and its catalog is warmed in the background."
 	| facade |
-	facade := connection
-		remoteClassNamed: self prcRemoteClassName
-		ifAbsent: [ connection invoke: self selector: #class arguments: #() ].
-	connection prefetchCatalogFor: facade.
-	^ facade
+
+	^ self prcInspect: [
+		facade := connection
+			remoteClassNamed: self prcRemoteClassName
+			ifAbsent: [ connection invoke: self selector: #class arguments: #() ].
+		connection prefetchCatalogFor: facade.
+		facade
+	] ifDisconnected: [ self prcLocalClass ]
 ]
 
 { #category : 'message forwarding' }
@@ -228,6 +232,17 @@ PRCRemoteObject >> prcInitializeOn: aConnection reference: aReference [
 connection := aConnection.
 reference := aReference.
 ^ self
+]
+
+{ #category : 'private' }
+PRCRemoteObject >> prcInspect: aBlock ifDisconnected: aFallback [
+	"Inspection must tolerate absent connections and check/use close races."
+
+	(connection isNil or: [ connection isRunning not ])
+		ifTrue: [ ^ aFallback value ].
+	^ aBlock
+		on: PRCConnectionClosed , PRCLocalConnectionClosed
+		do: [ :e | aFallback value ]
 ]
 
 { #category : 'private' }

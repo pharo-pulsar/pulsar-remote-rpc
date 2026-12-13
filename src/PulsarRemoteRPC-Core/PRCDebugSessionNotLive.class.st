@@ -13,3 +13,9 @@ PRCDebugSessionNotLive class >> description [
 
 	^ 'The remote debug session is no longer live.'
 ]
+
+{ #category : 'testing' }
+PRCDebugSessionNotLive >> isExpectedDisconnection [
+
+	^ true
+]

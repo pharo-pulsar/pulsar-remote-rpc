@@ -61,7 +61,18 @@ PRCRemoteContext >> frameId [
 
 { #category : 'accessing' }
 PRCRemoteContext >> frameValues [
-	^ self metadata at: #frameValues ifAbsentPut: [ session frameValuesAt: frameId ]
+	"Stale frame views can finish queued updates after their session ends."
+	| cached values |
+
+	cached := self metadata at: #frameValues ifAbsent: [ nil ].
+	cached ifNotNil: [ ^ cached ].
+	session isLive ifFalse: [ ^ Dictionary new ].
+	values := [ session frameValuesAt: frameId ]
+		on: PRCConnectionClosed , PRCLocalConnectionClosed , PRCDebugSessionNotLive
+		do: [ :e | Dictionary new ].
+	values ifNil: [ values := Dictionary new ].
+	self metadata at: #frameValues put: values.
+	^ values
 ]
 
 { #category : 'accessing' }
@@ -159,6 +170,22 @@ PRCRemoteContext >> next: aContext [
 { #category : 'accessing' }
 PRCRemoteContext >> pc [
 	^ pc
+]
+
+{ #category : 'private' }
+PRCRemoteContext >> prcCachedSourceCode [
+	| values |
+
+	values := self metadata at: #frameValues ifAbsent: [ nil ].
+	^ values ifNotNil: [ values at: 'source' ifAbsent: [ nil ] ]
+]
+
+{ #category : 'private' }
+PRCRemoteContext >> prcMethodPrintString [
+
+	^ self className ,
+		(self side = 'class' ifTrue: [ ' class' ] ifFalse: [ '' ]) ,
+		'>>' , self selector asString
 ]
 
 { #category : 'accessing' }

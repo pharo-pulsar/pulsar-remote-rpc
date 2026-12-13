@@ -35,7 +35,9 @@ Class {
 		'frames',
 		'ended',
 		'failureClass',
-		'failureSelector'
+		'failureSelector',
+		'announcer',
+		'lifecycleLock'
 	],
 	#category : 'PulsarRemoteRPC-Core',
 	#package : 'PulsarRemoteRPC-Core'
@@ -46,6 +48,12 @@ PRCRemoteDebugSession class >> on: parameters connection: aConnection [
 	^ self new
 		initializeOn: parameters connection: aConnection;
 		yourself
+]
+
+{ #category : 'private' }
+PRCRemoteDebugSession >> announcer [
+
+	^ announcer ifNil: [ announcer := Announcer new ]
 ]
 
 { #category : 'accessing' }
@@ -124,9 +132,17 @@ PRCRemoteDebugSession >> frameValuesAt: aFrameId [
 
 { #category : 'accessing' }
 PRCRemoteDebugSession >> frames [
-	^ ended
-		ifTrue: [ frames ifNil: [ #() ] ]
-		ifFalse: [ frames ifNil: [ frames := self fetchFrames ] ]
+	"Do not republish a fetch that completed after the session ended."
+	| cached fetched |
+
+	cached := self lifecycleLock critical: [
+		ended ifTrue: [ #() ] ifFalse: [ frames ] ].
+	cached ifNotNil: [ ^ cached ].
+	fetched := self fetchFrames.
+	^ self lifecycleLock critical: [
+		ended
+			ifTrue: [ #() ]
+			ifFalse: [ frames ifNil: [ frames := fetched ] ] ]
 ]
 
 { #category : 'accessing' }
@@ -141,6 +157,7 @@ PRCRemoteDebugSession >> includesCapability: aSymbol [
 
 { #category : 'initialization' }
 PRCRemoteDebugSession >> initializeOn: parameters connection: aConnection [
+
 	connection := aConnection.
 	identifier := parameters at: 'sessionId' ifAbsent: [ nil ].
 	requestId := parameters at: 'requestId' ifAbsent: [ nil ].
@@ -151,8 +168,10 @@ PRCRemoteDebugSession >> initializeOn: parameters connection: aConnection [
 	failureSelector := parameters at: 'failureSelector' ifAbsent: [ selector ].
 	message := parameters at: 'message' ifAbsent: [ '' ].
 	label := 'Remote: ' , failureClass , '>>' , failureSelector.
+	lifecycleLock := Mutex new.
 	ended := false.
 	frames := nil.
+	connection ifNotNil: [ connection registerRemoteDebugSession: self ].
 	^ self
 ]
 
@@ -197,12 +216,32 @@ PRCRemoteDebugSession >> isLive [
 	^ ended not
 ]
 
+{ #category : 'private' }
+PRCRemoteDebugSession >> lifecycleLock [
+
+	^ lifecycleLock ifNil: [ lifecycleLock := Mutex new ]
+]
+
 { #category : 'lifecycle' }
 PRCRemoteDebugSession >> markEnded [
+	"Release ownership and announce the live-to-ended transition once."
+	| didEnd |
 
-	ended := true.
-	frames := #().
-	connection ifNotNil: [ connection forgetDebugCleanup: self ].
+	didEnd := self lifecycleLock critical: [
+		ended
+			ifTrue: [ false ]
+			ifFalse: [
+				ended := true.
+				frames := #().
+				true ] ].
+	didEnd ifFalse: [ ^ self ].
+	connection ifNotNil: [
+		connection forgetDebugCleanup: self.
+		connection forgetRemoteDebugSession: self ].
+	announcer ifNotNil: [
+		announcer announce: (PRCRemoteDebugSessionEnded new
+			session: self;
+			yourself) ].
 	^ self
 ]
 
@@ -234,13 +273,17 @@ PRCRemoteDebugSession >> notifyRemoteCompileError: aString notifying: anInteract
 
 { #category : 'accessing' }
 PRCRemoteDebugSession >> openDebugger [
-	"Open the Pulsar debugger on this live remote session. Callers on a non-UI process should defer."
-	| application |
+	"Marshal creation to the UI process and recheck after any queued delay."
+	| application presenter |
+
+	self isLive ifFalse: [ ^ nil ].
 	application := PulsarApplication running ifNil: [ PulsarApplication new ].
-	^ (PRCRemoteDebugger newApplication: application)
-		session: self;
-		open;
-		yourself
+	application defer: [
+		self isLive ifTrue: [
+			presenter := PRCRemoteDebugger newApplication: application.
+			presenter session: self.
+			presenter open ] ].
+	^ presenter
 ]
 
 { #category : 'accessing' }
@@ -307,9 +350,9 @@ PRCRemoteDebugSession >> recompileMethodTo: aString inContext: aContext notifyin
 
 { #category : 'accessing' }
 PRCRemoteDebugSession >> refreshFrames [
-	ended
-		ifTrue: [ frames := #() ]
-		ifFalse: [ frames := nil ].
+
+	self lifecycleLock critical: [
+		frames := ended ifTrue: [ #() ] ifFalse: [ nil ] ].
 	^ self
 ]
 
@@ -447,4 +490,18 @@ PRCRemoteDebugSession >> terminate [
 		self markEnded
 	] on: Error do: [ :e |
 		connection retainDebugCleanup: self ]
+]
+
+{ #category : 'announcements' }
+PRCRemoteDebugSession >> unsubscribe: anObject [
+
+	self lifecycleLock critical: [
+		announcer ifNotNil: [ announcer unsubscribe: anObject ] ]
+]
+
+{ #category : 'announcements' }
+PRCRemoteDebugSession >> when: anAnnouncementClass send: aSelector to: anObject [
+
+	^ self lifecycleLock critical: [
+		self announcer when: anAnnouncementClass send: aSelector to: anObject ]
 ]

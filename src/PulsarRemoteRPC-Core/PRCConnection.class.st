@@ -63,7 +63,8 @@ Class {
 		'autoDebugFailures',
 		'timeoutScheduler',
 		'pendingCancellations',
-		'debugCleanup'
+		'debugCleanup',
+		'remoteDebugSessions'
 	],
 	#classVars : [
 		'TimeoutMilliseconds'
@@ -345,31 +346,26 @@ PRCConnection >> close [
 	self closeWithReason: 'RPC connection closed'
 ]
 
-{ #category : 'closing' }
+{ #category : 'lifecycle' }
 PRCConnection >> closeWithReason: reason [
-	"Change state and clear every session-owned root exactly once; destroy the
-	 socket, fail the callers that are waiting on it, then take the loops down. Live
-	 debug sessions are shut down so no debugged worker survives the connection. The
-	 close callback belongs to a session that no longer exists, so it is dropped in
-	 every case and run only when the session was actually open."
-
-	| outstanding wasOpen debugSessionsToClose callbacks cleanupToClose |
-
-	debugSessionsToClose := stateLock critical: [
-		| values |
-		values := (debugSessions ifNil: [ Dictionary new ]) values asArray.
-		debugSessions := Dictionary new.
-		values ].
+	"Capture ownership atomically, unblock callers, then end sessions and loops."
+	| outstanding wasOpen debugSessionsToClose callbacks cleanupToClose remoteSessionsToClose |
 
 	outstanding := stateLock critical: [
 		| values |
 		wasOpen := running.
 		running := false.
+		debugSessionsToClose := (debugSessions ifNil: [ Dictionary new ]) values asArray.
+		debugSessions := Dictionary new.
+		remoteSessionsToClose := (remoteDebugSessions ifNil: [ #() ]) asArray.
+		remoteDebugSessions := OrderedCollection new.
+		cleanupToClose := (debugCleanup ifNil: [ #() ]) asArray.
+		debugCleanup := OrderedCollection new.
+		callbacks := onClose.
+		onClose := nil.
 		values := pending values asArray.
 		pending removeAll.
 		pendingCancellations ifNotNil: [ pendingCancellations removeAll ].
-		cleanupToClose := debugCleanup ifNil: [ #() ] ifNotNil: [ debugCleanup asArray ].
-		debugCleanup := OrderedCollection new.
 		objectRegistry clear.
 		referenceTracker clear.
 		proxiesById removeAll.
@@ -377,26 +373,23 @@ PRCConnection >> closeWithReason: reason [
 
 	self releaseReadCaches.
 	socket destroy.
-
 	outstanding do: [ :call |
-		call failWith: ( PRCRemoteError
+		call failWith: (PRCLocalConnectionClosed
 			localCode: 'ConnectionClosed'
-			message: reason ) ].
-
-	cleanupToClose do: [ :each | each markEnded ].
+			message: reason) ].
+	(cleanupToClose , remoteSessionsToClose) do: [ :each |
+		[ each markEnded ]
+			on: Error
+			do: [ :e |
+				Smalltalk logDuring: [ :logger |
+					logger nextPutAll: 'RPC session-end notification failed: ';
+						nextPutAll: e messageText; cr ] ] ].
 	timeoutScheduler ifNotNil: [ timeoutScheduler stop ].
 	scheduler stop.
 	maintenanceWakeup signal.
 	self releaseProcesses.
-
 	debugSessionsToClose do: [ :each |
-		[ each shutdown ]
-			on: Error
-			do: [ :ignored | nil ] ].
-
-	callbacks := onClose.
-	onClose := nil.
-
+		[ each shutdown ] on: Error do: [ :e | nil ] ].
 	wasOpen ifTrue: [
 		callbacks ifNotNil: [ callbacks value ] ]
 ]
@@ -693,6 +686,14 @@ PRCConnection >> forgetPending: anIdentifier [
 	^ call
 ]
 
+{ #category : 'debugging' }
+PRCConnection >> forgetRemoteDebugSession: aSession [
+
+	stateLock critical: [
+		remoteDebugSessions ifNotNil: [
+			remoteDebugSessions removeAllSuchThat: [ :each | each == aSession ] ] ]
+]
+
 { #category : 'private' }
 PRCConnection >> forkDebuggableRequest: identifier method: method parameters: parameters [
 	"Run a debuggable request in its own process. The scheduler worker returns
@@ -830,6 +831,7 @@ PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
 	timeoutScheduler := PRCTimeoutScheduler new.
 	pendingCancellations := OrderedCollection new.
 	debugCleanup := OrderedCollection new.
+	remoteDebugSessions := OrderedCollection new.
 	running := false
 ]
 
@@ -1278,6 +1280,22 @@ PRCConnection >> registerFailure: anError context: aContext [
 			^ id ]
 ]
 
+{ #category : 'debugging' }
+PRCConnection >> registerRemoteDebugSession: aSession [
+	"Reject late arrivals after close; never end a session under stateLock."
+	| registered |
+
+	registered := stateLock critical: [
+		running
+			ifTrue: [
+				remoteDebugSessions ifNil: [ remoteDebugSessions := OrderedCollection new ].
+				(remoteDebugSessions anySatisfy: [ :each | each == aSession ])
+					ifFalse: [ remoteDebugSessions add: aSession ].
+				true ]
+			ifFalse: [ false ] ].
+	registered ifFalse: [ aSession markEnded ]
+]
+
 { #category : 'private' }
 PRCConnection >> rejectHandshake: reasonString [
 	"Close the connection visibly: a failure frame naming the protocol error
@@ -1409,6 +1427,13 @@ PRCConnection >> remoteClassNamed: aName ifAbsent: aBlock [
 		remoteClasses at: facade prcRemoteClassName put: facade ].
 	self prefetchCatalogFor: facade.
 	^ facade
+]
+
+{ #category : 'debugging' }
+PRCConnection >> remoteDebugSessions [
+
+	^ stateLock critical: [
+		(remoteDebugSessions ifNil: [ #() ]) asArray ]
 ]
 
 { #category : 'accessing' }
@@ -1597,18 +1622,23 @@ PRCConnection >> runScheduledRequest: aRequestMessage [
 
 { #category : 'private' }
 PRCConnection >> send: message [
-	"Serialize whole frames under sendLock. Record publications while encoding; undo them if bytes cannot be produced. Once writing starts, a socket error closes the session because delivery is uncertain."
-sendLock critical: [
-    | publications bytes |
-    self isRunning ifFalse: [ PRCConnectionClosed signal: 'RPC connection closed' ].
-    publications := Dictionary new.
-    [ bytes := frame encodedBytesFor: (referenceCodec encode: message publications: publications) ]
-        on: Error do: [ :error |
-            objectRegistry rollbackPublications: publications.
-            error pass ].
-    [ frame writeBytes: bytes to: socket ] on: Error do: [ :error |
-        self closeWithReason: error messageText.
-        error pass ] ]
+	"Roll back encoding failures; normalize a failed write after closing the connection."
+
+	sendLock critical: [
+		| publications bytes |
+		self isRunning ifFalse: [
+			PRCConnectionClosed signal: 'RPC connection closed' ].
+		publications := Dictionary new.
+		[ bytes := frame encodedBytesFor: (referenceCodec encode: message publications: publications) ]
+			on: Error
+			do: [ :e |
+				objectRegistry rollbackPublications: publications.
+				e pass ].
+		[ frame writeBytes: bytes to: socket ]
+			on: Error
+			do: [ :e |
+				self closeWithReason: e messageText.
+				PRCConnectionClosed signal: e messageText ] ]
 ]
 
 { #category : 'private' }

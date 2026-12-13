@@ -76,9 +76,14 @@ PRCRemoteMethod >> prcParseAst [
 	^ [ compiler parse ] on: Error do: [ :ignored | nil ]
 ]
 
-{ #category : 'accessing' }
+{ #category : 'printing' }
 PRCRemoteMethod >> printOn: aStream [
-	aStream nextPutAll: self methodClass name asString , '>>' , self selector asString
+	"Only local frame metadata may refine the local proxy description."
+
+	(context notNil and: [
+		(PRCRemoteObject localClassOf: context) canUnderstand: #prcMethodPrintString ])
+		ifFalse: [ ^ super printOn: aStream ].
+	aStream nextPutAll: context prcMethodPrintString
 ]
 
 { #category : 'accessing' }
@@ -101,6 +106,15 @@ PRCRemoteMethod >> selector [
 
 { #category : 'accessing' }
 PRCRemoteMethod >> sourceCode [
-	^ context sourceCode ifNil: [
-		self prcConnection invoke: self selector: #sourceCode arguments: #() ]
+	| cachedSource |
+
+	cachedSource := context ifNotNil: [
+		((PRCRemoteObject localClassOf: context) canUnderstand: #prcCachedSourceCode)
+			ifTrue: [ context prcCachedSourceCode ]
+			ifFalse: [ nil ] ].
+	cachedSource ifNotNil: [ ^ cachedSource ].
+	^ self prcInspect: [
+		(context ifNotNil: [ context sourceCode ]) ifNil: [
+			self prcConnection invoke: self selector: #sourceCode arguments: #() ]
+	] ifDisconnected: [ nil ]
 ]

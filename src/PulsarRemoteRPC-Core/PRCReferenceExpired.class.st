@@ -13,3 +13,9 @@ PRCReferenceExpired class >> description [
 
 	^ 'The RPC reference has been released or has expired.'
 ]
+
+{ #category : 'testing' }
+PRCReferenceExpired >> isExpectedDisconnection [
+
+	^ true
+]

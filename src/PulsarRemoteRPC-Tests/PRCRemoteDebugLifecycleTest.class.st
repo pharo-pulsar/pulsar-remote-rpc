@@ -31,9 +31,21 @@ PRCRemoteDebugLifecycleTest >> forgetDebugCleanup: aSession [
 ]
 
 { #category : 'testing' }
+PRCRemoteDebugLifecycleTest >> forgetRemoteDebugSession: aSession [
+
+	^ self
+]
+
+{ #category : 'testing' }
 PRCRemoteDebugLifecycleTest >> isRunning [
 
 	^ running
+]
+
+{ #category : 'testing' }
+PRCRemoteDebugLifecycleTest >> registerRemoteDebugSession: aSession [
+
+	^ self
 ]
 
 { #category : 'testing' }
@@ -57,12 +69,40 @@ PRCRemoteDebugLifecycleTest >> setUp [
 ]
 
 { #category : 'tests' }
+PRCRemoteDebugLifecycleTest >> testCachedFrameValuesSurviveSessionEnd [
+	| context values |
+
+	context := PRCRemoteContext on: session descriptor: (Dictionary newFrom: {
+		'frameId' -> 1. 'index' -> 1. 'class' -> 'Object'. 'selector' -> 'yourself' }).
+	values := Dictionary newFrom: { 'source' -> 'yourself ^ self'. 'receiver' -> 42 }.
+	context metadata at: #frameValues put: values.
+	session markEnded.
+	self assert: context frameValues identicalTo: values.
+	self assert: context sourceCode equals: 'yourself ^ self'.
+	self assert: context receiver equals: 42.
+	self assert: calls isEmpty
+]
+
+{ #category : 'tests' }
 PRCRemoteDebugLifecycleTest >> testConnectionLossEndsLocalSession [
 
 	running := false.
 	self should: [ session frames ] raise: PRCConnectionClosed.
 	self deny: session isLive.
 	self assert: cleanup isEmpty
+]
+
+{ #category : 'tests' }
+PRCRemoteDebugLifecycleTest >> testEndedFrameValuesAreLocal [
+	| context |
+
+	context := PRCRemoteContext on: session descriptor: (Dictionary newFrom: {
+		'frameId' -> 1. 'index' -> 1. 'class' -> 'Object'. 'selector' -> 'yourself' }).
+	session markEnded.
+	self assert: context frameValues isEmpty.
+	self assert: context sourceCode isNil.
+	self assert: context receiver isNil.
+	self assert: calls isEmpty
 ]
 
 { #category : 'tests' }
@@ -78,6 +118,18 @@ PRCRemoteDebugLifecycleTest >> testFailedCloseRetainsCleanupOwnership [
 	self deny: session isLive.
 	self assert: cleanup isEmpty.
 	self assert: calls last equals: 'Debug.sessionStatus'
+]
+
+{ #category : 'tests' }
+PRCRemoteDebugLifecycleTest >> testFrameReadDuringConnectionLossHasLocalFallback [
+	| context |
+
+	context := PRCRemoteContext on: session descriptor: (Dictionary newFrom: {
+		'frameId' -> 1. 'index' -> 1. 'class' -> 'Object'. 'selector' -> 'yourself' }).
+	running := false.
+	self assert: context frameValues isEmpty.
+	self deny: session isLive.
+	self assert: calls asArray equals: #('Debug.sessionFrame')
 ]
 
 { #category : 'tests' }
