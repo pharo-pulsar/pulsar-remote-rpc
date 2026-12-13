@@ -585,7 +585,9 @@ identifier := stateLock critical: [
 
 { #category : 'accessing' }
 PRCConnection >> exportedCount [
-	"Answer the number of objects currently held by this session on behalf of the peer. Useful for diagnostics; a live application root is independent of this count." ^ objectRegistry size
+	"Answer the number of objects currently held by this session on behalf of the peer. Useful for diagnostics; a live application root is independent of this count." 
+	
+	^ objectRegistry size
 ]
 
 { #category : 'accessing' }
@@ -921,7 +923,7 @@ PRCConnection >> isHoldingFailure: anId [
 	^ stateLock critical: [ (heldFailures at: anId ifAbsent: [ nil ]) notNil ]
 ]
 
-{ #category : 'accessing' }
+{ #category : 'testing' }
 PRCConnection >> isRunning [
 	^ stateLock critical: [ running ]
 ]
@@ -961,7 +963,9 @@ PRCConnection >> loadEnvironmentBindingsFor: aFacade [
 ]
 
 { #category : 'accessing' }
-PRCConnection >> localEndpointId [ ^ localEndpointId
+PRCConnection >> localEndpointId [ 
+	
+	^ localEndpointId
 ]
 
 { #category : 'testing' }

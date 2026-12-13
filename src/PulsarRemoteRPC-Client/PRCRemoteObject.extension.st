@@ -111,6 +111,8 @@ PRCRemoteObject >> prcPerformMirrorInspection: selectorSymbol with: presenterBui
 { #category : '*PulsarRemoteRPC-Client' }
 PRCRemoteObject >> stDisplayString [
 	"Debugger and inspector labels must remain safe after disconnection."
-
-	^ self prcLocalPrintString
+	
+	^ (connection isNotNil and: [ connection isRunning ])
+	  	ifTrue: [ StObjectPrinter asTruncatedTextFrom: self ]
+		ifFalse: [ self prcLocalPrintString ]
 ]
