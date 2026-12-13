@@ -18,6 +18,16 @@ Class {
 	#package : 'PulsarRemoteRPC-Client'
 }
 
+{ #category : 'private - announcing' }
+PRCRemoteContextEditor >> notifyModelChangedFrom: oldModel to: newModel [
+
+	super notifyModelChangedFrom: oldModel to: newModel.
+	self notificationCenter announce: (PulsarDebuggerContextChanged new
+		value: newModel;
+		updateTopContext: true;
+		yourself)
+]
+
 { #category : 'updating' }
 PRCRemoteContextEditor >> updateEditor [
 	| source range method |
@@ -39,8 +49,7 @@ PRCRemoteContextEditor >> updateEditor [
 
 { #category : 'accessing' }
 PRCRemoteContextEditor >> updateModel: aString [
-	"Remote frames are read-only: the method lives in the other image."
-	[ self notificationCenter inform: 'Remote contexts are read-only' ]
-		on: Error do: [ :ignored | nil ].
-	^ false
+	"Use the normal context Accept workflow; the session compiles on the peer."
+
+	^ super updateModel: aString
 ]

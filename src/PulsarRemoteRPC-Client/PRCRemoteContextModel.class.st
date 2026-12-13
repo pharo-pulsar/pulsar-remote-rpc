@@ -22,7 +22,8 @@ PRCRemoteContextModel >> asMethodModel [
 
 { #category : 'accessing' }
 PRCRemoteContextModel >> canBeCompiled [
-	^ self session isLive
+
+	^ self canNotBeCompiledReason isNil
 ]
 
 { #category : 'commands' }
@@ -33,11 +34,12 @@ PRCRemoteContextModel >> canExecuteCreateMissingMethodCommand [
 
 { #category : 'accessing' }
 PRCRemoteContextModel >> canNotBeCompiledReason [
-	"Live remote frames are not marked as uncompilable: the editor must keep
-	 its normal styling. Saving is refused by canBeCompiled/updateWith:."
-	^ self isPostMortem 
-		ifTrue: [ 'Remote context is read-only' ] 
-		ifFalse: [ nil ]
+
+	self entity ifNil: [ ^ 'There is no context to save' ].
+	self session isLive ifFalse: [ ^ 'The remote debug session is no longer live' ].
+	(self entity isBlockContext and: [ self entity activeHome isNil ])
+		ifTrue: [ ^ 'The home of this block is not in the peer stack' ].
+	^ nil
 ]
 
 { #category : 'accessing' }
@@ -131,6 +133,33 @@ PRCRemoteContextModel >> topContext [
 
 { #category : 'accessing' }
 PRCRemoteContextModel >> updateEntityFromStack [
-	"The remote model rebuilds the stack after each step."
+	| frames |
+
+	frames := self session frames.
+	frames isEmpty ifTrue: [
+		PRCDebugTargetUnknown signal: 'The restarted remote frame is no longer in the stack' ].
+	self entity: frames first.
 	name := nil
+]
+
+{ #category : 'updating' }
+PRCRemoteContextModel >> updateWith: sourceString notifying: interactionModel force: forceBoolean [
+	"Accept on the peer and rebind the selected model to the restarted activation."
+	| compiled |
+
+	compiled := self session
+		recompileMethodTo: sourceString
+		inContext: self entity
+		notifying: interactionModel
+		force: forceBoolean.
+	compiled ifFalse: [ ^ false ].
+	[
+		self restartCurrentContext.
+		self debuggerModel resetStack.
+		self updateEntityFromStack
+	] on: Error do: [ :e |
+		^ self session
+			notifyRemoteCompileError: 'The method was compiled, but the remote context could not be refreshed or restarted: ' , e messageText
+			notifying: interactionModel ].
+	^ true
 ]

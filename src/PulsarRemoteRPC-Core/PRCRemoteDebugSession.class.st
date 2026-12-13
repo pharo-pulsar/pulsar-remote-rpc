@@ -302,50 +302,36 @@ PRCRemoteDebugSession >> proceed [
 ]
 
 { #category : 'operations' }
-PRCRemoteDebugSession >> recompileMethodTo: aString inContext: aContext notifying: anInteractionModel force: aBoolean [
-	"Compile the method of the selected remote frame on the peer, preserving its
-	 selector and protocol. Answer true on success so the caller restarts the
-	 frame. A stale revision is re-read and retried once; compile errors are
-	 shown in the editor."
-	| class side selector baseSource expected parameters result message |
-	
-	self isLive ifFalse: [ ^ false ].
-	
+PRCRemoteDebugSession >> recompileMethodTo: sourceString inContext: aContext notifying: interactionModel force: forceBoolean [
+	"Compile against the displayed revision. A conflict must never silently overwrite newer code."
+	| targetClass side selector baseSource expected parameters result message |
+
+	self isLive ifFalse: [
+		^ self notifyRemoteCompileError: 'The remote debug session is no longer live' notifying: interactionModel ].
 	baseSource := aContext sourceCode.
-	baseSource ifNil: [ ^ self notifyRemoteCompileError: 'The remote method source is unavailable' notifying: anInteractionModel ].
-	class := self remoteClassFor: aContext.
-	class ifNil: [ ^ self notifyRemoteCompileError: 'Unknown remote class: ' , aContext className notifying: anInteractionModel ].
+	baseSource ifNil: [
+		^ self notifyRemoteCompileError: 'The remote method source is unavailable' notifying: interactionModel ].
+	targetClass := self remoteClassFor: aContext.
+	targetClass ifNil: [
+		^ self notifyRemoteCompileError: 'Unknown remote class: ' , aContext className notifying: interactionModel ].
 	side := aContext side asString.
 	selector := aContext selector asString.
-	expected := ( SHA256 hashMessage: baseSource utf8Encoded ) hex.
+	expected := (SHA256 hashMessage: baseSource utf8Encoded) hex.
 	parameters := Dictionary newFrom: {
-		'class' -> class. 'side' -> side. 'selector' -> selector.
-		'source' -> aString. 'expectedRevision' -> expected }.
+		'class' -> targetClass. 'side' -> side. 'selector' -> selector.
+		'source' -> sourceString. 'expectedRevision' -> expected }.
 	result := [ connection call: 'Methods.compile' with: parameters timeoutMilliseconds: 15000 ]
-		on: Error do: [ :error | ^ self notifyRemoteCompileError: error messageText notifying: anInteractionModel ].
-	( result isKindOf: Dictionary ) ifFalse: [
-		^ self notifyRemoteCompileError: 'Invalid remote compile result' notifying: anInteractionModel ].
-	( result at: 'ok' ifAbsent: [ false ] ) ifTrue: [ ^ true ].
-	( result at: 'code' ifAbsent: [ '' ] ) = 'Conflict' ifTrue: [
-		| read |
-		read := [ connection call: 'Methods.read' with: ( Dictionary newFrom: {
-			'class' -> class. 'side' -> side. 'selector' -> selector } ) timeoutMilliseconds: 15000 ]
-			on: Error do: [ :error | nil ].
-		read ifNotNil: [
-			parameters at: 'expectedRevision' put: ( read at: 'revision' ifAbsent: [ expected ] ).
-			result := [ connection call: 'Methods.compile' with: parameters timeoutMilliseconds: 15000 ]
-				on: Error do: [ :error | nil ].
-			( result isKindOf: Dictionary ) ifTrue: [
-				( result at: 'ok' ifAbsent: [ false ] ) ifTrue: [ ^ true ] ] ] ].
-	
-	message := ( result isKindOf: Dictionary )
-		ifTrue: [ 
-			(result 
-				at: 'message' 
-				ifAbsent: [ result at: 'code' ifAbsent: [ 'Remote compile failed' ] ] ) asString ]
-		ifFalse: [ 'Remote compile failed' ].
-		
-	^ self notifyRemoteCompileError: message notifying: anInteractionModel
+		on: Error
+		do: [ :e |
+			^ self notifyRemoteCompileError: e messageText notifying: interactionModel ].
+	(result isKindOf: Dictionary) ifFalse: [
+		^ self notifyRemoteCompileError: 'Invalid remote compile result' notifying: interactionModel ].
+	(result at: 'ok' ifAbsent: [ false ]) == true ifTrue: [ ^ true ].
+	message := (result at: 'code' ifAbsent: [ '' ]) = 'Conflict'
+		ifTrue: [ 'The method changed on the peer since this context was read. Reload or merge the newer source before accepting.' ]
+		ifFalse: [ (result at: 'message' ifAbsent: [
+			result at: 'code' ifAbsent: [ 'Remote compile failed' ] ]) asString ].
+	^ self notifyRemoteCompileError: message notifying: interactionModel
 ]
 
 { #category : 'accessing' }

@@ -113,6 +113,62 @@ PRCGilWaitTest >> testAlreadyEndedSessionDoesNotOpenAWindow [
 ]
 
 { #category : 'tests' }
+PRCGilWaitTest >> testClosingRemoteDebuggerKeepsGtkToSystemDispatchAlive [
+	"A remote call originating on GTK must release that callback when its debugger closes."
+	| opened done ended presenter remoteSession caller failure application before |
+
+	application := PulsarApplication running.
+	before := self withGtk: [ application windows copy ].
+	opened := Semaphore new.
+	done := Semaphore new.
+	ended := Semaphore new.
+	server dispatcher register: 'closeGtkDebugBoom' do: [ :ignored | 1 / 0 ].
+	client onDebugStarted: [ :session |
+		remoteSession := session.
+		session announcer
+			when: PRCRemoteDebugSessionEnded
+			do: [ :ignored | ended signal ]
+			for: self.
+		[
+			presenter := session openDebugger.
+			opened signal
+		] forkAt: Processor userBackgroundPriority ].
+	caller := [
+		[
+			GRunLoop defer: [
+				[ client call: 'closeGtkDebugBoom' with: nil debug: true ]
+					on: PRCRemoteError
+					do: [ :e | failure := e ] ]
+		] ensure: [ done signal ]
+	] forkAt: Processor userBackgroundPriority.
+	[
+		self deny: (opened waitTimeoutMilliseconds: 5000)
+			description: 'Remote debugger did not open'.
+		self withGtk: [ presenter close ].
+		self deny: (done waitTimeoutMilliseconds: 5000)
+			description: 'GTK caller did not resume after debugger close'.
+		self deny: (ended waitTimeoutMilliseconds: 5000)
+			description: 'Remote session did not finish closing'.
+		self assert: failure code equals: 'DebugTerminated'.
+		self deny: remoteSession isLive.
+		self assert: client remoteDebugSessions isEmpty.
+		self assert: client pendingCount equals: 0.
+		5 timesRepeat: [
+			| delivered |
+			delivered := Semaphore new.
+			self withGtk: [ GRunLoop enterSystem: [ delivered signal ] ].
+			self deny: (delivered waitTimeoutMilliseconds: 2000)
+				description: 'GTK-to-system dispatch stopped after close' ].
+		self withGtk: [ self assert: application windows equals: before ]
+	] ensure: [
+		remoteSession ifNotNil: [ remoteSession unsubscribe: self ].
+		client close.
+		presenter ifNotNil: [
+			presenter isClosed ifFalse: [ self withGtk: [ presenter close ] ] ].
+		caller isTerminated ifFalse: [ caller terminate ] ]
+]
+
+{ #category : 'tests' }
 PRCGilWaitTest >> testColdCatalogFromGtk [
 	| includesPrint |
 
