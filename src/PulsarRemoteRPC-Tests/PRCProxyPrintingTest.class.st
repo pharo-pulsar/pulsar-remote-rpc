@@ -1,6 +1,3 @@
-"
-Verifies that unavailable remote proxies can be printed by tools without invoking RPC or recursively forwarding missing ProtoObject printing methods.
-"
 Class {
 	#name : 'PRCProxyPrintingTest',
 	#superclass : 'TestCase',

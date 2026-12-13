@@ -1,6 +1,3 @@
-"
-Exercises deadline ownership, cancellation, completion races, clock rollover and shutdown without opening sockets or GTK windows.
-"
 Class {
 	#name : 'PRCTimeoutSchedulerTest',
 	#superclass : 'TestCase',

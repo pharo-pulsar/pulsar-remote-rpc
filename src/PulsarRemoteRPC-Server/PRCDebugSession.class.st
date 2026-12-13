@@ -212,6 +212,144 @@ PRCDebugSession >> performStep: aBlock frame: aFrameId [
 		self stackPageFrom: 1 count: PRCDebugService maxStackPageItems ]
 ]
 
+{ #category : 'private - process control' }
+PRCDebugSession >> prcActivateReturn: aContext value: value on: currentContext [
+	"Activate a return from aContext in place of currentContext."
+
+	^ currentContext
+		activateMethod: Context theReturnMethod
+		withArgs: { value }
+		receiver: aContext
+		class: aContext class
+]
+
+{ #category : 'private - process control' }
+PRCDebugSession >> prcComplete: aContext [
+	"Run the debuggee until aContext returns. Signal any unhandled unwind error."
+
+	| current pair error |
+	current := process suspendedContext.
+	process suspendedContext: nil.
+	pair := Processor activeProcess
+		evaluate: [ current runUntilErrorOrReturnFrom: aContext ]
+		onBehalfOf: process.
+	process suspendedContext: (pair first ifNil: [ current ]).
+	error := pair second.
+	error ifNotNil: [ error signal ].
+	^ process suspendedContext
+]
+
+{ #category : 'private - process control' }
+PRCDebugSession >> prcCompleteStep: aContext [
+	"Step over aContext in the debuggee."
+
+	| callee |
+	process suspendedContext == aContext ifFalse: [
+		^ self prcComplete: (process calleeOf: aContext) ].
+	callee := self prcStep: aContext.
+	callee == aContext ifTrue: [ ^ callee ].
+	aContext isDead ifTrue: [ ^ process suspendedContext ].
+	^ self prcComplete: callee
+]
+
+{ #category : 'private - process control' }
+PRCDebugSession >> prcPopTo: aContext [
+	"Unwind the debuggee to aContext, running unwind blocks. Answer the new top context."
+
+	| callee |
+	process == Processor activeProcess
+		ifTrue: [ self error: 'The active process cannot pop contexts' ].
+	callee := process calleeOf: aContext.
+	callee ifNil: [ ^ aContext ].
+	^ Processor activeProcess
+		evaluate: [ self prcReturn: callee value: callee receiver ]
+		onBehalfOf: process
+]
+
+{ #category : 'private - process control' }
+PRCDebugSession >> prcRefreshFrame: aContext with: aCompiledMethod [
+	"Reset aContext to its initial bytecode, using aCompiledMethod for method frames."
+
+	( aCompiledMethod notNil and: [ aContext isBlockContext not ] )
+		ifTrue: [ aContext privRefreshWith: aCompiledMethod ]
+		ifFalse: [ aContext privRefresh ]
+]
+
+{ #category : 'private - process control' }
+PRCDebugSession >> prcReturn: aContext value: value [
+	"Return from aContext with value, running unwind blocks on the way."
+
+	| current |
+	current := process suspendedContext.
+	current == aContext ifTrue: [
+		Processor activeProcess
+			evaluate: [ process suspendedContext: (aContext return: value from: aContext) ]
+			onBehalfOf: process.
+		^ process suspendedContext ].
+	Processor activeProcess
+		evaluate: [ process suspendedContext: (self prcActivateReturn: aContext value: value on: current) ]
+		onBehalfOf: process.
+	^ self prcComplete: aContext
+]
+
+{ #category : 'private - process control' }
+PRCDebugSession >> prcStep: aContext [
+	"Step the debuggee from aContext."
+
+	^ Processor activeProcess
+		evaluate: [
+			process suspendedContext == aContext
+				ifTrue: [ process suspendedContext: process suspendedContext step ]
+				ifFalse: [ self prcComplete: (process calleeOf: aContext) ] ]
+		onBehalfOf: process
+]
+
+{ #category : 'private - process control' }
+PRCDebugSession >> prcStepContext: aContext toHome: selectedContext [
+	"Step aContext until its home is selectedContext. Answer the new top and any error."
+
+	| here error wrapperContext home current |
+	here := thisContext.
+	error := nil.
+	wrapperContext := selectedContext insertSender: (Context
+		contextOn: Exception do: [ :ex |
+			error
+				ifNil: [ error := ex. ex resumeUnchecked: here jump ]
+				ifNotNil: [ ex pass ] ]).
+	home := selectedContext home.
+	current := aContext step.
+	home == current home ifTrue: [
+		selectedContext terminateTo: wrapperContext sender.
+		^ { current. error } ].
+	[ current := current step.
+	  error ifNotNil: [
+		  selectedContext terminateTo: wrapperContext sender.
+		  ^ { current. error } ].
+	  home == current home ] whileFalse: [
+		( home isDead or: [ current willFailReturn ] ) ifTrue: [
+			^ { current. nil } ] ].
+	selectedContext terminateTo: wrapperContext sender.
+	^ { current. nil }
+]
+
+{ #category : 'private - process control' }
+PRCDebugSession >> prcStepToHome: aContext [
+	"Step the debuggee until the home of the top context is aContext."
+
+	| current pair error |
+	current := process suspendedContext.
+	process suspendedContext: nil.
+	pair := Processor activeProcess
+		evaluate: [ self prcStepContext: current toHome: aContext ]
+		onBehalfOf: process.
+	process suspendedContext: pair first.
+	error := pair second.
+	error ifNotNil: [
+		process suspendedContext: error signalerContext.
+		process suspendedContext push: nil ].
+	^ process suspendedContext
+]
+
 { #category : 'accessing' }
 PRCDebugSession >> proceed [
 	| shouldResume |
@@ -264,20 +402,20 @@ PRCDebugSession >> restartFrame: aFrameId [
 	 compiled method and reset it to the initial bytecode. Mark the request as
 	 restarted so a normal return answers success instead of the original
 	 failure."
+
 	^ self performStep: [ :frame |
-		| method behavior current |
+		| method behavior current newTop |
 		method := [ frame method ] on: Error do: [ :ignored | nil ].
-		( method notNil and: [ method isKindOf: CompiledBlock ] ) ifTrue: [ method := method method ].
+		( method notNil and: [ method isKindOf: CompiledBlock ] )
+			ifTrue: [ method := method method ].
 		behavior := method ifNil: [ nil ] ifNotNil: [ :m | m methodClass ].
-		process popTo: frame.
+		newTop := self prcPopTo: frame.
+		newTop == frame ifFalse: [
+			PRCDebugError signal: 'The selected frame could not be reached while unwinding' ].
 		process suspendedContext: frame.
-		( method notNil and: [ behavior notNil ] )
-			ifTrue: [
-				current := [ behavior compiledMethodAt: method selector ] on: Error do: [ :ignored | method ].
-				( current notNil and: [ frame isBlockContext not ] )
-					ifTrue: [ process restartTopWith: current ]
-					ifFalse: [ process restartTop ] ]
-			ifFalse: [ process restartTop ].
+		current := method ifNil: [ nil ] ifNotNil: [ :m |
+			[ behavior compiledMethodAt: m selector ] on: Error do: [ :ignored | m ] ].
+		self prcRefreshFrame: frame with: current.
 		connection markRequestRestarted: requestId.
 		frame ] frame: aFrameId
 ]
@@ -367,26 +505,29 @@ PRCDebugSession >> startedParameters [
 { #category : 'accessing' }
 PRCDebugSession >> stepInto: aFrameId [
 	"Enter the selected message, matching the local debugger quick-method handling."
+
 	^ self performStep: [ :frame |
-		frame stepIntoQuickMethod: true.
-		[ process step: frame ] ensure: [ frame stepIntoQuickMethod: false ].
+		frame compiledCode stepIntoQuickMethods: true.
+		[ self prcStep: frame ] ensure: [ frame compiledCode stepIntoQuickMethods: false ].
 		process suspendedContext ] frame: aFrameId
 ]
 
 { #category : 'accessing' }
 PRCDebugSession >> stepOver: aFrameId [
 	"Complete the selected message and stop after the invoked method returns."
+
 	^ self performStep: [ :frame |
-		frame stepIntoQuickMethod: false.
-		process completeStep: frame ] frame: aFrameId
+		frame compiledCode stepIntoQuickMethods: false.
+		self prcCompleteStep: frame ] frame: aFrameId
 ]
 
 { #category : 'accessing' }
 PRCDebugSession >> stepThrough: aFrameId [
 	"Run to the home context of the selected block, as the local debugger does."
+
 	^ self performStep: [ :frame |
-		frame stepIntoQuickMethod: false.
-		process stepToHome: frame ] frame: aFrameId
+		frame compiledCode stepIntoQuickMethods: false.
+		self prcStepToHome: frame ] frame: aFrameId
 ]
 
 { #category : 'accessing' }

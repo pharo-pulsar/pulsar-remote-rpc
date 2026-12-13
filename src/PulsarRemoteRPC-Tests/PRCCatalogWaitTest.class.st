@@ -1,6 +1,3 @@
-"
-Verifies broadcast catalog completion, load generations, stale-signal avoidance and loader interruption using local completion cells only.
-"
 Class {
 	#name : 'PRCCatalogWaitTest',
 	#superclass : 'TestCase',

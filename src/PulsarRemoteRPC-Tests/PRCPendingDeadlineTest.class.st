@@ -1,6 +1,3 @@
-"
-Verifies that reply, cancellation, timeout, interruption and close claim each pending entry at most once without exercising network or UI code.
-"
 Class {
 	#name : 'PRCPendingDeadlineTest',
 	#superclass : 'TestCase',

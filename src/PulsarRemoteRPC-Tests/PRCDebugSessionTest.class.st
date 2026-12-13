@@ -203,6 +203,33 @@ PRCDebugSessionTest >> testEditCompilesAndRestartsAClassSideMethod [
 ]
 
 { #category : 'tests' }
+PRCDebugSessionTest >> testEditCompilesAndRestartsANonTopFrame [
+	| session frame original protocol |
+	original := ( PRCEditFixture >> #value ) sourceCode.
+	protocol := ( PRCEditFixture protocolOfSelector: #value ) name.
+	[ PRCEditFixture compile: 'value ^ self outerValue' classified: protocol.
+	  PRCEditFixture compile: 'outerValue ^ [ self innerValue ] ensure: [ Smalltalk at: #PRCUnwindProbe put: true ]' classified: protocol.
+	  PRCEditFixture compile: 'innerValue ^ 1 / 0' classified: protocol.
+	  Smalltalk at: #PRCUnwindProbe put: false.
+	  self startEditDebugCall.
+	  session := self waitForSession.
+	  frame := session frames detect: [ :each | each selector = 'value' ].
+	  self assert: frame notNil.
+	  self deny: session frames first selector = 'value'.
+	  self assert: ( session recompileMethodTo: 'value ^ 42' inContext: frame notifying: nil force: false ).
+	  session restart: frame.
+	  self assert: ( Smalltalk at: #PRCUnwindProbe ifAbsent: [ false ] ).
+	  session proceed.
+	  self deny: ( callSemaphore waitTimeoutMilliseconds: 5000 ).
+	  self assert: ( callResult at: 1 ) equals: 42 ]
+		ensure: [
+			PRCEditFixture compile: original classified: protocol.
+			#( #outerValue #innerValue ) do: [ :selector |
+				[ PRCEditFixture removeSelector: selector ] on: Error do: [ :ignored | nil ] ].
+			Smalltalk globals removeKey: #PRCUnwindProbe ifAbsent: [ nil ] ]
+]
+
+{ #category : 'tests' }
 PRCDebugSessionTest >> testEditCompilesAndRestartsTheRemoteMethod [
 	| session frame original protocol |
 	original := ( PRCEditFixture >> #value ) sourceCode.

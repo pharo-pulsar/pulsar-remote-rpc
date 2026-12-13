@@ -1,6 +1,3 @@
-"
-A remote-class facade whose catalog fetch is controlled locally by a test block. It exercises single-flight waiting without a socket or peer image.
-"
 Class {
 	#name : 'PRCCatalogWaitFixture',
 	#superclass : 'PRCRemoteClass',

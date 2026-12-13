@@ -1,6 +1,3 @@
-"
-Focused integration checks for timed RPC, raw pending waits, catalogs and debugger reads in the actual GTK GIL callback. No debugger windows are opened.
-"
 Class {
 	#name : 'PRCGilWaitTest',
 	#superclass : 'TestCase',
@@ -12,7 +9,7 @@ Class {
 	#package : 'PulsarRemoteRPC-Tests'
 }
 
-{ #category : 'running' }
+{ #category : 'tests' }
 PRCGilWaitTest >> setUp [
 
 	super setUp.
@@ -24,7 +21,7 @@ PRCGilWaitTest >> setUp [
 	client prefetchEnabled: false
 ]
 
-{ #category : 'running' }
+{ #category : 'tests' }
 PRCGilWaitTest >> tearDown [
 
 	client ifNotNil: [ client close ].
@@ -158,7 +155,7 @@ PRCGilWaitTest >> testRealTimeoutFromGtk [
 	] ensure: [ gate signal ]
 ]
 
-{ #category : 'private' }
+{ #category : 'tests' }
 PRCGilWaitTest >> withGtk: aBlock [
 	"Capture failures inside the callback, not in GtkRunLoop's exception-forking boundary."
 	| done worker result failure onGil timedOut |

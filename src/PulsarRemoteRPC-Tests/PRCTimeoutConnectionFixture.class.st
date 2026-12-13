@@ -1,6 +1,3 @@
-"
-A connection state machine without a socket, dispatcher or reader. Used only to test pending-call ownership and queued cancellation races.
-"
 Class {
 	#name : 'PRCTimeoutConnectionFixture',
 	#superclass : 'PRCConnection',

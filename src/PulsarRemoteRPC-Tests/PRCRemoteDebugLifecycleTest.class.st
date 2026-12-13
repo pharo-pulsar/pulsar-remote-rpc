@@ -1,6 +1,3 @@
-"
-A socket-free connection double verifies that read timeouts preserve live sessions, failed termination retains a cleanup owner and peer status safely resolves ambiguous termination.
-"
 Class {
 	#name : 'PRCRemoteDebugLifecycleTest',
 	#superclass : 'TestCase',
