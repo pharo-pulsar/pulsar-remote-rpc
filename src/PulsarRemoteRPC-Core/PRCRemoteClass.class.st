@@ -14,7 +14,8 @@ Class {
 		'catalogFetchedAt',
 		'catalogLoading',
 		'catalogWait',
-		'catalogMutex'
+		'catalogMutex',
+		'catalogGeneration'
 	],
 	#category : 'PulsarRemoteRPC-Core',
 	#package : 'PulsarRemoteRPC-Core'
@@ -261,6 +262,12 @@ PRCRemoteClass >> prcCatalogTtlMilliseconds [
 ]
 
 { #category : 'private' }
+PRCRemoteClass >> prcCatalogWaitMilliseconds [
+
+	^ 5000
+]
+
+{ #category : 'private' }
 PRCRemoteClass >> prcEmptyCatalog [
 	"Degraded catalog for peers that cannot answer Class.catalog: completion then runs locally with no remote suggestions instead of forwarding class messages into the peer."
 	^ Dictionary newFrom: {
@@ -277,7 +284,8 @@ PRCRemoteClass >> prcEmptyCatalog [
 
 { #category : 'private' }
 PRCRemoteClass >> prcEnsureCatalogCache [
-	catalogMutex ifNotNil: [ ^ self ].
+
+	(catalogMutex notNil and: [ catalogGeneration notNil ]) ifTrue: [ ^ self ].
 	self prcInitializeCatalogCache
 ]
 
@@ -293,17 +301,32 @@ PRCRemoteClass >> prcEnvironmentKey [
 
 { #category : 'private' }
 PRCRemoteClass >> prcFetchCatalogNow [
-	"Fetch the catalog. A peer that cannot answer (older image, missing service) degrades to an empty catalog instead of faulting the caller; the TTL retries later."
-	| value |
-	value := [ self prcConnection
+	"Fetch without publishing: the owning generation decides whether this result is current."
+
+	^ [ self prcConnection
 		call: 'Class.catalog'
-		with: ( Dictionary newFrom: { 'receiver' -> self prcReference } )
+		with: (Dictionary newFrom: { 'receiver' -> self prcReference })
 		timeoutMilliseconds: 3000 ]
-		on: Error do: [ :error | self prcEmptyCatalog ].
-	catalogMutex critical: [
-		catalog := value.
-		catalogFetchedAt := Time millisecondClockValue ].
-	^ value
+		on: Error
+		do: [ :e | self prcEmptyCatalog ]
+]
+
+{ #category : 'private' }
+PRCRemoteClass >> prcFinishCatalogGeneration: generationInteger value: catalogValue [
+	"An obsolete loader cannot publish or wake a newer generation."
+	| waiters result |
+
+	result := catalogValue ifNil: [ self prcEmptyCatalog ].
+	waiters := catalogMutex critical: [
+		| previous |
+		catalogGeneration = generationInteger ifFalse: [ ^ self ].
+		catalog := result.
+		catalogFetchedAt := Time millisecondClockValue.
+		catalogLoading := false.
+		previous := catalogWait.
+		catalogWait := OrderedCollection new.
+		previous ].
+	waiters do: [ :each | each completeWith: result ]
 ]
 
 { #category : 'testing' }
@@ -314,9 +337,11 @@ PRCRemoteClass >> prcHasCatalog [
 
 { #category : 'initializing' }
 PRCRemoteClass >> prcInitializeCatalogCache [
-	catalogMutex := Mutex new.
-	catalogWait := Semaphore new.
-	catalogLoading := false
+
+	catalogWait := OrderedCollection new.
+	catalogLoading := false.
+	catalogGeneration := 0.
+	catalogMutex := Mutex new
 ]
 
 { #category : 'initializing' }
@@ -340,34 +365,64 @@ PRCRemoteClass >> prcInstallDefinition: aString [
 
 { #category : 'accessing' }
 PRCRemoteClass >> prcInvalidateCatalog [
-	"Drop the cached catalog; the next use loads a fresh one."
+	| waiters |
+
 	self prcEnsureCatalogCache.
-	catalogMutex critical: [ catalog := nil. catalogFetchedAt := nil ]
+	waiters := catalogMutex critical: [
+		| previous |
+		catalog := nil.
+		catalogFetchedAt := nil.
+		catalogGeneration := catalogGeneration + 1.
+		catalogLoading := false.
+		previous := catalogWait.
+		catalogWait := OrderedCollection new.
+		previous ].
+	waiters do: [ :each | each completeWith: nil ]
 ]
 
 { #category : 'testing' }
 PRCRemoteClass >> prcIsCatalogExpired [
+
 	catalogFetchedAt ifNil: [ ^ true ].
-	^ ( Time millisecondClockValue - catalogFetchedAt ) > self prcCatalogTtlMilliseconds
+	^ (Time millisecondsSince: catalogFetchedAt) > self prcCatalogTtlMilliseconds
 ]
 
 { #category : 'private' }
 PRCRemoteClass >> prcLoadCatalog [
-	"Single-flight: one fetch per facade at a time; concurrent callers wait for it and reuse the same answer."
-	| mine wait |
+	"One loader per generation; each follower owns a separate completion semaphore."
+	| result mine generation waiter |
+
 	self prcEnsureCatalogCache.
-	mine := false.
-	wait := catalogMutex critical: [
-		catalog ifNotNil: [ ^ catalog ].
-		catalogLoading
-			ifTrue: [ catalogWait ]
-			ifFalse: [ catalogLoading := true. mine := true. nil ] ].
-	mine ifFalse: [
-		( catalogWait waitTimeoutMilliseconds: 5000 ).
-		^ catalogMutex critical: [ catalog ] ].
-	[ self prcFetchCatalogNow ] ensure: [
-		catalogMutex critical: [ catalogLoading := false. catalogWait signal ] ].
-	^ catalogMutex critical: [ catalog ]
+	result := nil.
+	[ result isNil ] whileTrue: [
+		mine := false.
+		waiter := nil.
+		generation := catalogMutex critical: [
+			catalog ifNotNil: [ ^ catalog ].
+			catalogLoading
+				ifTrue: [
+					waiter := PRCPendingCall new.
+					catalogWait add: waiter ]
+				ifFalse: [
+					catalogLoading := true.
+					mine := true ].
+			catalogGeneration ].
+		result := mine
+			ifTrue: [ self prcLoadCatalogGeneration: generation ]
+			ifFalse: [ self prcWaitForCatalog: waiter ] ].
+	^ result
+]
+
+{ #category : 'private' }
+PRCRemoteClass >> prcLoadCatalogGeneration: aGeneration [
+	| result |
+
+	[ result := self prcFetchCatalogNow ] ensure: [
+		self prcFinishCatalogGeneration: aGeneration value: result ].
+	^ catalogMutex critical: [
+		catalogGeneration = aGeneration
+			ifTrue: [ catalog ]
+			ifFalse: [ nil ] ]
 ]
 
 { #category : 'accessing' }
@@ -419,6 +474,18 @@ PRCRemoteClass >> prcRefreshCatalog [
 { #category : 'accessing' }
 PRCRemoteClass >> prcSuperclassName [
 	^ self prcCatalog at: 'superclassName' ifAbsent: [ '' ]
+]
+
+{ #category : 'private' }
+PRCRemoteClass >> prcWaitForCatalog: aWaiter [
+
+	^ [
+		[ aWaiter
+			waitForMilliseconds: self prcCatalogWaitMilliseconds
+			on: self prcConnection timeoutScheduler ]
+			on: Error
+			do: [ :e | self prcEmptyCatalog ] ] ensure: [
+		catalogMutex critical: [ catalogWait remove: aWaiter ifAbsent: [ ] ] ]
 ]
 
 { #category : 'printing' }

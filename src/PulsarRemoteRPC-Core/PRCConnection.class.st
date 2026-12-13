@@ -60,7 +60,10 @@ Class {
 		'environmentLock',
 		'catalogCacheLock',
 		'debugSessions',
-		'autoDebugFailures'
+		'autoDebugFailures',
+		'timeoutScheduler',
+		'pendingCancellations',
+		'debugCleanup'
 	],
 	#classVars : [
 		'TimeoutMilliseconds'
@@ -180,6 +183,14 @@ PRCConnection class >> wireShapeFingerprint [
 					nextPut: $:;
 					nextPutAll: each instVarNames asString;
 					nextPut: $. ] ] ) hash
+]
+
+{ #category : 'timeouts' }
+PRCConnection >> abandonPending: aCall [
+
+	(self removePending: aCall) ifFalse: [ ^ self ].
+	self sendCancellationFor: aCall identifier.
+	aCall failWith: (PRCCallInterrupted new messageText: 'RPC call was interrupted')
 ]
 
 { #category : 'accessing' }
@@ -342,7 +353,7 @@ PRCConnection >> closeWithReason: reason [
 	 close callback belongs to a session that no longer exists, so it is dropped in
 	 every case and run only when the session was actually open."
 
-	| outstanding wasOpen debugSessionsToClose callbacks |
+	| outstanding wasOpen debugSessionsToClose callbacks cleanupToClose |
 
 	debugSessionsToClose := stateLock critical: [
 		| values |
@@ -356,6 +367,9 @@ PRCConnection >> closeWithReason: reason [
 		running := false.
 		values := pending values asArray.
 		pending removeAll.
+		pendingCancellations ifNotNil: [ pendingCancellations removeAll ].
+		cleanupToClose := debugCleanup ifNil: [ #() ] ifNotNil: [ debugCleanup asArray ].
+		debugCleanup := OrderedCollection new.
 		objectRegistry clear.
 		referenceTracker clear.
 		proxiesById removeAll.
@@ -369,6 +383,8 @@ PRCConnection >> closeWithReason: reason [
 			localCode: 'ConnectionClosed'
 			message: reason ) ].
 
+	cleanupToClose do: [ :each | each markEnded ].
+	timeoutScheduler ifNotNil: [ timeoutScheduler stop ].
 	scheduler stop.
 	maintenanceWakeup signal.
 	self releaseProcesses.
@@ -417,12 +433,14 @@ PRCConnection >> debugSessions [
 
 { #category : 'diagnostics' }
 PRCConnection >> diagnostics [
-	"Answer per-session scheduler and reference counters. RPC.diagnostics
-	 returns the same snapshot to the peer."
 	| snapshot |
+
 	snapshot := scheduler diagnostics.
 	snapshot at: 'pending' put: self pendingCount.
 	snapshot at: 'exported' put: self exportedCount.
+	snapshot at: 'deadlines' put: self timeoutScheduler size.
+	snapshot at: 'pendingCancellations' put: (stateLock critical: [ pendingCancellations ifNil: [ 0 ] ifNotNil: [ pendingCancellations size ] ]).
+	snapshot at: 'debugCleanup' put: (stateLock critical: [ debugCleanup ifNil: [ 0 ] ifNotNil: [ debugCleanup size ] ]).
 	^ snapshot
 ]
 
@@ -547,6 +565,15 @@ PRCConnection >> executeRequest: identifier method: method parameters: parameter
 
 ]
 
+{ #category : 'timeouts' }
+PRCConnection >> expirePending: aCall [
+
+	(self removePending: aCall) ifFalse: [ ^ false ].
+	self sendCancellationFor: aCall identifier.
+	aCall failWith: (PRCCallTimeout new messageText: 'RPC timeout').
+	^ true
+]
+
 { #category : 'private' }
 PRCConnection >> export: anObject [
 	"Explicitly give anObject a stable ID in this session and answer its
@@ -621,6 +648,22 @@ PRCConnection >> failureSummaryFor: anError [
 ]
 
 { #category : 'private' }
+PRCConnection >> flushCancellations [
+	| identifiers |
+
+	identifiers := stateLock critical: [
+		| batch |
+		pendingCancellations ifNil: [ pendingCancellations := OrderedCollection new ].
+		batch := pendingCancellations asArray.
+		pendingCancellations removeAll.
+		batch ].
+	identifiers do: [ :each |
+		[ self send: (PRCCancelMessage id: each) ]
+			on: Error
+			do: [ :e | nil ] ]
+]
+
+{ #category : 'private' }
 PRCConnection >> flushCollectedReferences [
 	"Serialize maintenance flushes to avoid duplicate concurrent batches. Acknowledge only IDs and generations accepted by the owner; failed or stale drops remain available for a later retry."
 ^ releaseLock critical: [
@@ -634,10 +677,20 @@ PRCConnection >> flushCollectedReferences [
     entries size ]
 ]
 
-{ #category : 'receiving' }
-PRCConnection >> forgetPending: identifier [
-	^ stateLock critical: [ pending removeKey: identifier ifAbsent: [ nil ] ]
+{ #category : 'debug sessions' }
+PRCConnection >> forgetDebugCleanup: aSession [
 
+	stateLock critical: [
+		debugCleanup ifNotNil: [ debugCleanup remove: aSession ifAbsent: [ ] ] ]
+]
+
+{ #category : 'receiving' }
+PRCConnection >> forgetPending: anIdentifier [
+	| call |
+
+	call := stateLock critical: [ pending removeKey: anIdentifier ifAbsent: [ nil ] ].
+	call ifNotNil: [ call retireDeadline ].
+	^ call
 ]
 
 { #category : 'private' }
@@ -774,6 +827,9 @@ PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
 	dispatcher register: 'Classes.changed' withSessionDo: [ :payload :arriving | arriving remoteClassChanged: payload ].
 	dispatcher register: 'Methods.changed' withSessionDo: [ :payload :arriving | arriving remoteMethodChanged: payload ].
 
+	timeoutScheduler := PRCTimeoutScheduler new.
+	pendingCancellations := OrderedCollection new.
+	debugCleanup := OrderedCollection new.
 	running := false
 ]
 
@@ -936,6 +992,8 @@ lastRenewal := Time millisecondClockValue.
 [ self isRunning ] whileTrue: [
     maintenanceWakeup waitTimeoutMilliseconds: (500 min: maintenanceIntervalMilliseconds).
     self isRunning ifTrue: [
+        self flushCancellations.
+        self retryDebugCleanup.
         self sweepProxyCache.
         objectRegistry sweepExpired.
         [ self flushCollectedReferences ] on: Error do: [ :ignored | ].
@@ -1388,10 +1446,16 @@ PRCConnection >> removeDebugSession: aHandle [
 
 { #category : 'receiving' }
 PRCConnection >> removePending: aCall [
-	^ stateLock critical: [
+	| removed |
+
+	removed := stateLock critical: [
 		(pending at: aCall identifier ifAbsent: [ nil ]) == aCall
-			ifTrue: [ pending removeKey: aCall identifier. true ]
-			ifFalse: [ false ] ]
+			ifTrue: [
+				pending removeKey: aCall identifier.
+				true ]
+			ifFalse: [ false ] ].
+	removed ifTrue: [ aCall retireDeadline ].
+	^ removed
 ]
 
 { #category : 'references' }
@@ -1453,6 +1517,7 @@ PRCConnection >> request: methodName with: parameters lane: lane hold: holdMilli
 	(debug == true or: [ debug == false ]) ifFalse: [ PRCMessageError signal: 'Invalid RPC debug flag' ].
 	effectiveDebug := debug or: [ self shouldAutoDebugMethod: methodName lane: lane ].
 	call := PRCPendingCall new.
+	call connection: self.
 	identifier := stateLock critical: [
 			              running ifFalse: [ PRCConnectionClosed signal: 'RPC connection closed' ].
 			              nextId := nextId + 1.
@@ -1476,6 +1541,40 @@ PRCConnection >> request: methodName with: parameters lane: lane hold: holdMilli
 				call failWith: error.
 				error pass ].
 	^ call
+]
+
+{ #category : 'debug sessions' }
+PRCConnection >> retainDebugCleanup: aSession [
+	"Keep failed window-close termination owned until the peer confirms it ended."
+	| retained |
+
+	retained := stateLock critical: [
+		running
+			ifTrue: [
+				debugCleanup ifNil: [ debugCleanup := OrderedCollection new ].
+				(debugCleanup anySatisfy: [ :each | each == aSession ])
+					ifFalse: [ debugCleanup add: aSession ].
+				true ]
+			ifFalse: [ false ] ].
+	retained
+		ifTrue: [ maintenanceWakeup signal ]
+		ifFalse: [ aSession markEnded ]
+]
+
+{ #category : 'private' }
+PRCConnection >> retryDebugCleanup [
+	"Rotate one pending cleanup per pass so an unreachable session cannot starve the rest."
+	| session |
+
+	session := stateLock critical: [
+		(running and: [ debugCleanup notNil and: [ debugCleanup notEmpty ] ])
+			ifTrue: [
+				| next |
+				next := debugCleanup removeFirst.
+				debugCleanup addLast: next.
+				next ]
+			ifFalse: [ nil ] ].
+	session ifNotNil: [ session retryTermination ]
 ]
 
 { #category : 'private' }
@@ -1513,10 +1612,14 @@ sendLock critical: [
 ]
 
 { #category : 'private' }
-PRCConnection >> sendCancellationFor: identifier [
-	[ self send: ( PRCCancelMessage id: identifier ) ]
-		on: Error do: [ :ignored | ]
+PRCConnection >> sendCancellationFor: anIdentifier [
+	"Maintenance owns best-effort writes so timeout delivery never waits for a socket."
 
+	stateLock critical: [
+		running ifFalse: [ ^ self ].
+		pendingCancellations ifNil: [ pendingCancellations := OrderedCollection new ].
+		pendingCancellations add: anIdentifier ].
+	maintenanceWakeup signal
 ]
 
 { #category : 'private' }
@@ -1632,6 +1735,7 @@ PRCConnection >> start [
 			                  registry: objectRegistry
 			                  tracker: referenceTracker.
 		running := true.
+		timeoutScheduler start.
 		scheduler start.
 		readerProcess := [ self readLoop ] 
 			forkAt: Processor userBackgroundPriority
@@ -1645,8 +1749,7 @@ PRCConnection >> start [
 	]
 	on: Error
 	do: [ :error |
-			scheduler stop.
-			socket destroy.
+			self closeWithReason: error messageText.
 			error pass ]
 ]
 
@@ -1713,6 +1816,18 @@ PRCConnection >> sweepProxyCache [
     dead := proxiesById keys select: [ :identifier | ((proxiesById at: identifier) at: 1) isNil ].
     dead do: [ :identifier | proxiesById removeKey: identifier ].
     dead size ]
+]
+
+{ #category : 'accessing' }
+PRCConnection >> timeoutScheduler [
+	"Older persisted connections acquire the new service lazily."
+
+	timeoutScheduler ifNotNil: [ ^ timeoutScheduler ].
+	^ stateLock critical: [
+		timeoutScheduler ifNil: [
+			timeoutScheduler := PRCTimeoutScheduler new.
+			running ifTrue: [ timeoutScheduler start ] ].
+		timeoutScheduler ]
 ]
 
 { #category : 'validating' }

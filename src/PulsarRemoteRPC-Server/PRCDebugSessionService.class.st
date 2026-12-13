@@ -38,6 +38,8 @@ PRCDebugSessionService class >> handleFrom: parameters in: session [
 { #category : 'operations' }
 PRCDebugSessionService class >> installOn: aDispatcher [
 	aDispatcher
+		register: 'Debug.sessionStatus' withSessionDo: [ :parameters :session |
+			self status: parameters in: session ];
 		register: 'Debug.sessionStack' withSessionDo: [ :parameters :session |
 			self stack: parameters in: session ];
 		register: 'Debug.sessionFrame' withSessionDo: [ :parameters :session |
@@ -84,6 +86,18 @@ PRCDebugSessionService class >> stack: parameters in: session [
 		and: [ count isInteger and: [ count > 0 ] ])
 		ifFalse: [ PRCInvalidParametersError signal: 'Invalid debug stack page range' ].
 	^ handle stackPageFrom: start count: (count min: PRCDebugService maxStackPageItems)
+]
+
+{ #category : 'operations' }
+PRCDebugSessionService class >> status: parameters in: session [
+	| identifier |
+
+	(parameters isKindOf: Dictionary)
+		ifFalse: [ PRCInvalidParametersError signal: 'Expected debug session parameters' ].
+	identifier := parameters at: 'sessionId' ifAbsent: [ nil ].
+	(identifier isString and: [ identifier isEmpty not ])
+		ifFalse: [ PRCInvalidParametersError signal: 'Expected a debug session ID string' ].
+	^ (session debugSessionAt: identifier) notNil
 ]
 
 { #category : 'operations' }

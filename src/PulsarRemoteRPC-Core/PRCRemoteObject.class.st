@@ -55,7 +55,7 @@ PRCRemoteObject class >> on: aConnection reference: aReference [
 { #category : 'accessing' }
 PRCRemoteObject class >> proxyProtocolSelectors [
 	"Answer the selectors that intentionally belong to the proxy protocol: forwarded messages, local emulations of the proxied behavior, and guards required by local tools. Every other instance-side selector must be prc-prefixed so it never shadows a message the proxied object could implement."
-	^ #(#allInspectorNodes #allModelInspectorNodes #allSelectorsToTestInMethodFinder #become: #becomeForward: #becomeForward:copyHash: #class #doesNotUnderstand: #evaluatorInitialText: #executeMethod: #flag: #fuelPointsTo: #initialize #insIsEqual: #inpectionIr: #inspectionAST: #inspectionContexts #inspectionMeta: #inspectionPragmasContext: #inspectionRaw: #inspectorIconName #inspectorNodes #inspectorPerform: #inspectorPerform:with: #instVarNamed: #instVarsInclude: #isImmediateObject #metaLinkOptions #nextInstance #nextObject #nonAnonymousClass #pointersTo #pointersToAmong: #pointersToExcept: #pointersToExcept:among: #pointsTo: #printString #rFwithArgs:executeMethod: #rfIsEqual: #stDisplayString #tryPrimitive:withArgs: #withArgs:executeMethod:)
+	^ #(#allInspectorNodes #allModelInspectorNodes #allSelectorsToTestInMethodFinder #become: #becomeForward: #becomeForward:copyHash: #class #doesNotUnderstand: #evaluatorInitialText: #executeMethod: #flag: #fuelPointsTo: #initialize #insIsEqual: #inpectionIr: #inspectionAST: #inspectionContexts #inspectionMeta: #inspectionPragmasContext: #inspectionRaw: #inspectorIconName #inspectorNodes #inspectorPerform: #inspectorPerform:with: #instVarNamed: #instVarsInclude: #isImmediateObject #metaLinkOptions #nextInstance #nextObject #nonAnonymousClass #pointersTo #pointersToAmong: #pointersToExcept: #pointersToExcept:among: #pointsTo: #printOn: #printString #rFwithArgs:executeMethod: #rfIsEqual: #stDisplayString #tryPrimitive:withArgs: #withArgs:executeMethod:)
 ]
 
 { #category : 'inherited forwarding' }
@@ -257,6 +257,13 @@ PRCRemoteObject >> prcLocalClass [
 	^ PRCRemoteObject localClassOf: self
 ]
 
+{ #category : 'printing' }
+PRCRemoteObject >> prcLocalPrintString [
+	"Describe an unavailable proxy without forwarding any messages."
+
+	^ 'a remote ' , self prcRemoteClassName , ' (unavailable)'
+]
+
 { #category : 'private' }
 PRCRemoteObject >> prcReference [
 ^ reference
@@ -282,10 +289,22 @@ PRCRemoteObject >> prcRemoteKind [
 ]
 
 { #category : 'printing' }
+PRCRemoteObject >> printOn: aStream [
+	"Tool-side stream printing must not start another remote request."
+
+	aStream nextPutAll: self prcLocalPrintString
+]
+
+{ #category : 'printing' }
 PRCRemoteObject >> printString [
-	"Ask the owning image for its description; fall back to the local one when the connection is gone."
-	^ [ self prcConnection invoke: self selector: #printString arguments: #() ]
-		on: Error do: [ :error | super printString ]
+	"Never fall back through ProtoObject: missing printing messages forward again."
+
+	^ [
+		connection ifNil: [ ^ self prcLocalPrintString ].
+		connection isRunning ifFalse: [ ^ self prcLocalPrintString ].
+		connection invoke: self selector: #printString arguments: #() ]
+		on: Error
+		do: [ :e | self prcLocalPrintString ]
 ]
 
 { #category : 'inherited forwarding' }

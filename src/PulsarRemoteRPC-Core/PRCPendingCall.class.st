@@ -13,7 +13,9 @@ Class {
 		'identifier',
 		'description',
 		'debug',
-		'autoDebug'
+		'autoDebug',
+		'connection',
+		'deadlineScheduler'
 	],
 	#category : 'PulsarRemoteRPC-Core',
 	#package : 'PulsarRemoteRPC-Core'
@@ -32,11 +34,43 @@ PRCPendingCall >> autoDebug: aBoolean [
 
 { #category : 'completion' }
 PRCPendingCall >> completeWith: aValue [
-	lock critical: [
-		completed ifFalse: [
-			value := aValue.
-			completed := true.
-			semaphore signal ] ]
+	| changed |
+
+	changed := lock critical: [
+		completed
+			ifTrue: [ false ]
+			ifFalse: [
+				value := aValue.
+				completed := true.
+				true ] ].
+	changed ifTrue: [
+		self retireDeadline.
+		connection := nil.
+		deadlineScheduler := nil.
+		semaphore signal ]
+]
+
+{ #category : 'accessing' }
+PRCPendingCall >> connection: aConnection [
+
+	connection := aConnection
+]
+
+{ #category : 'completion' }
+PRCPendingCall >> deadlineExpired [
+	"Only the connection may claim an outstanding remote call. Local waiters own themselves."
+	| owner |
+
+	owner := connection.
+	owner
+		ifNil: [ self failWith: (PRCCallTimeout new messageText: 'RPC timeout') ]
+		ifNotNil: [ owner expirePending: self ]
+]
+
+{ #category : 'accessing' }
+PRCPendingCall >> deadlineScheduler: aScheduler [
+
+	deadlineScheduler := aScheduler
 ]
 
 { #category : 'accessing' }
@@ -46,16 +80,20 @@ PRCPendingCall >> debug: aBoolean [
 
 { #category : 'completion' }
 PRCPendingCall >> failWith: anException [
-	"Complete this call with a failure. The payload is always an exception: the
-	 error that stopped a send, or a PRCRemoteError for a request this connection
-	 aborted (Canceled, ConnectionClosed) or that the peer answered. The waiters
-	 signal it, so the caller sees the failure as it was raised."
+	| changed |
 
-	lock critical: [
-			completed ifFalse: [
-					failure := anException.
-					completed := true.
-					semaphore signal ] ]
+	changed := lock critical: [
+		completed
+			ifTrue: [ false ]
+			ifFalse: [
+				failure := anException.
+				completed := true.
+				true ] ].
+	changed ifTrue: [
+		self retireDeadline.
+		connection := nil.
+		deadlineScheduler := nil.
+		semaphore signal ]
 ]
 
 { #category : 'accessing' }
@@ -78,32 +116,71 @@ PRCPendingCall >> initialize [
 	autoDebug := false
 ]
 
+{ #category : 'testing' }
+PRCPendingCall >> isCompleted [
+
+	^ lock critical: [ completed ]
+]
+
 { #category : 'accessing' }
 PRCPendingCall >> isDebug [
 	"Answer whether this call asked the peer for a live debug session."
 	^ debug == true
 ]
 
+{ #category : 'completion' }
+PRCPendingCall >> prepareDeadlineOn: aScheduler [
+	"Bind the queue while holding the completion lock, without nesting queue acquisition."
+
+	^ lock critical: [
+		completed
+			ifTrue: [ false ]
+			ifFalse: [
+				deadlineScheduler := aScheduler.
+				true ] ]
+]
+
+{ #category : 'completion' }
+PRCPendingCall >> retireDeadline [
+
+	deadlineScheduler ifNotNil: [ :owner | owner unregisterCall: self ]
+]
+
 { #category : 'waiting' }
 PRCPendingCall >> wait [
-	"Wait for a response or failure without a deadline. Debuggable calls stay pending while the peer keeps a live debug session suspended."
+	"Only an ordinary semaphore wait runs on the caller, including a GTK callback."
 
-	semaphore wait.
-	^ lock critical: [
-			  completed ifFalse: [ PRCCallInterrupted signal: 'RPC call was interrupted' ].
-			  failure ifNotNil: [ failure signal ].
-			  value ]
+	^ [
+		semaphore wait.
+		lock critical: [
+			completed ifFalse: [ PRCCallInterrupted signal: 'RPC call was interrupted' ].
+			failure ifNotNil: [ failure signal ].
+			value ] ] ensure: [
+		connection ifNotNil: [ :owner | owner abandonPending: self ] ]
 ]
 
 { #category : 'waiting' }
 PRCPendingCall >> waitForMilliseconds: milliseconds [
-	"Wait for a response or failure up to the specified timeout. PRCConnection
-	 removes a timed-out pending call and cancels queued work at the peer;
-	 an already running handler is not interrupted."
+	| owner |
 
-	semaphore waitTimeoutMilliseconds: milliseconds.
-	^ lock critical: [
-			  completed ifFalse: [ PRCCallTimeout signal: 'RPC timeout' ].
-			  failure ifNotNil: [ failure signal ].
-			  value ]
+	milliseconds isInteger
+		ifFalse: [ PRCInvalidParametersError signal: 'RPC timeout must be an integer number of milliseconds' ].
+	owner := connection.
+	owner ifNil: [
+		self isCompleted ifTrue: [ ^ self wait ].
+		PRCConfigurationError signal: 'A timed RPC call needs its owning connection' ].
+	^ self waitForMilliseconds: milliseconds on: owner timeoutScheduler
+]
+
+{ #category : 'waiting' }
+PRCPendingCall >> waitForMilliseconds: milliseconds on: aScheduler [
+	"Register before a plain semaphore wait, including when called from GTK."
+	| token |
+
+	^ [
+		token := aScheduler register: self milliseconds: milliseconds.
+		self wait ] ensure: [
+		aScheduler unregister: token.
+		deadlineScheduler := nil.
+		connection ifNotNil: [ :owner | owner abandonPending: self ] ]
 ]

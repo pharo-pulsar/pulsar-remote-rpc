@@ -74,7 +74,7 @@ PRCSystemHealth class >> prcLoopProcesses [
 { #category : 'checking' }
 PRCSystemHealth class >> prcLoopSelectors [
 
-	^ #( #readLoop #maintenanceLoop #workFrom:wakeup:lane: #acceptLoop )
+	^ #(readLoop maintenanceLoop workFrom:wakeup:lane: acceptLoop timeoutLoop)
 ]
 
 { #category : 'reporting' }

@@ -113,6 +113,18 @@ self assert: (set includes: first yourself)
 ]
 
 { #category : 'tests' }
+PRCObjectProxyTest >> testClosedProxyPrintStringDoesNotForward [
+	| proxy text |
+
+	proxy := self fixture.
+	client close.
+	text := proxy printString.
+	self assert: (text includesSubstring: 'PRCObjectFixture').
+	self assert: (text includesSubstring: 'unavailable').
+	self assert: proxy printString equals: text
+]
+
+{ #category : 'tests' }
 PRCObjectProxyTest >> testCollectedReferencesAreDroppedInBatches [
 | references owner batches objects weak |
 batches := 0.

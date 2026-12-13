@@ -71,7 +71,10 @@ PRCRemoteDebugSession >> className [
 
 { #category : 'operations' }
 PRCRemoteDebugSession >> clear [
-	self markEnded
+	"Closing the presenter may clear frames, but must not abandon a live peer session."
+
+	ended ifFalse: [ self terminate ].
+	frames := #()
 ]
 
 { #category : 'accessing' }
@@ -196,8 +199,10 @@ PRCRemoteDebugSession >> isLive [
 
 { #category : 'lifecycle' }
 PRCRemoteDebugSession >> markEnded [
+
 	ended := true.
 	frames := #().
+	connection ifNotNil: [ connection forgetDebugCleanup: self ].
 	^ self
 ]
 
@@ -247,9 +252,10 @@ PRCRemoteDebugSession >> printOn: stream [
 
 { #category : 'operations' }
 PRCRemoteDebugSession >> proceed [
-	[ self sessionCall: 'Debug.sessionProceed' with: #() ]
-		on: Error do: [ :ignored | nil ].
-	self markEnded.
+	"Do not pretend an ambiguous command failure proves the peer session ended."
+
+	self sessionCall: 'Debug.sessionProceed' with: #().
+	self markEnded
 ]
 
 { #category : 'operations' }
@@ -335,6 +341,25 @@ PRCRemoteDebugSession >> restart: aContext [
 	^ self
 ]
 
+{ #category : 'lifecycle' }
+PRCRemoteDebugSession >> retryTermination [
+	"Only termination is retried. Status resolves an earlier command's unknown outcome."
+	| status parameters |
+
+	ended ifTrue: [ connection forgetDebugCleanup: self. ^ self ].
+	connection isRunning ifFalse: [ ^ self markEnded ].
+	parameters := Dictionary newFrom: { 'sessionId' -> identifier }.
+	[
+		status := connection call: 'Debug.sessionStatus' with: parameters timeoutMilliseconds: 1000.
+		(status == true or: [ status == false ])
+			ifFalse: [ PRCMessageError signal: 'Invalid remote debug session status' ].
+		status ifTrue: [
+			connection call: 'Debug.sessionTerminate' with: parameters timeoutMilliseconds: 1000 ].
+		self markEnded
+	] on: Error do: [ :e |
+		connection isRunning ifFalse: [ self markEnded ] ]
+]
+
 { #category : 'operations' }
 PRCRemoteDebugSession >> returnExpression: aString from: aContext [
 	self sessionCall: 'Debug.sessionReturn'
@@ -360,15 +385,16 @@ PRCRemoteDebugSession >> selector [
 { #category : 'accessing' }
 PRCRemoteDebugSession >> sessionCall: aMethod with: aDictionary [
 	| parameters |
+
 	self isLive ifFalse: [ PRCDebugSessionNotLive signal: 'Remote debug session is no longer live' ].
 	parameters := Dictionary new.
 	parameters at: 'sessionId' put: identifier.
 	aDictionary keysAndValuesDo: [ :key :value | parameters at: key put: value ].
 	^ [ connection call: aMethod with: parameters timeoutMilliseconds: 15000 ]
 		on: Error
-		do: [ :error |
-			ended := true.
-			error pass ]
+		do: [ :e |
+			connection isRunning ifFalse: [ self markEnded ].
+			e pass ]
 ]
 
 { #category : 'accessing' }
@@ -414,8 +440,11 @@ PRCRemoteDebugSession >> supportsStepping [
 
 { #category : 'operations' }
 PRCRemoteDebugSession >> terminate [
-	( ended not and: [ connection notNil ] ) ifTrue: [
-		[ self sessionCall: 'Debug.sessionTerminate' with: #() ]
-			on: Error do: [ :ignored | nil ] ].
-	self markEnded
+
+	ended ifTrue: [ ^ self ].
+	[
+		self sessionCall: 'Debug.sessionTerminate' with: #().
+		self markEnded
+	] on: Error do: [ :e |
+		connection retainDebugCleanup: self ]
 ]
