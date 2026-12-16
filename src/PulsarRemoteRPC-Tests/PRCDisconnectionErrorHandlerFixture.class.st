@@ -12,6 +12,12 @@ Class {
 	#package : 'PulsarRemoteRPC-Tests'
 }
 
+{ #category : 'testing' }
+PRCDisconnectionErrorHandlerFixture class >> isValidForCurrentSystemConfiguration [
+
+	^ false
+]
+
 { #category : 'error handling' }
 PRCDisconnectionErrorHandlerFixture >> logError: anError [
 

@@ -9,6 +9,18 @@ Class {
 }
 
 { #category : 'tests' }
+PRCExpectedDisconnectionTest >> testAutomaticErrorHandlerSelectionUsesProductionHandler [
+
+	self assert: ErrorHandler forCurrentSystemConfiguration class equals: PulsarErrorHandler
+]
+
+{ #category : 'tests' }
+PRCExpectedDisconnectionTest >> testErrorHandlerFixtureIsNotEligibleForAutomaticSelection [
+
+	self deny: PRCDisconnectionErrorHandlerFixture isValidForCurrentSystemConfiguration
+]
+
+{ #category : 'tests' }
 PRCExpectedDisconnectionTest >> testExpectedLifecycleClassification [
 
 	{ PRCConnectionClosed new. PRCDebugSessionNotLive new.
