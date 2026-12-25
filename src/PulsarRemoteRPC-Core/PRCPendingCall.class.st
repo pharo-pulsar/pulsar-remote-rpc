@@ -15,7 +15,8 @@ Class {
 		'debug',
 		'autoDebug',
 		'connection',
-		'deadlineScheduler'
+		'deadlineScheduler',
+		'releaseOnDebugStart'
 	],
 	#category : 'PulsarRemoteRPC-Core',
 	#package : 'PulsarRemoteRPC-Core'
@@ -138,6 +139,18 @@ PRCPendingCall >> prepareDeadlineOn: aScheduler [
 			ifFalse: [
 				deadlineScheduler := aScheduler.
 				true ] ]
+]
+
+{ #category : 'testing' }
+PRCPendingCall >> releaseOnDebugStart [
+
+	^ releaseOnDebugStart == true
+]
+
+{ #category : 'accessing' }
+PRCPendingCall >> releaseOnDebugStart: aBoolean [
+
+	releaseOnDebugStart := aBoolean == true
 ]
 
 { #category : 'completion' }

@@ -1067,13 +1067,13 @@ PRCConnection >> onClose: aBlock [
 
 { #category : 'debugging' }
 PRCConnection >> onDebugStarted: aBlock [
-	"Run aBlock with a PRCRemoteDebugSession every time the peer starts a live
-	 debug session on this connection. The debuggable call keeps waiting: the
-	 peer answers only when the session proceeds or terminates, so the caller
-	 observes the real result or the termination error, exactly like a call into
-	 the image."
-	dispatcher register: 'Debug.started' withSessionDo: [ :parameters :session |
-		aBlock value: ( PRCRemoteDebugSession on: parameters connection: session ) ]
+	"Keep worker callers waiting, but release a native callback to display its debugger."
+
+	dispatcher register: 'Debug.started' withSessionDo: [ :parameters :connection |
+		| session |
+		session := PRCRemoteDebugSession on: parameters connection: connection.
+		connection releaseUICallForDebugSession: session.
+		aBlock value: session ]
 ]
 
 { #category : 'failure handling' }
@@ -1195,17 +1195,20 @@ PRCConnection >> processScheduled: job [
 
 { #category : 'proxies' }
 PRCConnection >> proxyClassFor: aReference [
-	"Class and metaclass targets decode to PRCRemoteClass so their data can be read once and used locally by completion and styling; dictionary targets decode to PRCRemoteDictionary so key lookup and entry traversal run in this image; ordered collection targets decode to PRCRemoteCollection so iteration executes in this image; block targets decode to PRCRemoteBlockClosure so their value protocol evaluates in the owning image; everything else keeps the plain proxy identity. The kind and class name are recorded in the reference metadata at export."
+	"Choose canonical facades from export metadata; compiled blocks keep their ordinary proxy."
 	| className kind |
+
 	className := aReference metadata at: 'className' ifAbsent: [ '' ].
 	kind := aReference metadata at: 'kind' ifAbsent: [ '' ].
-	( kind = 'class' or: [ kind = 'metaclass' ] )
+	(kind = 'class' or: [ kind = 'metaclass' ])
 		ifTrue: [ ^ PRCRemoteClass ].
-	( PRCRemoteBlockClosure isBlockClassNamed: className )
+	(kind = 'method' or: [ PRCRemoteMethod isMethodClassNamed: className ])
+		ifTrue: [ ^ PRCRemoteMethod ].
+	(PRCRemoteBlockClosure isBlockClassNamed: className)
 		ifTrue: [ ^ PRCRemoteBlockClosure ].
-	( PRCRemoteDictionary isDictionaryClassNamed: className )
+	(PRCRemoteDictionary isDictionaryClassNamed: className)
 		ifTrue: [ ^ PRCRemoteDictionary ].
-	^ ( PRCRemoteCollection isPagingClassNamed: className )
+	^ (PRCRemoteCollection isPagingClassNamed: className)
 		ifTrue: [ PRCRemoteCollection ]
 		ifFalse: [ PRCRemoteObject ]
 ]
@@ -1396,6 +1399,28 @@ PRCConnection >> releaseReadCaches [
 			failureCounter := 0 ]
 ]
 
+{ #category : 'debug sessions' }
+PRCConnection >> releaseUICallForDebugSession: aSession [
+	"Release native waits on this connection, including parents of a nested failure."
+	| calls |
+
+	calls := stateLock critical: [
+		| waiting |
+		waiting := pending values select: [ :each |
+			each isDebug and: [ each releaseOnDebugStart ] ].
+		waiting do: [ :each | pending removeKey: each identifier ].
+		waiting ].
+	calls do: [ :each |
+		| failure |
+		each retireDeadline.
+		failure := PRCRemoteError
+			code: 'RemoteDebugStarted'
+			message: 'UI operation interrupted; continue in the live remote debugger, then retry the UI operation.'.
+		failure remoteSession: aSession.
+		each failWith: failure ].
+	^ calls notEmpty
+]
+
 { #category : 'announcements' }
 PRCConnection >> remoteClassChanged: payload [
 	| change className oldName kind |
@@ -1547,6 +1572,8 @@ PRCConnection >> request: methodName with: parameters lane: lane hold: holdMilli
 	effectiveDebug := debug or: [ self shouldAutoDebugMethod: methodName lane: lane ].
 	call := PRCPendingCall new.
 	call connection: self.
+	call releaseOnDebugStart: ((self respondsTo: #isInBlockingUICallback)
+		and: [ self isInBlockingUICallback ]).
 	identifier := stateLock critical: [
 			              running ifFalse: [ PRCConnectionClosed signal: 'RPC connection closed' ].
 			              nextId := nextId + 1.

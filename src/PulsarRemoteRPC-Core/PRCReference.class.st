@@ -27,6 +27,8 @@ PRCReference class >> metadataFor: anObject [
 	"Export metadata drives the proxy class chosen by the reader and the local arity of block proxies. Class exports are tagged so the reader builds a class facade instead of a plain object proxy. Keep this the single source so explicit exports and automatic publications agree. Query only through localClassOf: and never send value-side messages: exported objects may be selector-poor, for example ProtoObject test fixtures."
 	| metadata targetClass |
 	targetClass := PRCRemoteObject localClassOf: anObject.
+	((targetClass == CompiledMethod) or: [ targetClass inheritsFrom: CompiledMethod ])
+		ifTrue: [ ^ Dictionary newFrom: { 'className' -> targetClass name asString. 'kind' -> 'method' } ].
 	metadata := Dictionary newFrom: { 'className' -> targetClass name asString }.
 	( targetClass withAllSuperclasses includes: BlockClosure )
 		ifTrue: [ metadata at: 'numArgs' put: anObject numArgs ].

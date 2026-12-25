@@ -1,3 +1,10 @@
+"
+I am the client-side proxy for a compiled method owned by the peer image. PRCConnection selects me for method-tagged exports and for standard CompiledMethod/FFICompiledMethod exports from older peers.
+
+Ordinary browsing proxies need no debugger context: selector, method class, protocol and initial PC come from the peer. I parse source into a local AST and reuse that parse only while its source matches. A cached parse/source remains readable after disconnect. A replacement method has its own remote identity; I do not silently retarget an old reference.
+
+A debugger frame may wrap the same reference in a separate facade with an optional context. That facade uses frame metadata and cached source, retaining the existing debugger PC convention. Attaching a frame never changes the canonical browsing proxy's context. Presentation ASTs do not reproduce the peer's installed Reflectivity state.
+"
 Class {
 	#name : 'PRCRemoteMethod',
 	#superclass : 'PRCRemoteObject',
@@ -8,6 +15,13 @@ Class {
 	#category : 'PulsarRemoteRPC-Core',
 	#package : 'PulsarRemoteRPC-Core'
 }
+
+{ #category : 'testing' }
+PRCRemoteMethod class >> isMethodClassNamed: aString [
+	"Recognize standard method exports from peers predating the method-kind tag."
+
+	^ #('CompiledMethod' 'FFICompiledMethod') includes: aString
+]
 
 { #category : 'instance creation' }
 PRCRemoteMethod class >> on: aContext remote: aProxy [
@@ -26,7 +40,17 @@ PRCRemoteMethod class >> proxyProtocolSelectors [
 
 { #category : 'accessing' }
 PRCRemoteMethod >> ast [
-	^ ast ifNil: [ ast := self prcParseAst ]
+	"Reuse a local parse only while its source matches the current method or frame snapshot."
+	| source cached |
+
+	source := self sourceCode.
+	source ifNil: [
+		ast := nil.
+		^ nil ].
+	cached := ast.
+	(cached notNil and: [ cached sourceCode = source ])
+		ifTrue: [ ^ cached ].
+	^ ast := self prcParseAst: source
 ]
 
 { #category : 'accessing' }
@@ -36,12 +60,16 @@ PRCRemoteMethod >> context [
 
 { #category : 'accessing' }
 PRCRemoteMethod >> context: aContext [
-	context := aContext
+
+	context := aContext.
+	ast := nil
 ]
 
 { #category : 'accessing' }
 PRCRemoteMethod >> initialPC [
-	^ 1
+
+	context ifNotNil: [ ^ 1 ].
+	^ self prcConnection invoke: self selector: #initialPC arguments: #()
 ]
 
 { #category : 'accessing' }
@@ -62,18 +90,28 @@ PRCRemoteMethod >> method [
 
 { #category : 'accessing' }
 PRCRemoteMethod >> methodClass [
-	^ context methodClass
+
+	context ifNotNil: [ ^ context methodClass ].
+	^ self prcConnection invoke: self selector: #methodClass arguments: #()
 ]
 
-{ #category : 'accessing' }
+{ #category : 'private' }
 PRCRemoteMethod >> prcParseAst [
+
+	^ self prcParseAst: self sourceCode
+]
+
+{ #category : 'private' }
+PRCRemoteMethod >> prcParseAst: sourceString [
 	| compiler |
-	self sourceCode ifNil: [ ^ nil ].
+
+	sourceString ifNil: [ ^ nil ].
 	compiler := OpalCompiler new.
 	self methodClass ifNotNil: [ :behavior | compiler class: behavior ].
-	compiler source: self sourceCode.
-	compiler options: #( +optionParseErrors +optionSkipSemanticWarnings ).
-	^ [ compiler parse ] on: Error do: [ :ignored | nil ]
+	compiler
+		source: sourceString;
+		options: #( +optionParseErrors +optionSkipSemanticWarnings ).
+	^ [ compiler parse ] on: Error do: [ :e | nil ]
 ]
 
 { #category : 'printing' }
@@ -88,7 +126,9 @@ PRCRemoteMethod >> printOn: aStream [
 
 { #category : 'accessing' }
 PRCRemoteMethod >> protocolName [
-	^ context protocol ifNil: [ '' ]
+
+	context ifNotNil: [ ^ context protocol ifNil: [ '' ] ].
+	^ self prcConnection invoke: self selector: #protocolName arguments: #()
 ]
 
 { #category : 'accessing' }
@@ -101,7 +141,9 @@ PRCRemoteMethod >> revision [
 
 { #category : 'accessing' }
 PRCRemoteMethod >> selector [
-	^ context selector asSymbol
+
+	context ifNotNil: [ ^ context selector asSymbol ].
+	^ self prcConnection invoke: self selector: #selector arguments: #()
 ]
 
 { #category : 'accessing' }
@@ -116,5 +158,5 @@ PRCRemoteMethod >> sourceCode [
 	^ self prcInspect: [
 		(context ifNotNil: [ context sourceCode ]) ifNil: [
 			self prcConnection invoke: self selector: #sourceCode arguments: #() ]
-	] ifDisconnected: [ nil ]
+	] ifDisconnected: [ ast ifNotNil: [ ast sourceCode ] ]
 ]

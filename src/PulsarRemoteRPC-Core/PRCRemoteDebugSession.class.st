@@ -273,16 +273,23 @@ PRCRemoteDebugSession >> notifyRemoteCompileError: aString notifying: anInteract
 
 { #category : 'accessing' }
 PRCRemoteDebugSession >> openDebugger [
-	"Marshal creation to the UI process and recheck after any queued delay."
+	"Create at most one window for this session on the UI process."
 	| application presenter |
 
 	self isLive ifFalse: [ ^ nil ].
 	application := PulsarApplication running ifNil: [ PulsarApplication new ].
 	application defer: [
 		self isLive ifTrue: [
-			presenter := PRCRemoteDebugger newApplication: application.
-			presenter session: self.
-			presenter open ] ].
+			presenter := application windows
+				detect: [ :each |
+					each class = PRCRemoteDebugger
+						and: [ each model notNil
+						and: [ each model entity == self ] ] ]
+				ifNone: [
+					(PRCRemoteDebugger newApplication: application)
+						session: self;
+						yourself ].
+			presenter isOpen ifFalse: [ presenter open ] ] ].
 	^ presenter
 ]
 

@@ -23,7 +23,7 @@ Class {
 
 { #category : 'proxy protocol' }
 PRCRemoteClass class >> proxyProtocolSelectors [
-	^ super proxyProtocolSelectors , #( #inspectionAllReferences: #inspectionClassDefinition: #bindingOf: #compilerClass #environment #hasBindingOf: #isPool #remoteEnvironmentIncludes: #allInstVarNames #allSuperclasses #class #classSide #classVarNames #compiler #displayString #hasBindingThatBeginsWith: #inheritsFrom: #instVarNames #instanceSide #isBehavior #isMeta #isTestCase #lookupSelector: #lookupVar: #lookupVar:value: #name #package #printOn: #printString #selectors #selectorsDo: #sharedPools #superclass #withAllSuperclasses )
+	^ super proxyProtocolSelectors , #( #inspectionAllReferences: #inspectionClassDefinition: #bindingOf: #compilerClass #environment #hasBindingOf: #isPool #remoteEnvironmentIncludes: #allInstVarNames #allSuperclasses #class #classSide #classVarNames #compiler #displayString #hasBindingThatBeginsWith: #inheritsFrom: #instVarNames #instanceSide #isBehavior #isMeta #isTestCase #lookupSelector: #lookupVar: #lookupVar:value: #name #package #printOn: #printString #selectors #selectorsDo: #sharedPools #superclass #withAllSuperclasses #systemIconName )
 ]
 
 { #category : 'accessing' }
