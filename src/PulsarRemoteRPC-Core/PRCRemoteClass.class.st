@@ -190,19 +190,25 @@ PRCRemoteClass >> lookupVar: aString [
 	| name bindingStyle |
 
 	name := aString asString.
+	
 	self isMeta ifFalse: [
 		(self allInstVarNames anySatisfy: [ :each | each asString = name ])
 			ifTrue: [ ^ InstanceVariableSlot new named: name asSymbol ] ].
+	
 	bindingStyle := nil.
 	(self prcBindingClassVariableNames anySatisfy: [ :each | each asString = name ])
 		ifTrue: [ bindingStyle := #classVar ].
+	
 	bindingStyle ifNil: [
 		(self prcBindingSharedPoolBindingNames anySatisfy: [ :each | each asString = name ])
 			ifTrue: [ bindingStyle := #poolConstant ] ].
+	
 	bindingStyle ifNil: [
 		(self remoteEnvironmentIncludes: name)
 			ifTrue: [ bindingStyle := #globalVar ] ].
+	
 	bindingStyle ifNil: [ ^ nil ].
+	
 	^ (PRCRemoteVariableBinding key: name asSymbol value: nil style: bindingStyle)
 		remoteClass: self;
 		yourself
