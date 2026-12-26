@@ -186,23 +186,26 @@ PRCRemoteClass >> lookupSelector: aSelector [
 
 { #category : 'binding' }
 PRCRemoteClass >> lookupVar: aString [
-	"Resolve a variable name locally from the peer catalog and environment.
-	 The answer is a binding object carrying the right kind/style for the
-	 compiler and the syntax styler; values are not fetched."
-	| name |
+	"Resolve kind/style locally; bindings fetch peer values and users only on demand."
+	| name bindingStyle |
+
 	name := aString asString.
 	self isMeta ifFalse: [
-		( self allInstVarNames anySatisfy: [ :each | each asString = name ] ) ifTrue: [
-			^ InstanceVariableSlot new named: name asSymbol ] ].
-	( self prcBindingClassVariableNames anySatisfy: [ :each | each asString = name ] ) ifTrue: [
-		^ ( ClassVariable key: name asSymbol value: nil )
-			owningClass: self;
-			yourself ].
-	( self prcBindingSharedPoolBindingNames anySatisfy: [ :each | each asString = name ] ) ifTrue: [
-		^ PRCRemoteVariableBinding key: name asSymbol value: nil style: #poolConstant ].
-	( self remoteEnvironmentIncludes: name ) ifTrue: [
-		^ GlobalVariable key: name asSymbol value: nil ].
-	^ nil
+		(self allInstVarNames anySatisfy: [ :each | each asString = name ])
+			ifTrue: [ ^ InstanceVariableSlot new named: name asSymbol ] ].
+	bindingStyle := nil.
+	(self prcBindingClassVariableNames anySatisfy: [ :each | each asString = name ])
+		ifTrue: [ bindingStyle := #classVar ].
+	bindingStyle ifNil: [
+		(self prcBindingSharedPoolBindingNames anySatisfy: [ :each | each asString = name ])
+			ifTrue: [ bindingStyle := #poolConstant ] ].
+	bindingStyle ifNil: [
+		(self remoteEnvironmentIncludes: name)
+			ifTrue: [ bindingStyle := #globalVar ] ].
+	bindingStyle ifNil: [ ^ nil ].
+	^ (PRCRemoteVariableBinding key: name asSymbol value: nil style: bindingStyle)
+		remoteClass: self;
+		yourself
 ]
 
 { #category : 'binding' }
@@ -502,13 +505,9 @@ PRCRemoteClass >> printString [
 
 { #category : 'binding' }
 PRCRemoteClass >> remoteEnvironmentIncludes: aString [
-	| name bindings |
-	name := aString asString.
-	bindings := [ self prcEnvironmentBindings ] on: Error do: [ :ignored | nil ].
-	( bindings notNil and: [
-		bindings names anySatisfy: [ :each | each asString = name ] ] )
-		ifTrue: [ ^ true ].
-	^ Smalltalk includesKey: name asSymbol
+
+	^ self prcEnvironmentBindings names
+		anySatisfy: [ :each | each asString = aString asString ]
 ]
 
 { #category : 'accessing' }
