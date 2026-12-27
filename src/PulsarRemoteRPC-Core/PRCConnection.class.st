@@ -714,11 +714,18 @@ PRCConnection >> handleCancel: aCancelMessage [
 
 { #category : 'receiving' }
 PRCConnection >> handleFailure: aFailureMessage [
-	| call |
-	call := self forgetPending: aFailureMessage identifier.
-	call ifNotNil: [
-		call failWith: ( PRCRemoteError fromFailureMessage: aFailureMessage connection: self ) ]
+	| call errorClass |
 
+	call := self forgetPending: aFailureMessage identifier.
+	call ifNil: [ ^ self ].
+	errorClass := (call isDebug
+		and: [ aFailureMessage code = 'DebugTerminated'
+		and: [ aFailureMessage failureId isNil ] ])
+		ifTrue: [ PRCRemoteDebugTerminated ]
+		ifFalse: [ PRCRemoteError ].
+	call failWith: (errorClass
+		fromFailureMessage: aFailureMessage
+		connection: self)
 ]
 
 { #category : 'receiving' }

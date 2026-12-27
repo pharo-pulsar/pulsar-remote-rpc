@@ -113,6 +113,86 @@ PRCGilWaitTest >> testAlreadyEndedSessionDoesNotOpenAWindow [
 ]
 
 { #category : 'tests' }
+PRCGilWaitTest >> testClosingEvaluatedPrintItDoesNotOpenReplacementDebugger [
+	| application before opened ended done remoteSession presenter code command source caller failure openingFailure closeStart |
+
+	application := PulsarApplication running.
+	before := self withGtk: [ application windows copy ].
+	opened := Semaphore new.
+	ended := Semaphore new.
+	done := Semaphore new.
+	source := 'Object allClassesAndTraits'.
+	client autoDebugFailures: true.
+	code := self withGtk: [
+		SpCodePresenter new
+			beForObject: (client environment at: #Object);
+			environment: client environment;
+			text: source;
+			selectAll;
+			yourself ].
+	self assert: code text asString equals: source.
+	self assert: code selectedText asString equals: source.
+	command := SpCodePrintItCommand forContext: code.
+	client onDebugStarted: [ :session |
+		remoteSession := session.
+		session announcer
+			when: PRCRemoteDebugSessionEnded
+			do: [ :ignored | ended signal ]
+			for: self.
+		[
+			[ presenter := session openDebugger ]
+				on: Error do: [ :e | openingFailure := e ].
+			opened signal
+		] forkAt: Processor userBackgroundPriority ].
+	caller := [
+		[
+			[ command execute ] on: Error do: [ :e | failure := e ]
+		] ensure: [ done signal ]
+	] forkAt: Processor userBackgroundPriority.
+	[
+		self deny: (opened waitTimeoutMilliseconds: 5000)
+			description: 'Remote debugger did not open'.
+		openingFailure ifNotNil: [ openingFailure signal ].
+		self assert: remoteSession isLive.
+		self withGtk: [ presenter close ].
+		self deny: (done waitTimeoutMilliseconds: 5000)
+			description: 'Print It caller did not finish'.
+		self deny: (ended waitTimeoutMilliseconds: 5000)
+			description: 'Remote session did not end after close'.
+		self assert: failure code equals: 'DebugTerminated'.
+		self assert: (PulsarErrorHandler isExpectedDisconnection: failure).
+		self deny: remoteSession isLive.
+		self assert: client pendingCount equals: 0.
+		self assert: client remoteDebugSessions isEmpty.
+		self assert: client isRunning.
+		self assert: code text asString equals: source.
+		closeStart := Time millisecondClockValue.
+		[ (application windows includes: presenter)
+			and: [ (Time millisecondsSince: closeStart) < 2000 ] ]
+			whileTrue: [ (Delay forMilliseconds: 5) wait ].
+		self withGtk: [
+			PulsarErrorHandler new handleError: failure log: false.
+			self assert: application windows equals: before ].
+		self assert: (client remoteEvaluate: '1 + 2' on: (client environment at: #Object))
+			equals: #('ok' 3).
+		3 timesRepeat: [
+			| delivered |
+
+			delivered := Semaphore new.
+			self withGtk: [ GRunLoop enterSystem: [ delivered signal ] ].
+			self deny: (delivered waitTimeoutMilliseconds: 2000)
+				description: 'GTK-to-system dispatch did not deliver' ]
+	] ensure: [
+		remoteSession ifNotNil: [
+			remoteSession unsubscribe: self.
+			remoteSession terminate ].
+		client close.
+		presenter ifNotNil: [
+			presenter isClosed ifFalse: [ self withGtk: [ presenter close ] ] ].
+		caller isTerminated ifFalse: [ caller terminate ] ]
+]
+
+{ #category : 'tests' }
 PRCGilWaitTest >> testClosingRemoteDebuggerKeepsGtkToSystemDispatchAlive [
 	"A remote call originating on GTK must release that callback when its debugger closes."
 	| opened done ended presenter remoteSession caller failure application before |

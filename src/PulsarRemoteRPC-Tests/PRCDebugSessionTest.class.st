@@ -285,6 +285,34 @@ PRCDebugSessionTest >> testDebugSessionLeavesWorkersAvailable [
 ]
 
 { #category : 'tests' }
+PRCDebugSessionTest >> testDebugTerminationCodeWithFailureLocatorIsNotSuppressed [
+	| session failure handler |
+
+	server dispatcher register: 'terminationLookalike' do: [ :ignored |
+		(PRCRemoteError
+			code: 'DebugTerminated'
+			message: 'A genuine peer failure with a locator'
+			failureId: 'peer-failure'
+			owner: nil
+			connection: nil) signal ].
+	[
+		[
+			client call: 'terminationLookalike' with: nil debug: true
+		] on: Error do: [ :e | callResult at: 2 put: e ].
+		callSemaphore signal
+	] forkAt: Processor userBackgroundPriority.
+	session := self waitForSession.
+	session proceed.
+	self deny: (callSemaphore waitTimeoutMilliseconds: 5000).
+	failure := callResult at: 2.
+	self assert: failure code equals: 'DebugTerminated'.
+	self assert: failure failureId equals: 'peer-failure'.
+	handler := PRCDisconnectionErrorHandlerFixture new.
+	handler handleError: failure log: false.
+	self assert: handler submitted asArray equals: { failure }
+]
+
+{ #category : 'tests' }
 PRCDebugSessionTest >> testDefaultExceptionHasNoRemoteSession [
 	self assert: ( Error new remoteDebugSession ) isNil.
 	self assert: ( ( PRCRemoteError code: 'HandlerError' message: 'x' failureId: nil owner: nil connection: nil ) remoteDebugSession ) isNil
@@ -468,6 +496,23 @@ PRCDebugSessionTest >> testLiveSessionStartsWithStackAndFrameValues [
 ]
 
 { #category : 'tests' }
+PRCDebugSessionTest >> testNonDebugTerminationCodeIsNotSuppressed [
+	| failure handler |
+
+	server dispatcher register: 'terminationLookalike' do: [ :ignored |
+		(PRCRemoteError code: 'DebugTerminated' message: 'A non-debug service error') signal ].
+	failure := [
+		client call: 'terminationLookalike' with: nil timeoutMilliseconds: 3000
+	] on: PRCRemoteError do: [ :e | e ].
+	self assert: failure code equals: 'DebugTerminated'.
+	self assert: failure class equals: PRCRemoteError.
+	handler := PRCDisconnectionErrorHandlerFixture new.
+	handler handleError: failure log: false.
+	self assert: handler submitted asArray equals: { failure }.
+	self assert: client isRunning
+]
+
+{ #category : 'tests' }
 PRCDebugSessionTest >> testOpenDebuggerOnDebugStartedEnablesAutoDebug [
 	client openDebuggerOnDebugStarted.
 	self assert: client autoDebugFailures
@@ -643,6 +688,63 @@ PRCDebugSessionTest >> testTerminateAnswersThePendingCall [
 	self assert: ( error isKindOf: PRCRemoteError ).
 	self assert: error code equals: 'DebugTerminated'.
 	self deny: session isLive
+]
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> testTerminatingPrintItLeavesTextUnchangedWithoutAnotherDebugger [
+	| code command handler session failure source |
+
+	client autoDebugFailures: true.
+	source := 'Object allClassesAndTraits'.
+	code := SpCodePresenter new.
+	code beForObject: (client environment at: #Object).
+	code environment: client environment.
+	code text: source.
+	code selectAll.
+	command := SpCodePrintItCommand forContext: code.
+	handler := PRCDisconnectionErrorHandlerFixture new.
+	[
+		[ command execute ] on: Error do: [ :e |
+			callResult at: 2 put: e.
+			handler handleError: e log: false ].
+		callSemaphore signal
+	] forkAt: Processor userBackgroundPriority.
+	session := self waitForSession.
+	session terminate.
+	self deny: (callSemaphore waitTimeoutMilliseconds: 5000).
+	failure := callResult at: 2.
+	self assert: failure code equals: 'DebugTerminated'.
+	self assert: handler submitted isEmpty.
+	self assert: code text asString equals: source.
+	self assert: code selectedText asString equals: source.
+	self assert: client isRunning.
+	self assert: client pendingCount equals: 0.
+	self assert: client remoteDebugSessions isEmpty
+]
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> testTerminationDoesNotSubmitAnotherDebugger [
+	| session failure handler manager |
+
+	client autoDebugFailures: true.
+	self startEvaluationCallFor: 'Object allClassesAndTraits'.
+	session := self waitForSession.
+	session terminate.
+	self deny: (callSemaphore waitTimeoutMilliseconds: 5000).
+	failure := callResult at: 2.
+	self assert: failure code equals: 'DebugTerminated'.
+	handler := PRCDisconnectionErrorHandlerFixture new.
+	handler handleError: failure log: false.
+	self assert: handler submitted isEmpty.
+	manager := PRCDisconnectionUIManagerFixture new.
+	manager handleError: failure.
+	self assert: manager submitted isEmpty.
+	self assert: (callResult at: 1) isNil.
+	self assert: client pendingCount equals: 0.
+	self assert: client remoteDebugSessions isEmpty.
+	self assert: client isRunning.
+	self assert: (client remoteEvaluate: '1 + 2' on: (client environment at: #Object))
+		equals: #('ok' 3)
 ]
 
 { #category : 'tests' }

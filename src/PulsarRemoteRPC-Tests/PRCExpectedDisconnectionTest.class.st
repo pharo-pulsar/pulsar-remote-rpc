@@ -90,3 +90,18 @@ PRCExpectedDisconnectionTest >> testUIManagerSuppressesLifecycleFailures [
 		self assert: manager submitted isEmpty.
 		self assert: manager logged asArray equals: { error } ]
 ]
+
+{ #category : 'tests' }
+PRCExpectedDisconnectionTest >> testUnclassifiedDebugTerminationCodeIsNotSuppressed [
+	| failure handler manager |
+
+	failure := [ (PRCRemoteError code: 'DebugTerminated' message: 'A peer error') signal ]
+		on: PRCRemoteError do: [ :e | e ].
+	self deny: (PulsarErrorHandler isExpectedDisconnection: failure).
+	handler := PRCDisconnectionErrorHandlerFixture new.
+	handler handleError: failure log: false.
+	self assert: handler submitted asArray equals: { failure }.
+	manager := PRCDisconnectionUIManagerFixture new.
+	manager handleError: failure.
+	self assert: manager submitted asArray equals: { failure }
+]
