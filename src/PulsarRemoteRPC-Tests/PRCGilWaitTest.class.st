@@ -114,7 +114,7 @@ PRCGilWaitTest >> testAlreadyEndedSessionDoesNotOpenAWindow [
 
 { #category : 'tests' }
 PRCGilWaitTest >> testClosingEvaluatedPrintItDoesNotOpenReplacementDebugger [
-	| application before opened ended done remoteSession presenter code command source caller failure openingFailure closeStart |
+	| application before opened ended done remoteSession presenter code command source caller handler openingFailure closeStart successes failures |
 
 	application := PulsarApplication running.
 	before := self withGtk: [ application windows copy ].
@@ -130,9 +130,18 @@ PRCGilWaitTest >> testClosingEvaluatedPrintItDoesNotOpenReplacementDebugger [
 			text: source;
 			selectAll;
 			yourself ].
-	self assert: code text asString equals: source.
-	self assert: code selectedText asString equals: source.
+	successes := OrderedCollection new.
+	failures := OrderedCollection new.
+	code announcer
+		when: SpCodeEvaluationSucceedAnnouncement
+		do: [ :each | successes add: each ]
+		for: self.
+	code announcer
+		when: SpCodeEvaluationFailedAnnouncement
+		do: [ :each | failures add: each ]
+		for: self.
 	command := SpCodePrintItCommand forContext: code.
+	handler := PRCDisconnectionErrorHandlerFixture new.
 	client onDebugStarted: [ :session |
 		remoteSession := session.
 		session announcer
@@ -145,9 +154,8 @@ PRCGilWaitTest >> testClosingEvaluatedPrintItDoesNotOpenReplacementDebugger [
 			opened signal
 		] forkAt: Processor userBackgroundPriority ].
 	caller := [
-		[
-			[ command execute ] on: Error do: [ :e | failure := e ]
-		] ensure: [ done signal ]
+		Processor activeProcess errorHandler: handler.
+		[ command execute ] ensure: [ done signal ]
 	] forkAt: Processor userBackgroundPriority.
 	[
 		self deny: (opened waitTimeoutMilliseconds: 5000)
@@ -159,8 +167,11 @@ PRCGilWaitTest >> testClosingEvaluatedPrintItDoesNotOpenReplacementDebugger [
 			description: 'Print It caller did not finish'.
 		self deny: (ended waitTimeoutMilliseconds: 5000)
 			description: 'Remote session did not end after close'.
-		self assert: failure code equals: 'DebugTerminated'.
-		self assert: (PulsarErrorHandler isExpectedDisconnection: failure).
+		self assert: handler submitted isEmpty.
+		self assert: handler logged isEmpty.
+		self assert: successes isEmpty.
+		self assert: failures size equals: 1.
+		self assert: (failures first error isKindOf: PRCRemoteDebugTerminated).
 		self deny: remoteSession isLive.
 		self assert: client pendingCount equals: 0.
 		self assert: client remoteDebugSessions isEmpty.
@@ -170,9 +181,7 @@ PRCGilWaitTest >> testClosingEvaluatedPrintItDoesNotOpenReplacementDebugger [
 		[ (application windows includes: presenter)
 			and: [ (Time millisecondsSince: closeStart) < 2000 ] ]
 			whileTrue: [ (Delay forMilliseconds: 5) wait ].
-		self withGtk: [
-			PulsarErrorHandler new handleError: failure log: false.
-			self assert: application windows equals: before ].
+		self withGtk: [ self assert: application windows equals: before ].
 		self assert: (client remoteEvaluate: '1 + 2' on: (client environment at: #Object))
 			equals: #('ok' 3).
 		3 timesRepeat: [
@@ -183,6 +192,7 @@ PRCGilWaitTest >> testClosingEvaluatedPrintItDoesNotOpenReplacementDebugger [
 			self deny: (delivered waitTimeoutMilliseconds: 2000)
 				description: 'GTK-to-system dispatch did not deliver' ]
 	] ensure: [
+		code announcer unsubscribe: self.
 		remoteSession ifNotNil: [
 			remoteSession unsubscribe: self.
 			remoteSession terminate ].

@@ -14,6 +14,54 @@ Class {
 	#package : 'PulsarRemoteRPC-Tests'
 }
 
+{ #category : 'private' }
+PRCDebugSessionTest >> assertUncaughtCommandCancellation: operationBlock [
+	| code handler caller session source successes failures |
+
+	session := nil.
+	client autoDebugFailures: true.
+	source := 'Object allClassesAndTraits'.
+	code := SpCodePresenter new.
+	code beForObject: (client environment at: #Object).
+	code environment: client environment.
+	code text: source.
+	code selectAll.
+	successes := OrderedCollection new.
+	failures := OrderedCollection new.
+	code announcer
+		when: SpCodeEvaluationSucceedAnnouncement
+		do: [ :each | successes add: each ]
+		for: self.
+	code announcer
+		when: SpCodeEvaluationFailedAnnouncement
+		do: [ :each | failures add: each ]
+		for: self.
+	handler := PRCDisconnectionErrorHandlerFixture new.
+	caller := [
+		Processor activeProcess errorHandler: handler.
+		[ operationBlock value: code ] ensure: [ callSemaphore signal ]
+	] forkAt: Processor userBackgroundPriority.
+	[
+		session := self waitForSession.
+		session terminate.
+		self deny: (callSemaphore waitTimeoutMilliseconds: 5000).
+		self assert: handler submitted isEmpty.
+		self assert: handler logged isEmpty.
+		self assert: successes isEmpty.
+		self assert: failures size equals: 1.
+		self assert: (failures first error isKindOf: PRCRemoteDebugTerminated).
+		self assert: code text asString equals: source.
+		self assert: code selectedText asString equals: source.
+		self assert: client isRunning.
+		self assert: client pendingCount equals: 0.
+		self assert: client remoteDebugSessions isEmpty
+	] ensure: [
+		session ifNotNil: [ session terminate ].
+		client close.
+		caller isTerminated ifFalse: [ caller terminate ].
+		code announcer unsubscribe: self ]
+]
+
 { #category : 'running' }
 PRCDebugSessionTest >> setUp [
 	super setUp.
@@ -496,6 +544,28 @@ PRCDebugSessionTest >> testLiveSessionStartsWithStackAndFrameValues [
 ]
 
 { #category : 'tests' }
+PRCDebugSessionTest >> testMalformedEvaluatorReplyStillSignalsAnError [
+	| code resultReached failure |
+
+	server dispatcher
+		register: 'Evaluator.evaluate'
+		withSessionDo: [ :parameters :connection | 42 ].
+	code := SpCodePresenter new.
+	code beForObject: (client environment at: #Object).
+	code environment: client environment.
+	resultReached := false.
+	failure := [
+		(SpCodeSelectionCommand forContext: code)
+			evaluate: '1 + 2'
+			andDo: [ :each | resultReached := true ]
+	] on: Error do: [ :e | e ].
+	self assert: failure class equals: Error.
+	self assert: failure messageText equals: 'Invalid evaluator response'.
+	self deny: (PulsarErrorHandler isExpectedDisconnection: failure).
+	self deny: resultReached
+]
+
+{ #category : 'tests' }
 PRCDebugSessionTest >> testNonDebugTerminationCodeIsNotSuppressed [
 	| failure handler |
 
@@ -678,6 +748,20 @@ PRCDebugSessionTest >> testStepOverKeepsTheSessionLive [
 ]
 
 { #category : 'tests' }
+PRCDebugSessionTest >> testSuccessfulCommandStillDeliversItsResult [
+	| code results |
+
+	code := SpCodePresenter new.
+	code beForObject: (client environment at: #Object).
+	code environment: client environment.
+	results := OrderedCollection new.
+	(SpCodeSelectionCommand forContext: code)
+		evaluate: '1 + 2'
+		andDo: [ :each | results add: each ].
+	self assert: results asArray equals: #(3)
+]
+
+{ #category : 'tests' }
 PRCDebugSessionTest >> testTerminateAnswersThePendingCall [
 	| session error |
 	self startDebugCall.
@@ -692,34 +776,9 @@ PRCDebugSessionTest >> testTerminateAnswersThePendingCall [
 
 { #category : 'tests' }
 PRCDebugSessionTest >> testTerminatingPrintItLeavesTextUnchangedWithoutAnotherDebugger [
-	| code command handler session failure source |
 
-	client autoDebugFailures: true.
-	source := 'Object allClassesAndTraits'.
-	code := SpCodePresenter new.
-	code beForObject: (client environment at: #Object).
-	code environment: client environment.
-	code text: source.
-	code selectAll.
-	command := SpCodePrintItCommand forContext: code.
-	handler := PRCDisconnectionErrorHandlerFixture new.
-	[
-		[ command execute ] on: Error do: [ :e |
-			callResult at: 2 put: e.
-			handler handleError: e log: false ].
-		callSemaphore signal
-	] forkAt: Processor userBackgroundPriority.
-	session := self waitForSession.
-	session terminate.
-	self deny: (callSemaphore waitTimeoutMilliseconds: 5000).
-	failure := callResult at: 2.
-	self assert: failure code equals: 'DebugTerminated'.
-	self assert: handler submitted isEmpty.
-	self assert: code text asString equals: source.
-	self assert: code selectedText asString equals: source.
-	self assert: client isRunning.
-	self assert: client pendingCount equals: 0.
-	self assert: client remoteDebugSessions isEmpty
+	self assertUncaughtCommandCancellation: [ :code |
+		(SpCodePrintItCommand forContext: code) execute ]
 ]
 
 { #category : 'tests' }
@@ -745,6 +804,32 @@ PRCDebugSessionTest >> testTerminationDoesNotSubmitAnotherDebugger [
 	self assert: client isRunning.
 	self assert: (client remoteEvaluate: '1 + 2' on: (client environment at: #Object))
 		equals: #('ok' 3)
+]
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> testUncaughtCancellationSkipsTheResultContinuation [
+	| results |
+
+	results := OrderedCollection new.
+	self assertUncaughtCommandCancellation: [ :code |
+		(SpCodeSelectionCommand forContext: code)
+			evaluate: code selectedTextOrLine
+			andDo: [ :each | results add: each ] ].
+	self assert: results isEmpty
+]
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> testUncaughtDoItCancellationDoesNotFallThrough [
+
+	self assertUncaughtCommandCancellation: [ :code |
+		(SpCodeDoItCommand forContext: code) execute ]
+]
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> testUncaughtPrintItCancellationDoesNotFallThrough [
+
+	self assertUncaughtCommandCancellation: [ :code |
+		(SpCodePrintItCommand forContext: code) execute ]
 ]
 
 { #category : 'tests' }
