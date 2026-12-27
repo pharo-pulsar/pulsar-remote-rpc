@@ -78,10 +78,10 @@ Class {
 
 { #category : 'defaults' }
 PRCConnection class >> autoDebuggableMethods [
-	"Only user-facing proxy sends are auto-debugged. Service calls (evaluator,
-	 catalogs, diagnostics) stay synchronous: auto-debugging those can recurse
-	 through diagnostic queries and multiply live sessions."
-	^ #( 'Object.invoke' 'Block.invoke' )
+	"User-facing sends and evaluations preserve their live target failure stack.
+	Catalog and diagnostic services remain ordinary synchronous requests."
+
+	^ #('Object.invoke' 'Block.invoke' 'Evaluator.evaluate')
 ]
 
 { #category : 'instance creation' }

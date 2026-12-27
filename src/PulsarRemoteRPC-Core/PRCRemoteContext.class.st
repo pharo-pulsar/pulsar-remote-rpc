@@ -130,12 +130,15 @@ PRCRemoteContext >> metadata [
 
 { #category : 'accessing' }
 PRCRemoteContext >> method [
+	"The executing method may be a DoIt or no longer installed in its class."
+
 	^ self metadata at: #method ifAbsentPut: [
-		| class remote |
-		class := self methodClass.
-		class ifNil: [ nil ] ifNotNil: [
-			remote := [ class compiledMethodAt: self selector asSymbol ] on: Error do: [ :ignored | nil ].
-			remote ifNil: [ nil ] ifNotNil: [ PRCRemoteMethod on: self remote: remote ] ] ]
+		| reference remote |
+
+		reference := self frameValues at: 'method' ifAbsent: [ nil ].
+		reference ifNotNil: [
+			remote := session connection objectFor: reference.
+			PRCRemoteMethod on: self remote: remote ] ]
 ]
 
 { #category : 'accessing' }

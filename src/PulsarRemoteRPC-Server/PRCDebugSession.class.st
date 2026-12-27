@@ -124,20 +124,24 @@ PRCDebugSession >> frameDescriptorFor: aContext index: anIndex [
 ]
 
 { #category : 'accessing' }
-PRCDebugSession >> frameValuesAt: aFrameId in: aConnection [
+PRCDebugSession >> frameValuesAt: frameIdentifier in: aConnection [
 	| context index values method source |
-	context := self contextAt: aFrameId.
+
+	context := self contextAt: frameIdentifier.
 	index := self indexOfContext: context.
 	values := debugService
 		valuesFor: context
 		index: (index ifNil: [ 1 ])
-		identifier: aFrameId printString
+		identifier: frameIdentifier printString
 		in: aConnection.
 	values removeKey: 'stopId' ifAbsent: [ nil ].
-	values at: 'frameId' put: aFrameId.
-	method := [ context method ] on: Error do: [ :ignored | nil ].
-	( method notNil and: [ method isKindOf: CompiledBlock ] ) ifTrue: [ method := method method ].
-	source := [ method sourceCode ] on: Error do: [ :ignored | nil ].
+	values at: 'frameId' put: frameIdentifier.
+	method := [ context method ] on: Error do: [ :e | nil ].
+	(method notNil and: [ method isKindOf: CompiledBlock ])
+		ifTrue: [ method := method method ].
+	source := [ method sourceCode ] on: Error do: [ :e | nil ].
+	values at: 'method' put: (method ifNotNil: [
+		aConnection export: method ]).
 	values at: 'source' put: source.
 	values at: 'protocol' put: (self protocolNameOf: context).
 	^ values

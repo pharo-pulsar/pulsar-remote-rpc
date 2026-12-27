@@ -74,6 +74,21 @@ PRCDebugSessionTest >> startEditDebugCallFor: aMethodName [
 		callSemaphore signal ] forkAt: Processor userBackgroundPriority
 ]
 
+{ #category : 'running' }
+PRCDebugSessionTest >> startEvaluationCallFor: sourceString [
+
+	[
+		[
+			| compiler |
+
+			compiler := (SpCodeObjectInteractionModel on:
+				(client environment at: #Object)) compiler.
+			callResult at: 1 put: (compiler source: sourceString; evaluate)
+		] on: Error do: [ :e | callResult at: 2 put: e ].
+		callSemaphore signal
+	] forkAt: Processor userBackgroundPriority
+]
+
 { #category : 'tests' }
 PRCDebugSessionTest >> tearDown [
 	[ startedSession ifNotNil: [ :each | each isLive ifTrue: [ each terminate ] ] ]
@@ -81,6 +96,84 @@ PRCDebugSessionTest >> tearDown [
 	client ifNotNil: [ [ client close ] on: Error do: [ :ignored | nil ] ].
 	server ifNotNil: [ [ server stop ] on: Error do: [ :ignored | nil ] ].
 	super tearDown
+]
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> testAutoDebugEvaluationKeepsCompilationErrorsOnTheFailBlock [
+
+	client autoDebugFailures: true.
+	[
+		[
+			| compiler |
+
+			compiler := (SpCodeObjectInteractionModel on:
+				(client environment at: #Object)) compiler.
+			compiler failBlock: [ :error | #compilationHandled ].
+			callResult at: 1 put: (compiler source: 'self 1 +'; evaluate)
+		] on: Error do: [ :e | callResult at: 2 put: e ].
+		callSemaphore signal
+	] forkAt: Processor userBackgroundPriority.
+	self deny: (callSemaphore waitTimeoutMilliseconds: 5000).
+	self assert: (callResult at: 2) isNil.
+	self assert: (callResult at: 1) equals: #compilationHandled.
+	self assert: startedSession isNil.
+	self assert: client remoteDebugSessions isEmpty
+]
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> testAutoDebugEvaluationPreservesOtherRuntimeErrors [
+	| session |
+
+	client autoDebugFailures: true.
+	self startEvaluationCallFor: '1 / 0'.
+	session := self waitForSession.
+	self assert: session isLive.
+	self deny: session isInterruptedContextDoesNotUnderstand.
+	self assert: session frames first selector asString equals: '/'.
+	self assert: session frames first receiver equals: 1.
+	session terminate.
+	self deny: (callSemaphore waitTimeoutMilliseconds: 5000).
+	self assert: (callResult at: 2) code equals: 'DebugTerminated'
+]
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> testAutoDebugEvaluationPreservesTheRemoteDNU [
+	| session frames |
+
+	client autoDebugFailures: true.
+	self startEvaluationCallFor: 'Object allClassesAndTraits size'.
+	session := self waitForSession.
+	self assert: session isLive.
+	self assert: session isInterruptedContextDoesNotUnderstand.
+	self assert: (session exception messageText includesSubstring: 'allClassesAndTraits').
+	frames := session frames.
+	self assert: (frames anySatisfy: [ :each |
+		each selector asString = 'handleDoesNotUnderstand:to:' ]).
+	self assert: (frames anySatisfy: [ :each |
+		each selector asString = 'doesNotUnderstand:' ]).
+	self assert: (frames anySatisfy: [ :each |
+		each selector asString = 'DoIt' ]).
+	self deny: (frames anySatisfy: [ :each |
+		each className = 'PRCPendingCall' ]).
+	self assert: (callSemaphore waitTimeoutMilliseconds: 100).
+	session terminate.
+	self deny: (callSemaphore waitTimeoutMilliseconds: 5000).
+	self assert: (callResult at: 2) code equals: 'DebugTerminated'.
+	self deny: session isLive.
+	self assert: client remoteDebugSessions isEmpty.
+	server sessions do: [ :each | self assert: each debugSessions isEmpty ]
+]
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> testAutoDebugEvaluationReturnsSuccessfulResults [
+
+	client autoDebugFailures: true.
+	self startEvaluationCallFor: 'self environment size'.
+	self deny: (callSemaphore waitTimeoutMilliseconds: 5000).
+	self assert: (callResult at: 2) isNil.
+	self assert: (callResult at: 1) equals: Object environment size.
+	self assert: startedSession isNil.
+	self assert: client remoteDebugSessions isEmpty
 ]
 
 { #category : 'tests' }
@@ -100,14 +193,57 @@ PRCDebugSessionTest >> testAutoDebugKeepsTheCallWaitingForTheSession [
 
 { #category : 'tests' }
 PRCDebugSessionTest >> testAutoDebugSelection [
+
 	client autoDebugFailures: false.
-	self deny: ( client shouldAutoDebugMethod: 'Object.invoke' lane: 'interactive' ).
+	self deny: (client shouldAutoDebugMethod: 'Object.invoke' lane: 'interactive').
+	self deny: (client shouldAutoDebugMethod: 'Evaluator.evaluate' lane: 'interactive').
 	client autoDebugFailures: true.
-	self assert: ( client shouldAutoDebugMethod: 'Object.invoke' lane: 'interactive' ).
-	self deny: ( client shouldAutoDebugMethod: 'Object.invoke' lane: 'bulk' ).
-	self deny: ( client shouldAutoDebugMethod: 'Evaluator.evaluate' lane: 'interactive' ).
-	self deny: ( client shouldAutoDebugMethod: 'Debug.sessionStack' lane: 'interactive' ).
-	self deny: ( client shouldAutoDebugMethod: 'echo' lane: 'interactive' )
+	self assert: (client shouldAutoDebugMethod: 'Object.invoke' lane: 'interactive').
+	self assert: (client shouldAutoDebugMethod: 'Block.invoke' lane: 'interactive').
+	self assert: (client shouldAutoDebugMethod: 'Evaluator.evaluate' lane: 'interactive').
+	self deny: (client shouldAutoDebugMethod: 'Object.invoke' lane: 'bulk').
+	self deny: (client shouldAutoDebugMethod: 'Evaluator.evaluate' lane: 'bulk').
+	self deny: (client shouldAutoDebugMethod: 'Debug.sessionStack' lane: 'interactive').
+	self deny: (client shouldAutoDebugMethod: 'echo' lane: 'interactive')
+]
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> testBlockDoItFrameProvidesItsEnclosingMethod [
+	| session frame method |
+
+	client autoDebugFailures: true.
+	self startEvaluationCallFor: '[ Object allClassesAndTraits ] value'.
+	session := self waitForSession.
+	frame := session frames detect: [ :each |
+		each isBlockContext and: [ each selector = 'DoIt' ] ].
+	self assert: (frame frameValues at: 'method' ifAbsent: [ nil ]) notNil.
+	method := frame method.
+	self assert: method notNil.
+	self assert: method selector equals: #DoIt.
+	self assert: (method sourceCode includesSubstring: '[ Object allClassesAndTraits ] value').
+	self assert: method ast notNil.
+	self assert: frame sourceStart isInteger.
+	self assert: frame sourceEnd isInteger.
+	self assert: startedSession identicalTo: session.
+	self assert: (sessionSemaphore waitTimeoutMilliseconds: 50).
+	session terminate.
+	self deny: (callSemaphore waitTimeoutMilliseconds: 5000)
+]
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> testClosingTheConnectionEndsTheEvaluatedDNU [
+	| session |
+
+	client autoDebugFailures: true.
+	self startEvaluationCallFor: 'Object allClassesAndTraits size'.
+	session := self waitForSession.
+	self assert: session isInterruptedContextDoesNotUnderstand.
+	client close.
+	self deny: (callSemaphore waitTimeoutMilliseconds: 5000).
+	self deny: session isLive.
+	self assert: client remoteDebugSessions isEmpty.
+	(Delay forMilliseconds: 300) wait.
+	server sessions do: [ :each | self assert: each debugSessions isEmpty ]
 ]
 
 { #category : 'tests' }
@@ -152,6 +288,41 @@ PRCDebugSessionTest >> testDebugSessionLeavesWorkersAvailable [
 PRCDebugSessionTest >> testDefaultExceptionHasNoRemoteSession [
 	self assert: ( Error new remoteDebugSession ) isNil.
 	self assert: ( ( PRCRemoteError code: 'HandlerError' message: 'x' failureId: nil owner: nil connection: nil ) remoteDebugSession ) isNil
+]
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> testDoItFrameProvidesTheExecutingMethod [
+	| session frame model contextModel method interaction invocations |
+
+	client autoDebugFailures: true.
+	self startEvaluationCallFor: 'Object allClassesAndTraits'.
+	session := self waitForSession.
+	frame := session frames detect: [ :each | each selector = 'DoIt' ].
+	self assert: (frame frameValues at: 'method' ifAbsent: [ nil ]) notNil.
+	invocations := OrderedCollection new.
+	server dispatcher register: 'Object.invoke' withSessionDo: [ :parameters :connection |
+		invocations add: (parameters at: 'selector').
+		PRCObjectService invoke: parameters in: connection ].
+	model := PRCRemoteDebuggerModel newEnvironment: PvEnvironmentModel onSystem entity: session.
+	contextModel := model stack detect: [ :each | each context frameId = frame frameId ].
+	method := contextModel method.
+	self assert: method notNil.
+	self assert: (PRCRemoteObject localClassOf: method) equals: PRCRemoteMethod.
+	self assert: method context identicalTo: contextModel context.
+	self assert: method selector equals: #DoIt.
+	self assert: method sourceCode equals: contextModel sourceCode.
+	self assert: (method sourceCode includesSubstring: 'Object allClassesAndTraits').
+	self assert: method ast notNil.
+	self deny: (PRCRemoteObject isProxy: method ast).
+	interaction := contextModel newMethodInteractionModel.
+	self assert: interaction notNil.
+	self assert: interaction behavior identicalTo: contextModel methodClass.
+	self assert: method pragmas notNil.
+	self deny: (invocations includes: 'compiledMethodAt:').
+	self assert: startedSession identicalTo: session.
+	self assert: (sessionSemaphore waitTimeoutMilliseconds: 50).
+	session terminate.
+	self deny: (callSemaphore waitTimeoutMilliseconds: 5000)
 ]
 
 { #category : 'tests' }
@@ -370,6 +541,58 @@ PRCDebugSessionTest >> testRemoteSessionAnswersDebuggerProtocol [
 	session context printStackTraceOn: stream.
 	self deny: stream contents isEmpty.
 	session terminate
+]
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> testRemovedFrameKeepsTheExecutingMethod [
+	| protocol session frame method |
+
+	self deny: (PRCEditFixture includesSelector: #suspendedFrameFixture).
+	protocol := (PRCEditFixture methodDictionary at: #value) protocolName.
+	[
+		PRCEditFixture compile: 'suspendedFrameFixture ^ 1 / 0' classified: protocol.
+		client autoDebugFailures: true.
+		self startEvaluationCallFor: 'PRCEditFixture new suspendedFrameFixture'.
+		session := self waitForSession.
+		PRCEditFixture removeSelector: #suspendedFrameFixture.
+		frame := session frames detect: [ :each | each selector = 'suspendedFrameFixture' ].
+		self assert: (frame frameValues at: 'method' ifAbsent: [ nil ]) notNil.
+		method := frame method.
+		self assert: method notNil.
+		self assert: method selector equals: #suspendedFrameFixture.
+		self assert: (client invoke: method selector: #sourceCode arguments: #())
+			equals: 'suspendedFrameFixture ^ 1 / 0'.
+		self assert: method ast notNil.
+		self assert: startedSession identicalTo: session.
+		session terminate.
+		self deny: (callSemaphore waitTimeoutMilliseconds: 5000)
+	] ensure: [
+		(PRCEditFixture includesSelector: #suspendedFrameFixture)
+			ifTrue: [ PRCEditFixture removeSelector: #suspendedFrameFixture ] ]
+]
+
+{ #category : 'tests' }
+PRCDebugSessionTest >> testReplacedFrameKeepsTheExecutingMethod [
+	| original protocol session frame method current |
+
+	original := (PRCEditFixture methodDictionary at: #value) sourceCode.
+	protocol := (PRCEditFixture methodDictionary at: #value) protocolName.
+	[
+		PRCEditFixture compile: 'value ^ 1 / 0' classified: protocol.
+		self startEditDebugCall.
+		session := self waitForSession.
+		PRCEditFixture compile: 'value ^ 42' classified: protocol.
+		frame := session frames detect: [ :each | each selector = 'value' ].
+		self assert: (frame frameValues at: 'method' ifAbsent: [ nil ]) notNil.
+		method := frame method.
+		self assert: (client invoke: method selector: #sourceCode arguments: #())
+			equals: 'value ^ 1 / 0'.
+		current := (client environment at: #PRCEditFixture) >> #value.
+		self deny: method prcReference identifier = current prcReference identifier.
+		self assert: method ast notNil.
+		session terminate.
+		self deny: (callSemaphore waitTimeoutMilliseconds: 5000)
+	] ensure: [ PRCEditFixture compile: original classified: protocol ]
 ]
 
 { #category : 'tests' }
