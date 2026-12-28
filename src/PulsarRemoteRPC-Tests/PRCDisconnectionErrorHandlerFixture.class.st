@@ -24,12 +24,6 @@ PRCDisconnectionErrorHandlerFixture >> logError: anError [
 	self logged add: anError
 ]
 
-{ #category : 'error handling' }
-PRCDisconnectionErrorHandlerFixture >> logExpectedDisconnection: anError [
-
-	self logged add: anError
-]
-
 { #category : 'accessing' }
 PRCDisconnectionErrorHandlerFixture >> logged [
 

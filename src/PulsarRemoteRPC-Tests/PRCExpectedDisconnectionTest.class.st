@@ -32,15 +32,6 @@ PRCExpectedDisconnectionTest >> testExpectedLifecycleClassification [
 ]
 
 { #category : 'tests' }
-PRCExpectedDisconnectionTest >> testExpectedLoggingDoesNotTraverseTheSignalerContext [
-	| error |
-
-	error := [ PRCConnectionClosed signal: 'Expected lifecycle logging check' ]
-		on: PRCConnectionClosed do: [ :e | e ].
-	self shouldnt: [ PulsarErrorHandler logExpectedDisconnection: error ] raise: Error
-]
-
-{ #category : 'tests' }
 PRCExpectedDisconnectionTest >> testHandlerStillSubmitsOrdinaryAndRemoteErrors [
 
 	{ Error new. PRCRemoteError code: 'HandlerError' message: 'peer'.
@@ -65,7 +56,7 @@ PRCExpectedDisconnectionTest >> testHandlerSuppressesLifecycleFailuresWithAndWit
 		self assert: handler logged isEmpty.
 		handler handleError: error log: true.
 		self assert: handler submitted isEmpty.
-		self assert: handler logged asArray equals: { error } ]
+		self assert: handler logged isEmpty ]
 ]
 
 { #category : 'tests' }
@@ -88,7 +79,7 @@ PRCExpectedDisconnectionTest >> testUIManagerSuppressesLifecycleFailures [
 		manager := PRCDisconnectionUIManagerFixture new.
 		manager handleError: error.
 		self assert: manager submitted isEmpty.
-		self assert: manager logged asArray equals: { error } ]
+		self assert: manager logged isEmpty ]
 ]
 
 { #category : 'tests' }

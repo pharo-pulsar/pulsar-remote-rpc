@@ -12,12 +12,6 @@ Class {
 	#package : 'PulsarRemoteRPC-Tests'
 }
 
-{ #category : 'error handling' }
-PRCDisconnectionUIManagerFixture >> logExpectedDisconnection: anError [
-
-	self logged add: anError
-]
-
 { #category : 'accessing' }
 PRCDisconnectionUIManagerFixture >> logged [
 
