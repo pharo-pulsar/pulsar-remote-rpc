@@ -30,7 +30,8 @@ Class {
 		'running',
 		'handlerLimits',
 		'maxSessions',
-		'acceptedCount'
+		'acceptedCount',
+		'imageSaveService'
 	],
 	#category : 'PulsarRemoteRPC-Core',
 	#package : 'PulsarRemoteRPC-Core'
@@ -102,6 +103,19 @@ PRCServer >> handlersInteractive: interactive bulk: bulk queued: queued nested: 
 	handlerLimits := { interactive. bulk. queued. nested }
 ]
 
+{ #category : 'accessing' }
+PRCServer >> imageSaveService [
+
+	^ imageSaveService ifNil: [ imageSaveService := PRCImageSaveService on: self ]
+]
+
+{ #category : 'configuration' }
+PRCServer >> imageSaveService: aService [
+
+	running ifTrue: [ self error: 'Configure image saving before starting the server' ].
+	imageSaveService := aService
+]
+
 { #category : 'initialization' }
 PRCServer >> initialize [
 	super initialize.
@@ -164,10 +178,9 @@ PRCServer >> sessions [
 
 { #category : 'lifecycle' }
 PRCServer >> startOnPort: port [
-	"Bind a loopback listener and accept each connection into an independent
-	 session. Answer the server so callers can write
-	 server := PRCServer new startOnPort: 9000."
+	"Bind a loopback listener and accept each connection into an independent session."
 
+	self imageSaveService installOn: dispatcher.
 	socket := Socket newTCP: SocketAddressInformation addressFamilyINET4.
 	socket listenOn: port backlogSize: 16 interface: (NetNameResolver addressForName: '127.0.0.1').
 	running := true.
