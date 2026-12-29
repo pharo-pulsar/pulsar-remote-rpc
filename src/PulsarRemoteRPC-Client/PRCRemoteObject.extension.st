@@ -13,6 +13,16 @@ PRCRemoteObject >> allModelInspectorNodes [
 ]
 
 { #category : '*PulsarRemoteRPC-Client' }
+PRCRemoteObject >> iconName [
+	| method |
+
+	method := self prcInspectionClass lookupSelector: #iconName.
+	method ifNil: [
+		^ connection invoke: self selector: #iconName arguments: #() ].
+	^ method valueWithReceiver: self arguments: #()
+]
+
+{ #category : '*PulsarRemoteRPC-Client' }
 PRCRemoteObject >> inpectionIr: aBuilder [
 	"Keep rendering local; compiled-code ir is not a core peer protocol."
 	| method |
