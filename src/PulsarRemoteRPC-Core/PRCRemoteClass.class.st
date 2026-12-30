@@ -73,8 +73,11 @@ PRCRemoteClass >> classVarNames [
 
 { #category : 'accessing' }
 PRCRemoteClass >> compiler [
-	"A local compiler: the source text and the parse tree must stay in this image."
+	"A local compiler retains the owning class for parsing and remote installation."
+
 	^ PRCRemoteCompiler new
+		class: self;
+		yourself
 ]
 
 { #category : 'binding' }

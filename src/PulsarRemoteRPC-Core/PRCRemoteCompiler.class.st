@@ -31,3 +31,43 @@ PRCRemoteCompiler >> evaluateWithErrorsDo: anErrorBlock [
 	status = 'compileError' ifTrue: [ ^ anErrorBlock cull: response second ].
 	^ self error: response second
 ]
+
+{ #category : 'compilation' }
+PRCRemoteCompiler >> install [
+	"Compile and install in the owning image, returning its real method proxy."
+	| target remoteCompiler response |
+
+	target := self methodClass.
+	
+	(PRCRemoteObject isProxy: target) 
+		ifFalse: [ ^ super install ].
+		
+	remoteCompiler := target prcConnection
+		invoke: target
+		selector: #compiler
+		arguments: #().
+	
+	remoteCompiler
+		source: self source;
+		permitUndeclared: self permitUndeclared;
+		logged: self logged;
+		changeStamp: self changeStamp;
+		protocol: (self protocol ifNotNil: [ :each | each isString
+			ifTrue: [ each ]
+			ifFalse: [ each name asString ] ]);
+		priorMethod: self priorMethod.
+	
+	response := target prcConnection
+		remoteEvaluate: 'self install'
+		on: remoteCompiler.
+	
+	response first = 'ok' ifTrue: [ ^ response second ].
+	
+	self requestor ifNil: [ self error: response second ].
+	self requestor
+		notify: response second
+		at: 1
+		in: self source.
+	
+	^ nil
+]
