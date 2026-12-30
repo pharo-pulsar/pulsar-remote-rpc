@@ -64,7 +64,9 @@ Class {
 		'timeoutScheduler',
 		'pendingCancellations',
 		'debugCleanup',
-		'remoteDebugSessions'
+		'remoteDebugSessions',
+		'installedCommands',
+		'commandInstallationLock'
 	],
 	#classVars : [
 		'TimeoutMilliseconds'
@@ -78,10 +80,10 @@ Class {
 
 { #category : 'defaults' }
 PRCConnection class >> autoDebuggableMethods [
-	"User-facing sends and evaluations preserve their live target failure stack.
+	"User-facing sends, commands and evaluations preserve their live target failure stack.
 	Catalog and diagnostic services remain ordinary synchronous requests."
 
-	^ #('Object.invoke' 'Block.invoke' 'Evaluator.evaluate')
+	^ #('Object.invoke' 'Block.invoke' 'Evaluator.evaluate' 'Command.execute')
 ]
 
 { #category : 'instance creation' }
@@ -500,6 +502,29 @@ PRCConnection >> exchangeHello [
 	^ PRCHelloMessage fromWireMap: raw
 ]
 
+{ #category : 'commands' }
+PRCConnection >> executeCommand: aClass arguments: argumentsArray lane: aLane [
+	| reference parameters response |
+
+	(argumentsArray isArray and: [
+		aLane isNil or: [ #('interactive' 'bulk') includes: aLane ] ])
+		ifFalse: [ PRCInvalidParametersError signal: 'Invalid command arguments or lane' ].
+	reference := self referenceFor: aClass.
+	self validateRemoteReference: reference.
+	parameters := Dictionary newFrom: {
+		'receiver' -> reference.
+		'arguments' -> (argumentsArray collect: [ :each |
+			PRCValueTransfer on: each copyContainers: true ]) }.
+	response := aLane = 'bulk'
+		ifTrue: [
+			self call: 'Command.execute' with: parameters
+				timeoutMilliseconds: 10000 lane: 'bulk' ]
+		ifFalse: [
+			self call: 'Command.execute' with: parameters
+				timeoutMilliseconds: TimeoutMilliseconds ].
+	^ self objectFor: response
+]
+
 { #category : 'private' }
 PRCConnection >> executeDebuggableRequest: identifier method: method parameters: parameters [
 	"Dispatch a debuggable request in the current (dedicated) process. On
@@ -829,6 +854,9 @@ PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
 	PRCClassChangeService installIfAbsentOn: dispatcher.
 	PRCMethodChangeService installIfAbsentOn: dispatcher.
 	PRCEvaluatorService installOn: dispatcher.
+	PRCCommandService installOn: dispatcher.
+	installedCommands := IdentityDictionary new.
+	commandInstallationLock := Mutex new.
 	PRCDebugSessionService installOn: dispatcher.
 	PRCMethodCatalogService installOn: dispatcher.
 	PRCClassCatalogService installOn: dispatcher.
@@ -1399,6 +1427,7 @@ PRCConnection >> releaseReadCaches [
 	environmentLock critical: [ environmentBindings removeAll ].
 	prefetchLock critical: [ prefetching := Set new ].
 	stateLock critical: [
+			installedCommands := nil.
 			failureRegistry := Dictionary new.
 			failureContexts := Dictionary new.
 			heldFailures := Dictionary new.

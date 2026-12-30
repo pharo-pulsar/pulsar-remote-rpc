@@ -15,10 +15,11 @@ BaselineOfPulsarRemoteRPC >> baseline: spec [
 	spec for: #common do: [
 
 		self soil: spec.
+		self hermesExporter: spec.
 
 		spec package: 'PulsarRemoteRPC-Core' with: [ spec requires: #( 'Soil' ) ].
 		spec package: 'PulsarRemoteRPC-Server' with: [ spec requires: #( 'PulsarRemoteRPC-Core' ) ].
-		spec package: 'PulsarRemoteRPC-Client' with: [ spec requires: #( 'PulsarRemoteRPC-Core' ) ].
+		spec package: 'PulsarRemoteRPC-Client' with: [ spec requires: #( 'PulsarRemoteRPC-Core' 'HermesExporter' ) ].
 		spec
 			package: 'PulsarRemoteRPC-Tests'
 			with: [ spec requires: #( 'PulsarRemoteRPC-Core' 'PulsarRemoteRPC-Server' 'PulsarRemoteRPC-Client' ) ].
@@ -28,6 +29,16 @@ BaselineOfPulsarRemoteRPC >> baseline: spec [
 			group: 'tests' 		with: #( 'server' 'client' 'PulsarRemoteRPC-Tests' );
 			group: 'full' 		with: #( 'server' 'client'  'tests');
 			group: 'default' 	with: #( 'full' ) ]
+]
+
+{ #category : 'external projects' }
+BaselineOfPulsarRemoteRPC >> hermesExporter: spec [
+
+	spec baseline: 'HermesExporter' with: [
+		spec
+			className: 'BaselineOfHermes';
+			repository: 'github://pharo-project/hermes:v3.1.3/src';
+			loads: #('Hermes-Exporter') ]
 ]
 
 { #category : 'external projects' }
