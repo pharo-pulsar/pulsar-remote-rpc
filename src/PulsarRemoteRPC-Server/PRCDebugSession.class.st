@@ -1,3 +1,20 @@
+"
+PRCDebugSession is the server-side handle for a debuggable RPC request whose execution was interrupted by an error and kept suspended for remote inspection. It exists so a peer can examine and manipulate the real failing stack while the original request remains pending, instead of losing that stack when the error unwinds.
+
+A session owns the suspended process and moves through a small set of states: it is live while operations are accepted, and ends by proceeding, terminating, returning a value, being abandoned when a restart re-signals into a fresh session, or being shut down with its connection. State changes are serialized, and an ended session unregisters from its connection. While live, the session offers bounded stack and frame inspection, stepping, frame restart, forced return, proceed and terminate. Frame identifiers are session-local handles rather than raw stack positions, and internal PulsarRemoteRPC frames plus the dispatch frame are hidden above the request boundary.
+
+PRCConnection creates, registers and removes sessions and sends their start notification; the session uses the connection to send any result or termination reply for the pending request. PRCDebugSessionService exposes the session operations on the RPC dispatcher, while PRCDebugService provides frame descriptors, variable inspection and stack limits.
+
+A live session handle supports calls such as:
+
+```smalltalk
+session stackPageFrom: 1 count: 20.
+session stepOver: 1.
+session proceed.
+```
+
+See PRCConnection>>startDebugSessionFor:request:boundary:, PRCDebugSessionService>>installOn: and PRCDebugSessionTest.
+"
 Class {
 	#name : 'PRCDebugSession',
 	#superclass : 'Object',
@@ -95,7 +112,7 @@ PRCDebugSession >> finishWithValue: aValue [
 						                true ]
 				                ifFalse: [ false ] ].
 	shouldFinish ifFalse: [ PRCDebugSessionNotLive signal: 'Remote debug session is no longer live' ].
-	[ requestId ifNotNil: [ connection send: (PRCResultMessage id: requestId value: aValue) ] ]
+	[ requestId ifNotNil: [ connection send: (PRCResultMessage id: requestId value: (PRCObjectService resultFor: aValue in: connection)) ] ]
 		on: Error
 		do: [ :ignored | nil ].
 	self unregister.
