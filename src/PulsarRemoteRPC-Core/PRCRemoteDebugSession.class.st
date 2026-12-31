@@ -5,7 +5,7 @@ When a request handled by another Pharo image fails while it is debuggable, the 
 
 Its responsibilities are to fetch stack pages and frame values on demand, forward the operations the peer advertises — stepping, restart, forced return, proceed, and terminate — report whether the session is still live and steppable, and open the Pulsar debugger on the session. It also retains the failed request's class, selector, and failure message, together with a printable label used when presenting the session.
 
-Sessions are created by PRCConnection when the peer announces `Debug.started`, and an automatically debugged call exposes its session through PRCRemoteError. `PRCConnection>>openDebuggerOnDebugStarted` is the usual way to enable both at once. The live execution itself belongs to the peer: a PRCDebugSession owns the suspended process and PRCDebugSessionService exposes it over the connection. This handle only controls it. PRCRemoteContext supplies frame metadata and values, while PRCRemoteDebugger and PRCRemoteContextModel present it in the Pulsar debugger.
+Sessions are created by PRCConnection when the peer announces `Debug.started`, and an automatically debugged call exposes its session through PRCRemoteError. `PRCConnection>>openDebuggerOnDebugStarted` is the usual way to enable both at once. The live execution itself belongs to the peer: a PRCDebugSession owns the suspended process and PRCDebugSessionService exposes it over the connection. This handle only controls it. PRCRemoteContext supplies frame metadata and values, while PulsarRemoteDebugger and PulsarRemoteContextModel present it in the Pulsar debugger.
 
 A session stays live until the handler is proceeded, terminated, or forced to return; only then does it consider itself ended and answer an empty stack. Frame data is fetched lazily and cached, and stepping invalidates the cache because the stack has moved. A lost connection makes further calls fail and ends the session in practice. Capabilities are negotiated with the peer, so stepping is not available on every session.
 
@@ -269,28 +269,6 @@ PRCRemoteDebugSession >> notifyRemoteCompileError: aString notifying: anInteract
 		[ anInteractionModel notify: message asString at: 1 in: nil ]
 			on: Error do: [ :ignored | nil ] ].
 	^ false
-]
-
-{ #category : 'accessing' }
-PRCRemoteDebugSession >> openDebugger [
-	"Create at most one window for this session on the UI process."
-	| application presenter |
-
-	self isLive ifFalse: [ ^ nil ].
-	application := PulsarApplication running ifNil: [ PulsarApplication new ].
-	application defer: [
-		self isLive ifTrue: [
-			presenter := application windows
-				detect: [ :each |
-					each class = PRCRemoteDebugger
-						and: [ each model notNil
-						and: [ each model entity == self ] ] ]
-				ifNone: [
-					(PRCRemoteDebugger newApplication: application)
-						session: self;
-						yourself ].
-			presenter isOpen ifFalse: [ presenter open ] ] ].
-	^ presenter
 ]
 
 { #category : 'accessing' }

@@ -92,12 +92,13 @@ PRCConnection class >> connectTo: host port: port dispatcher: aDispatcher [
         supplied dispatcher handles requests and notifications that arrive in
         this image, including callbacks. It need not register the built-in
         object operations; initialization installs those on both sides.
-        Outbound connections auto-debug user-facing proxy failures and open one
-        debugger window per failure by default.
+        Outbound connections auto-debug user-facing proxy failures by default.
+        Opening a debugger window is a client-UI policy layered on top of the
+        onDebugStarted: notification.
 
         remote := PRCConnection 
         	connectTo: '127.0.0.1' 
-        	port: 9000
+        	port: 9000 
             dispatcher: PRCDispatcher new."
 	| socket connection |
 
@@ -109,24 +110,17 @@ PRCConnection class >> connectTo: host port: port dispatcher: aDispatcher [
 		connection := self onSocket: socket dispatcher: aDispatcher.
 		connection start.
 		connection autoDebugFailures: self defaultAutoDebugFailures.
-		self defaultAutoOpenRemoteDebugger ifTrue: [ connection openDebuggerOnDebugStarted ].
 		connection 
 	] 
 	on: Error 
-	do: [ :error | 
-		socket destroy. 
+	do: [ :error |
+		socket destroy.
 		error pass ]
 ]
 
 { #category : 'defaults' }
 PRCConnection class >> defaultAutoDebugFailures [
 	"Mark user-facing proxy sends as debuggable for new outbound connections."
-	^ true
-]
-
-{ #category : 'defaults' }
-PRCConnection class >> defaultAutoOpenRemoteDebugger [
-	"Open a debugger window for every live session started by a new outbound connection."
 	^ true
 ]
 
@@ -1121,18 +1115,6 @@ PRCConnection >> onFailureHeld: aBlock [
 	 peer raised itself are notified; re-registering replaces the observer."
 	dispatcher register: 'Failure.held' withSessionDo: [ :parameters :session |
 		aBlock value: (PRCHeldDebugSession forHeldNotification: parameters connection: session) ]
-]
-
-{ #category : 'debug sessions' }
-PRCConnection >> openDebuggerOnDebugStarted [
-	"Open a Pulsar debugger for every live debug session started on this
-	 connection, one window per failure, and mark top-level interactive calls as
-	 debuggable so failures automatically start a session. Opening runs in its own
-	 process: the caller of the failed request stays suspended until the session
-	 proceeds or terminates."
-	self autoDebugFailures: true.
-	self onDebugStarted: [ :session |
-		[ session openDebugger ] forkAt: Processor userBackgroundPriority ]
 ]
 
 { #category : 'private' }

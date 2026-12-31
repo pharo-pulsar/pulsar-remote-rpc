@@ -66,12 +66,6 @@ PRCRemoteObject >> allSelectorsToTestInMethodFinder [
 	] ifDisconnected: [ #() ]
 ]
 
-{ #category : 'converting' }
-PRCRemoteObject >> asPulsarInspectorModel [
-
-	^ PulsarInspectorModel on: self
-]
-
 { #category : 'inherited forwarding' }
 PRCRemoteObject >> become: anObject [
 
