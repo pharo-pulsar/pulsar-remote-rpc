@@ -96,26 +96,21 @@ PRCRemoteCommandTest >> parameters [
 
 { #category : 'running' }
 PRCRemoteCommandTest >> setUp [
-	| definition installer name |
 
 	super setUp.
-	name := ('PRCCommandTest_', (UUID new asString copyWithout: $-)) asSymbol.
-	definition := PRCCommandExporter exportedClass: PRCCommandFixture.
-	definition className: name; packageName: 'PulsarRemoteRPC-Tests'.
-	definition methods do: [ :each | each className: name ].
-	installer := HEInstaller new.
-	fixtureClass := installer build: definition.
-	installer installMethods: definition into: fixtureClass.
-	Smalltalk globals removeKey: name.
+	fixtureClass := PRCCommandFixture.
 	installations := 0.
 	server := PRCServer new startOnPort: 0.
-	
-	client := PRCConnection connectTo: '127.0.0.1' port: server port dispatcher: PRCDispatcher new.
+	client := PRCConnection connectTo: '127.0.0.1'
+		port: server port dispatcher: PRCDispatcher new.
 	client autoDebugFailures: false.
 	client prefetchEnabled: false.
-	server dispatcher register: 'Command.install' withSessionDo: [ :parameters :session |
-		installations := installations + 1.
-		PRCObjectService resultFor: (PRCCommandService install: parameters) in: session ].
+	server dispatcher register: 'Command.install'
+		withSessionDo: [ :parameters :session |
+			installations := installations + 1.
+			PRCObjectService
+				resultFor: (PRCCommandService install: parameters in: session)
+				in: session ]
 ]
 
 { #category : 'running' }
@@ -123,11 +118,41 @@ PRCRemoteCommandTest >> tearDown [
 
 	[ client ifNotNil: [ client close ] ] ensure: [
 		[ server ifNotNil: [ server stop ] ] ensure: [
-			fixtureClass ifNotNil: [
-				(Smalltalk globals at: fixtureClass name ifAbsent: [ nil ]) ifNotNil: [
-					:behavior | behavior removeFromSystem ].
-				fixtureClass removeFromSystem ].
 			super tearDown ] ]
+]
+
+{ #category : 'tests' }
+PRCRemoteCommandTest >> testAnonymousClassFacadesAreNotMergedByName [
+	| first second result firstTarget secondTarget |
+
+	first := client ensureCommandInstalled: PRCCommandFixture.
+	second := client ensureCommandInstalled: PulsarPlaygroundCommand.
+	self deny: first prcReference identifier equals: second prcReference identifier.
+	self assert: first name equals: second name.
+	firstTarget := server sessions anyOne commandClassNamed: #PRCCommandFixture.
+	secondTarget := server sessions anyOne commandClassNamed: #PulsarPlaygroundCommand.
+	self assert: firstTarget isAnonymous.
+	self assert: secondTarget isAnonymous.
+	result := (self command: #(self)) remoteExecute.
+	self assert: result class prcReference identifier
+		equals: first prcReference identifier.
+	self deny: first class prcReference identifier
+		equals: second class prcReference identifier
+]
+
+{ #category : 'tests' }
+PRCRemoteCommandTest >> testAnonymousClassesAreCollectedAfterClose [
+	| weak owner |
+
+	(self command: #(sum 20 22)) remoteExecute.
+	owner := server sessions anyOne.
+	weak := WeakArray with: (owner commandClassNamed: fixtureClass name).
+	client close.
+	self waitUntil: [
+		((PRCConnection slotNamed: #commandClasses) read: owner) isEmpty ].
+	self waitUntil: [
+		Smalltalk garbageCollect.
+		weak first isNil ]
 ]
 
 { #category : 'tests' }
@@ -158,7 +183,7 @@ PRCRemoteCommandTest >> testClassInitializationRejectedBeforeClassCreation [
 	self should: [
 		PRCCommandInstaller new installCommandPackage: package named: fixtureClass name
 	] raise: Error.
-	self deny: (Smalltalk globals includesKey: fixtureClass name)
+	self assert: (Smalltalk globals at: fixtureClass name) identicalTo: fixtureClass
 ]
 
 { #category : 'tests' }
@@ -204,6 +229,22 @@ PRCRemoteCommandTest >> testCloseDuringInstallationDoesNotRepopulateCache [
 ]
 
 { #category : 'tests' }
+PRCRemoteCommandTest >> testCloseDuringTargetConstructionDoesNotPublishClass [
+	| owner |
+
+	owner := server sessions anyOne.
+	self should: [
+		owner installCommandNamed: 'closing-probe' bytes: #[1] using: [
+			| behavior |
+			behavior := PRCCommandInstaller new
+				installCommandPackage: self package named: fixtureClass name.
+			owner close.
+			behavior ]
+	] raise: PRCConnectionClosed.
+	self assert: ((PRCConnection slotNamed: #commandClasses) read: owner) isEmpty
+]
+
+{ #category : 'tests' }
 PRCRemoteCommandTest >> testCloseReleasesInstalledClassProxies [
 
 	(self command: #(sum 1 2)) remoteExecute.
@@ -220,6 +261,66 @@ PRCRemoteCommandTest >> testClosedConnectionCannotExecute [
 ]
 
 { #category : 'tests' }
+PRCRemoteCommandTest >> testCommandHierarchyIsRejected [
+	"Command hierarchies are intentionally outside the anonymous command contract."
+	| package childDefinition childName |
+
+	package := self package.
+	childName := (fixtureClass name, 'Child') asSymbol.
+	childDefinition := self package classes first.
+	childDefinition
+		className: childName;
+		superclass: fixtureClass name;
+		instanceVariables: '';
+		methods: #();
+		classSideMethods: #().
+	package addClass: childDefinition.
+	self should: [
+		PRCCommandInstaller new
+			installCommandPackage: package named: childName
+	] raise: Error
+]
+
+{ #category : 'tests' }
+PRCRemoteCommandTest >> testCommandMethodAndMetaclassLiteralsAreRebound [
+	| installer behavior environment literal original |
+
+	installer := PRCCommandInstaller new.
+	behavior := installer
+		installCommandPackage: self package named: fixtureClass name.
+	environment := HEExtendedEnvironment new
+		inner: Smalltalk globals;
+		newClass: behavior;
+		newSelector: #sumInputs;
+		newMethod: (behavior methodDictionary at: #sumInputs);
+		yourself.
+	original := HEMethodLiteral for: (
+		fixtureClass methodDictionary at: #sumInputs).
+	literal := installer commandLiteral: original
+		named: fixtureClass name for: behavior.
+	self assert: (literal asLiteralIn: environment)
+		identicalTo: environment newMethod.
+	environment newSelector: #execute.
+	self assert: (literal asLiteralIn: environment)
+		identicalTo: (behavior methodDictionary at: #sumInputs).
+	literal := installer
+		commandLiteral: (HEExportedMetaclass for: fixtureClass class)
+		named: fixtureClass name for: behavior.
+	self assert: (literal asLiteralIn: environment)
+		identicalTo: behavior class.
+	environment
+		newClass: behavior class;
+		newSelector: #ownAnswer;
+		newMethod: (behavior class methodDictionary at: #ownAnswer).
+	literal := installer
+		commandLiteral: (HEMethodLiteral for: (
+			fixtureClass class methodDictionary at: #ownAnswer))
+		named: fixtureClass name for: behavior.
+	self assert: (literal asLiteralIn: environment)
+		identicalTo: environment newMethod
+]
+
+{ #category : 'tests' }
 PRCRemoteCommandTest >> testCommandsParticipateInAutoDebugSelection [
 
 	client autoDebugFailures: true.
@@ -231,10 +332,14 @@ PRCRemoteCommandTest >> testCommandsParticipateInAutoDebugSelection [
 
 { #category : 'tests' }
 PRCRemoteCommandTest >> testCompiledMethodsAndHelpersExecute [
+	| behavior |
 
 	self assert: (self command: #(sum 17 25)) remoteExecute equals: 42.
 	self assert: installations equals: 1.
-	self assert: (Smalltalk at: fixtureClass name) superclass identicalTo: PRCRemoteCommand
+	behavior := server sessions anyOne commandClassNamed: fixtureClass name.
+	self assert: behavior superclass identicalTo: PRCRemoteCommand.
+	self deny: (PRCRemoteCommand subclasses includes: behavior).
+	self deny: (Smalltalk globals values identityIncludes: behavior)
 ]
 
 { #category : 'tests' }
@@ -267,6 +372,38 @@ PRCRemoteCommandTest >> testDefaultExecutionKeepsLiveDebuggingAndReturnValue [
 ]
 
 { #category : 'tests' }
+PRCRemoteCommandTest >> testDifferentConnectionsOwnDifferentDefinitions [
+	| secondClient firstOwner secondOwner parameters definition method bytes stream writer secondClass |
+
+	(self command: #(sum 20 22)) remoteExecute.
+	firstOwner := server sessions anyOne.
+	secondClient := PRCConnection connectTo: '127.0.0.1'
+		port: server port dispatcher: PRCDispatcher new.
+	secondClient autoDebugFailures: false.
+	[
+		secondOwner := server sessions detect: [ :each | each ~~ firstOwner ].
+		definition := self package.
+		method := HEMethod for: ((fixtureClass methodDictionary at: #ownAnswer) copy
+			selector: #sumInputs;
+			yourself).
+		definition classes first methods: (
+			(definition classes first methods reject: [
+				:each | each name = #sumInputs ]) copyWith: method).
+		stream := WriteStream on: ByteArray new.
+		writer := HEBinaryReaderWriter new stream: stream.
+		definition writeInto: writer.
+		bytes := stream contents.
+		parameters := self parameters.
+		parameters at: 'bytes' put: bytes.
+		secondClass := PRCCommandService install: parameters in: secondOwner.
+		self assert: (secondClass new populateWith: #(sum 20 22); execute) equals: 73.
+		self assert: (self command: #(sum 20 22)) remoteExecute equals: 42.
+		self deny: secondClass == (firstOwner commandClassNamed: fixtureClass name).
+		self assert: (Smalltalk globals at: fixtureClass name) identicalTo: fixtureClass
+	] ensure: [ secondClient close ]
+]
+
+{ #category : 'tests' }
 PRCRemoteCommandTest >> testEveryExecutionHasFreshInstanceState [
 
 	self assert: (self command: #(increment)) remoteExecute equals: 1.
@@ -284,7 +421,7 @@ PRCRemoteCommandTest >> testExecutableLiteralRejectedBeforeClassCreation [
 	self should: [
 		PRCCommandInstaller new installCommandPackage: package named: fixtureClass name
 	] raise: Error.
-	self deny: (Smalltalk globals includesKey: fixtureClass name)
+	self assert: (Smalltalk globals at: fixtureClass name) identicalTo: fixtureClass
 ]
 
 { #category : 'tests' }
@@ -354,11 +491,14 @@ PRCRemoteCommandTest >> testExecutionTimeoutCancelsThePendingCall [
 
 { #category : 'tests' }
 PRCRemoteCommandTest >> testExistingClassIsNotOverwritten [
+	| original |
 
-	Smalltalk globals at: fixtureClass name put: fixtureClass.
-	self should: [ (self command: #(sum 1 2)) remoteExecute ] raise: PRCRemoteError.
-	self assert: (Smalltalk at: fixtureClass name) identicalTo: fixtureClass.
-	self assert: installations equals: 0
+	original := Smalltalk globals at: fixtureClass name.
+	self assert: (self command: #(sum 20 22)) remoteExecute equals: 42.
+	self assert: (Smalltalk globals at: fixtureClass name) identicalTo: original.
+	self deny: (server sessions anyOne commandClassNamed: fixtureClass name)
+		== original.
+	self assert: installations equals: 1
 ]
 
 { #category : 'tests' }
@@ -375,7 +515,7 @@ PRCRemoteCommandTest >> testFailedInstallationRemovesNewClasses [
 			installCommandPackage: self package
 			named: fixtureClass name
 	] raise: Error.
-	self deny: (Smalltalk globals includesKey: fixtureClass name)
+	self assert: (Smalltalk globals at: fixtureClass name) identicalTo: fixtureClass
 ]
 
 { #category : 'tests' }
@@ -384,8 +524,8 @@ PRCRemoteCommandTest >> testIncompatibleBaseLayoutRejectedBeforeClassCreation [
 
 	parameters := self parameters.
 	parameters at: 'baseSlots' put: #('different').
-	self should: [ PRCCommandService install: parameters ] raise: Error.
-	self deny: (Smalltalk globals includesKey: fixtureClass name)
+	self should: [ PRCCommandService install: parameters in: server sessions anyOne ] raise: Error.
+	self assert: (Smalltalk globals at: fixtureClass name) identicalTo: fixtureClass
 ]
 
 { #category : 'tests' }
@@ -394,8 +534,53 @@ PRCRemoteCommandTest >> testIncompatibleRuntimeRejectedBeforeClassCreation [
 
 	parameters := self parameters.
 	parameters at: 'wordSize' put: Smalltalk wordSize + 1.
-	self should: [ PRCCommandService install: parameters ] raise: Error.
-	self deny: (Smalltalk globals includesKey: fixtureClass name)
+	self should: [ PRCCommandService install: parameters in: server sessions anyOne ] raise: Error.
+	self assert: (Smalltalk globals at: fixtureClass name) identicalTo: fixtureClass
+]
+
+{ #category : 'tests' }
+PRCRemoteCommandTest >> testInstallationDoesNotWriteHistoryOrAnnounceChanges [
+	| changesSize entries announcements globals subclasses packages |
+
+	changesSize := FileLocator changes size.
+	entries := EpMonitor current log entriesCount.
+	announcements := OrderedCollection new.
+	globals := Smalltalk globals size.
+	subclasses := PRCRemoteCommand subclasses.
+	packages := Smalltalk globals organization packages size.
+	SystemAnnouncer uniqueInstance
+		when: SystemAnnouncement
+		do: [ :each | announcements add: each ]
+		for: self.
+	[
+		self assert: (self command: #(sum 20 22)) remoteExecute equals: 42.
+		self assert: FileLocator changes size equals: changesSize.
+		self assert: EpMonitor current log entriesCount equals: entries.
+		self assert: announcements isEmpty description: announcements printString.
+		self assert: Smalltalk globals size equals: globals.
+		self assert: PRCRemoteCommand subclasses equals: subclasses.
+		self assert: Smalltalk globals organization packages size equals: packages
+	] ensure: [ SystemAnnouncer uniqueInstance unsubscribe: self ]
+]
+
+{ #category : 'tests' }
+PRCRemoteCommandTest >> testInstallationFailureRestoresAnnouncements [
+	| package events |
+
+	package := self package.
+	package classes first superclass: #Object.
+	self should: [
+		PRCCommandInstaller new
+			installCommandPackage: package named: fixtureClass name
+	] raise: Error.
+	events := OrderedCollection new.
+	SystemAnnouncer uniqueInstance when: Announcement
+		do: [ :each | events add: each ] for: self.
+	[
+		SystemAnnouncer uniqueInstance announce:
+			Announcement new.
+		self assert: events size equals: 1
+	] ensure: [ SystemAnnouncer uniqueInstance unsubscribe: self ]
 ]
 
 { #category : 'tests' }
@@ -439,7 +624,7 @@ PRCRemoteCommandTest >> testMissingEncoderRejectedBeforeClassCreation [
 	self should: [
 		PRCCommandInstaller new installCommandPackage: package named: fixtureClass name
 	] raise: Error.
-	self deny: (Smalltalk globals includesKey: fixtureClass name)
+	self assert: (Smalltalk globals at: fixtureClass name) identicalTo: fixtureClass
 ]
 
 { #category : 'tests' }
@@ -453,7 +638,7 @@ PRCRemoteCommandTest >> testMissingGlobalRejectedBeforeClassCreation [
 	self should: [
 		PRCCommandInstaller new installCommandPackage: package named: fixtureClass name
 	] raise: Error.
-	self deny: (Smalltalk globals includesKey: fixtureClass name)
+	self assert: (Smalltalk globals at: fixtureClass name) identicalTo: fixtureClass
 ]
 
 { #category : 'tests' }
@@ -490,14 +675,23 @@ PRCRemoteCommandTest >> testOldPopulationEndpointIsGone [
 ]
 
 { #category : 'tests' }
-PRCRemoteCommandTest >> testReconnectFindsInstalledClassWithoutRetransmission [
+PRCRemoteCommandTest >> testReconnectInstallsFreshAnonymousClass [
+	| previous owner current |
 
 	(self command: #(sum 1 2)) remoteExecute.
+	owner := server sessions anyOne.
+	previous := owner commandClassNamed: fixtureClass name.
 	client close.
-	client := PRCConnection connectTo: '127.0.0.1' port: server port dispatcher: PRCDispatcher new.
+	self waitUntil: [
+		((PRCConnection slotNamed: #commandClasses) read: owner) isEmpty ].
+	client := PRCConnection connectTo: '127.0.0.1'
+		port: server port dispatcher: PRCDispatcher new.
 	client autoDebugFailures: false.
 	self assert: (self command: #(sum 19 23)) remoteExecute equals: 42.
-	self assert: installations equals: 1
+	current := (server sessions detect: #isRunning)
+		commandClassNamed: fixtureClass name.
+	self deny: current == previous.
+	self assert: current superclass identicalTo: PRCRemoteCommand
 ]
 
 { #category : 'tests' }
@@ -507,7 +701,8 @@ PRCRemoteCommandTest >> testReturnedCommandIsStillAProxy [
 	result := (self command: #(self)) remoteExecute.
 	self assert: (PRCRemoteObject isProxy: result).
 	self assert: result prcConnection identicalTo: client.
-	self assert: result class name equals: fixtureClass name
+	self assert: result execute prcReference identifier
+		equals: result prcReference identifier
 ]
 
 { #category : 'tests' }
@@ -523,27 +718,34 @@ PRCRemoteCommandTest >> testScalarExecutionDoesNotExportTemporaryCommand [
 ]
 
 { #category : 'tests' }
-PRCRemoteCommandTest >> testSharedCommandSuperclassIsInstalledOnlyOnce [
-	| package childName childDefinition parentClass |
+PRCRemoteCommandTest >> testSelfClassLiteralsResolveToAnonymousClass [
+	| behavior |
 
-	package := self package.
-	parentClass := PRCCommandInstaller new
-		installCommandPackage: package named: fixtureClass name.
-	childName := (fixtureClass name, 'Child') asSymbol.
-	childDefinition := self package classes first.
-	childDefinition
-		className: childName;
-		superclass: fixtureClass name;
-		instanceVariables: '';
-		methods: #();
-		classSideMethods: #().
-	package addClass: childDefinition.
+	behavior := PRCCommandInstaller new
+		installCommandPackage: self package named: fixtureClass name.
+	self assert: behavior new ownClass identicalTo: behavior.
+	self assert: behavior new ownClassFromBlock identicalTo: behavior.
+	self assert: behavior ownAnswer equals: 73.
+	self assert: (Smalltalk globals at: fixtureClass name) identicalTo: fixtureClass
+]
+
+{ #category : 'tests' }
+PRCRemoteCommandTest >> testSessionRejectsAnotherConnectionsCommandClass [
+	| secondClient owner parameters |
+
+	(self command: #(sum 20 22)) remoteExecute.
+	owner := server sessions anyOne.
+	parameters := Dictionary newFrom: {
+		'receiver' -> (owner commandClassNamed: fixtureClass name).
+		'arguments' -> #(sum 20 22) }.
+	secondClient := PRCConnection connectTo: '127.0.0.1'
+		port: server port dispatcher: PRCDispatcher new.
 	[
-		PRCCommandInstaller new installCommandPackage: package named: childName.
-		self assert: (Smalltalk at: childName) superclass identicalTo: parentClass.
-		self assert: (Smalltalk at: fixtureClass name) identicalTo: parentClass
-	] ensure: [
-		(Smalltalk globals at: childName ifAbsent: [ nil ]) ifNotNil: [ :each | each removeFromSystem ] ]
+		self should: [
+			PRCCommandService execute: parameters
+				in: (server sessions detect: [ :each | each ~~ owner ])
+		] raise: PRCInvalidTargetError
+	] ensure: [ secondClient close ]
 ]
 
 { #category : 'tests' }

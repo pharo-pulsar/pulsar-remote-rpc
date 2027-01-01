@@ -1,5 +1,7 @@
 "
-A server-owned, two-phase image save operation. It reserves a save for one client, stops all owned RPC resources before snapshotting, then restarts the listener and exposes a completion receipt to the reconnected client. A resumed saved image never replays the operation or restarts its old listener.
+A server-owned, two-phase image save operation. It reserves a save for one client, stops owned RPC resources before snapshotting, then restarts the listener and exposes a completion receipt.
+
+At commit it takes ownership of the saving connection's anonymous command dictionary. A matching completion request hands that dictionary to the reconnecting session without retransmission. Cancellation before commit keeps the original registry; an unclaimed handoff is released when the server stops or another save is prepared. A resumed saved image discards the interrupted handoff and never restarts its old listener.
 "
 Class {
 	#name : 'PRCImageSaveService',
@@ -13,7 +15,8 @@ Class {
 		'imagePath',
 		'port',
 		'errorText',
-		'worker'
+		'worker',
+		'retainedCommandClasses'
 	],
 	#category : 'PulsarRemoteRPC-Core',
 	#package : 'PulsarRemoteRPC-Core'
@@ -72,6 +75,7 @@ PRCImageSaveService >> commit: aTicket from: aSession [
 				state := 'failed'.
 				errorText := e messageText.
 				^ self receipt ].
+		retainedCommandClasses := aSession detachCommandClasses.
 		state := 'saving'.
 		owner := nil.
 		process := [ self performSave ] newProcess.
@@ -99,9 +103,9 @@ PRCImageSaveService >> installOn: aDispatcher [
 		self commit: (parameters at: 'ticket') from: session ].
 	aDispatcher register: 'Image.cancelSave' withSessionDo: [ :parameters :session |
 		self cancelPreparedFor: session ticket: (parameters at: 'ticket').
-		self statusFor: (parameters at: 'ticket') ].
+		self statusFor: (parameters at: 'ticket') from: session ].
 	aDispatcher register: 'Image.saveStatus' withSessionDo: [ :parameters :session |
-		self statusFor: (parameters at: 'ticket') ]
+		self statusFor: (parameters at: 'ticket') from: session ]
 ]
 
 { #category : 'validation' }
@@ -122,6 +126,7 @@ PRCImageSaveService >> performSave [
 			self waitForRPCQuiescence.
 			resuming := self takeSnapshot = #resuming.
 			lock critical: [
+				resuming ifTrue: [ retainedCommandClasses := nil ].
 				state := resuming ifTrue: [ 'interrupted' ] ifFalse: [ 'saved' ] ]
 		] on: Error do: [ :e |
 			lock critical: [
@@ -132,6 +137,7 @@ PRCImageSaveService >> performSave [
 				on: Error do: [ :e |
 					lock critical: [
 						state := 'failed'.
+						retainedCommandClasses := nil.
 						errorText := 'Could not restart the target RPC listener: ' , e messageText ] ] ]
 	] ensure: [
 		lock critical: [
@@ -147,6 +153,7 @@ PRCImageSaveService >> prepareFor: aSession [
 		(#('prepared' 'saving') includes: state)
 			ifTrue: [ self error: 'An image save is already in progress' ].
 		self assertCanSaveFor: aSession.
+		retainedCommandClasses := nil.
 		owner := aSession.
 		ticket := UUID new asString.
 		currentTicket := ticket.
@@ -172,6 +179,14 @@ PRCImageSaveService >> receipt [
 		'error' -> (errorText ifNil: [ '' ]) }
 ]
 
+{ #category : 'saving' }
+PRCImageSaveService >> releasePendingCommands [
+
+	lock critical: [
+		state = 'saving' ifFalse: [
+			retainedCommandClasses := nil ] ]
+]
+
 { #category : 'testing' }
 PRCImageSaveService >> rpcResourcesAreExclusive [
 	| health |
@@ -192,6 +207,19 @@ PRCImageSaveService >> statusFor: aTicket [
 	^ lock critical: [
 		(ticket notNil and: [ ticket = aTicket ])
 			ifFalse: [ self error: 'Unknown image-save reservation' ].
+		self receipt ]
+]
+
+{ #category : 'saving' }
+PRCImageSaveService >> statusFor: aTicket from: aSession [
+
+	^ lock critical: [
+		(ticket notNil and: [ ticket = aTicket ]) ifFalse: [
+			self error: 'Unknown image-save reservation' ].
+		((#('saved' 'failed') includes: state) and: [
+			retainedCommandClasses notNil ]) ifTrue: [
+				aSession adoptCommandClasses: retainedCommandClasses.
+				retainedCommandClasses := nil ].
 		self receipt ]
 ]
 

@@ -66,7 +66,9 @@ Class {
 		'debugCleanup',
 		'remoteDebugSessions',
 		'installedCommands',
-		'commandInstallationLock'
+		'commandInstallationLock',
+		'commandClasses',
+		'commandClassLock'
 	],
 	#classVars : [
 		'TimeoutMilliseconds'
@@ -139,12 +141,9 @@ PRCConnection class >> onSocket: aSocket dispatcher: aDispatcher [
 
 { #category : 'accessing' }
 PRCConnection class >> protocolVersion [
-	"Source and object protocol must match exactly: peers reject any other
-	version at hello. Version 14 carries the wire-shape fingerprint in hello
-	and gates the Soil dialect on it, because Soil frames materialize the real
-	envelope classes and cannot survive a peer whose definitions drifted."
+	"Version 15 scopes anonymous command classes to sessions and preserves their reference identity."
 
-	^ 14
+	^ 15
 ]
 
 { #category : 'accessing' }
@@ -201,6 +200,18 @@ PRCConnection >> addOnClose: aBlock [
 				[ previous value. aBlock value ] ].
 			false ] ].
 	alreadyClosed ifTrue: [ aBlock value ]
+]
+
+{ #category : 'commands' }
+PRCConnection >> adoptCommandClasses: aDictionary [
+
+	commandClassLock critical: [
+		stateLock critical: [
+			running ifFalse: [
+				PRCConnectionClosed signal: 'RPC connection closed' ].
+			commandClasses ifNotEmpty: [
+				self error: 'The reconnecting session already installed commands' ].
+			commandClasses := aDictionary ] ]
 ]
 
 { #category : 'private' }
@@ -317,10 +328,12 @@ PRCConnection >> cancelRequest: aCall [
 
 { #category : 'accessing' }
 PRCConnection >> canonicalFacadeFor: aProxy [
-	"One facade per class name and connection: a class reached through different references must answer identically."
+	"Named classes share one facade per name and connection. Anonymous classes retain reference identity instead of sharing their generated display name."
 	
 	( PRCRemoteObject localClassOf: aProxy ) == PRCRemoteClass ifFalse: [ ^ aProxy ].
 	
+	(aProxy prcReference metadata at: 'anonymousClass' ifAbsent: [ false ])
+		ifTrue: [ ^ aProxy ].
 	^ remoteClasses
 		at: aProxy prcRemoteClassName
 		ifAbsentPut: [ aProxy ]
@@ -396,6 +409,15 @@ PRCConnection >> collectionFor: aReference [
 	^ self proxyFor: aReference
 ]
 
+{ #category : 'commands' }
+PRCConnection >> commandClassNamed: aName [
+
+	^ stateLock critical: [
+		running ifFalse: [
+			PRCConnectionClosed signal: 'RPC connection closed' ].
+		commandClasses at: aName asSymbol ifAbsent: [ nil ] ]
+]
+
 { #category : 'debug sessions' }
 PRCConnection >> consumeRequestRestarted: identifier [
 	| key |
@@ -418,6 +440,19 @@ PRCConnection >> debugSessionForRequest: identifier [
 { #category : 'private' }
 PRCConnection >> debugSessions [
 	^ debugSessions ifNil: [ debugSessions := Dictionary new ]
+]
+
+{ #category : 'commands' }
+PRCConnection >> detachCommandClasses [
+
+	^ commandClassLock critical: [
+		stateLock critical: [
+			| previous |
+			running ifFalse: [
+				PRCConnectionClosed signal: 'RPC connection closed' ].
+			previous := commandClasses.
+			commandClasses := Dictionary new.
+			previous ] ]
 ]
 
 { #category : 'diagnostics' }
@@ -851,6 +886,8 @@ PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
 	PRCCommandService installOn: dispatcher.
 	installedCommands := IdentityDictionary new.
 	commandInstallationLock := Mutex new.
+	commandClasses := Dictionary new.
+	commandClassLock := Mutex new.
 	PRCDebugSessionService installOn: dispatcher.
 	PRCMethodCatalogService installOn: dispatcher.
 	PRCClassCatalogService installOn: dispatcher.
@@ -864,6 +901,26 @@ PRCConnection >> initializeOnSocket: aSocket dispatcher: aDispatcher [
 	debugCleanup := OrderedCollection new.
 	remoteDebugSessions := OrderedCollection new.
 	running := false
+]
+
+{ #category : 'commands' }
+PRCConnection >> installCommandNamed: nameString bytes: byteArray using: installationBlock [
+	| candidate |
+
+	^ commandClassLock critical: [
+		candidate := self commandClassNamed: nameString.
+		candidate ifNotNil: [
+			(candidate propertyAt: #prcCommandBytes) = byteArray
+				ifFalse: [
+					self error: 'Command definition is already in use: ', nameString ] ].
+		candidate ifNil: [
+			candidate := installationBlock value.
+			candidate propertyAt: #prcCommandBytes put: byteArray.
+			stateLock critical: [
+				running ifFalse: [
+					PRCConnectionClosed signal: 'RPC connection closed' ].
+				commandClasses at: nameString asSymbol put: candidate ] ].
+		candidate ]
 ]
 
 { #category : 'private' }
@@ -1117,6 +1174,14 @@ PRCConnection >> onFailureHeld: aBlock [
 		aBlock value: (PRCHeldDebugSession forHeldNotification: parameters connection: session) ]
 ]
 
+{ #category : 'commands' }
+PRCConnection >> ownsCommandClass: aClass [
+
+	^ stateLock critical: [
+		running and: [
+			commandClasses values anySatisfy: [ :each | each == aClass ] ] ]
+]
+
 { #category : 'private' }
 PRCConnection >> parkFailure: failureId exception: anError waitMilliseconds: holdMilliseconds [  
 	"Register the hold before the failure answer can reach the peer, so
@@ -1154,6 +1219,8 @@ PRCConnection >> prefetchCatalogFor: aFacade [
 	prefetchEnabled ifFalse: [ ^ self ].
 	self isRunning ifFalse: [ ^ self ].
 	( PRCRemoteObject localClassOf: aFacade ) == PRCRemoteClass ifFalse: [ ^ self ].
+	(aFacade prcReference metadata at: 'anonymousClass' ifAbsent: [ false ])
+		ifTrue: [ ^ self ].
 	name := aFacade prcRemoteClassName.
 	( prefetchLock critical: [
 		( prefetching includes: name ) or: [ aFacade prcHasCatalog ] ] )
@@ -1410,6 +1477,7 @@ PRCConnection >> releaseReadCaches [
 	prefetchLock critical: [ prefetching := Set new ].
 	stateLock critical: [
 			installedCommands := nil.
+			commandClasses ifNotNil: [ commandClasses removeAll ].
 			failureRegistry := Dictionary new.
 			failureContexts := Dictionary new.
 			heldFailures := Dictionary new.

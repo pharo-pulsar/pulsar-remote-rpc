@@ -11,6 +11,12 @@ Class {
 	#package : 'PulsarRemoteRPC-Tests'
 }
 
+{ #category : 'testing' }
+PRCCommandFixture class >> ownAnswer [
+
+	^ 73
+]
+
 { #category : 'execution' }
 PRCCommandFixture >> execute [
 
@@ -34,6 +40,24 @@ PRCCommandFixture >> executionLane [
 	inputs first = #bulkFail ifTrue: [ ^ 'bulk' ].
 	inputs first = #interactiveFail ifTrue: [ ^ 'interactive' ].
 	^ nil
+]
+
+{ #category : 'testing' }
+PRCCommandFixture >> ownAnswer [
+
+	^ 73
+]
+
+{ #category : 'testing' }
+PRCCommandFixture >> ownClass [
+
+	^ PRCCommandFixture
+]
+
+{ #category : 'testing' }
+PRCCommandFixture >> ownClassFromBlock [
+
+	^ [ PRCCommandFixture ] value
 ]
 
 { #category : 'private' }

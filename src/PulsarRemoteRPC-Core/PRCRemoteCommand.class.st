@@ -1,11 +1,13 @@
 "
-A command whose compiled subclass is installed once in a target image.
+A command whose compiled direct subclass is installed anonymously in an RPC connection.
 
 Create a client instance with on: aConnection, supply its inputs, and send remoteExecute. Subclasses implement execute and may override arguments and populateWith: to describe their input state. The default population stores an Array in inputs.
 
-After ensuring installation, the client sends one Command.execute request. The target creates a fresh local instance, resolves each argument through the arriving RPC session, populates the instance, and executes it without exporting a temporary command proxy. Results keep the usual value/proxy semantics. Subclasses may choose the bulk execution lane for bounded background queries.
+After ensuring installation, one Command.execute request creates, populates and executes a fresh target-local instance. Results keep the usual value/proxy semantics; a factory may deliberately return its instance as a retained scripting scope. The bulk lane remains available for bounded background queries.
 
-Hermes transfers the compiled subclass and command-only superclass chain, not arbitrary dependencies or client object memory. Dependencies and runtime layout are validated before installation. Installed classes belong to the target image and are reused after reconnection; connections own only their proxy caches. Command definitions are immutable once installed: automatic hot replacement is deliberately unsupported.
+Hermes transfers one direct subclass, not a hierarchy, dependencies or client object memory. The target validates compatibility and literals, silently creates an anonymous subclass of its existing PRCRemoteCommand, and retains it in the arriving connection's dictionary. Installation writes no source history and publishes no class or package.
+
+Ordinary connection cleanup releases the registry. Controlled image saving transfers it through the ticket-owned save service to the reconnecting session. Cold image startup discards the interrupted transfer. Command definitions remain immutable within a session; automatic hot replacement is unsupported.
 "
 Class {
 	#name : 'PRCRemoteCommand',

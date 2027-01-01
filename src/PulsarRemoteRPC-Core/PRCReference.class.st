@@ -30,11 +30,13 @@ PRCReference class >> metadataFor: anObject [
 	((targetClass == CompiledMethod) or: [ targetClass inheritsFrom: CompiledMethod ])
 		ifTrue: [ ^ Dictionary newFrom: { 'className' -> targetClass name asString. 'kind' -> 'method' } ].
 	metadata := Dictionary newFrom: { 'className' -> targetClass name asString }.
+	targetClass isAnonymous ifTrue: [ metadata at: 'anonymousClass' put: true ].
 	( targetClass withAllSuperclasses includes: BlockClosure )
 		ifTrue: [ metadata at: 'numArgs' put: anObject numArgs ].
 	( ( targetClass == Metaclass ) or: [ targetClass inheritsFrom: Class ] )
 		ifTrue: [
 			metadata at: 'className' put: anObject name asString.
+			anObject isAnonymous ifTrue: [ metadata at: 'anonymousClass' put: true ].
 			metadata at: 'kind' put: ( anObject isMeta ifTrue: [ 'metaclass' ] ifFalse: [ 'class' ] ) ].
 	^ metadata
 ]

@@ -53,9 +53,16 @@ PRCRemoteClass >> class [
 
 	self isMeta ifTrue: [ ^ Metaclass ].
 	^ self prcInspect: [
-		facade := self prcConnection
-			remoteClassNamed: (self name , ' class')
-			ifAbsent: [ self prcConnection invoke: self selector: #class arguments: #() ].
+		facade := (self prcReference metadata
+			at: 'anonymousClass' ifAbsent: [ false ])
+			ifTrue: [
+				self prcConnection invoke: self selector: #class arguments: #() ]
+			ifFalse: [
+				self prcConnection
+					remoteClassNamed: (self name, ' class')
+					ifAbsent: [
+						self prcConnection invoke: self selector: #class
+							arguments: #() ] ].
 		self prcConnection prefetchCatalogFor: facade.
 		facade
 	] ifDisconnected: [ self prcLocalClass ]

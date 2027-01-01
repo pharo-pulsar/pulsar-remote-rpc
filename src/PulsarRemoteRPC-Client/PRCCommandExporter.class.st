@@ -1,5 +1,5 @@
 "
-Exports a remote command subclass and its command-only superclass chain as a Hermes binary package. It does not export arbitrary dependencies or command instance state.
+Exports one direct PRCRemoteCommand subclass as a Hermes binary package. It does not export command hierarchies, arbitrary dependencies or command instance state. The exported class name is the connection registry key, not a binding to install in the target's global environment.
 "
 Class {
 	#name : 'PRCCommandExporter',
@@ -10,26 +10,22 @@ Class {
 
 { #category : 'exporting' }
 PRCCommandExporter class >> export: aClass [
-	| package current hierarchy stream writer |
+	| package stream writer |
 
-	(aClass inheritsFrom: PRCRemoteCommand) ifFalse: [
-		self error: 'Only PRCRemoteCommand subclasses can be transmitted' ].
+	aClass superclass == PRCRemoteCommand ifFalse: [
+		self error: 'Only direct PRCRemoteCommand subclasses can be transmitted' ].
 	(HEClass respondsTo: #for:) ifFalse: [
 		self error: 'Remote command export requires Hermes-Exporter' ].
-	hierarchy := OrderedCollection new.
-	current := aClass.
-	[ current == PRCRemoteCommand ] whileFalse: [
-		current classPool ifNotEmpty: [
-			self error: 'Portable commands must not depend on class variable state' ].
-		current sharedPools ifNotEmpty: [
-			self error: 'Portable commands must not use shared pools' ].
-		(current traitComposition isEmpty and: [ current class traitComposition isEmpty ])
-			ifFalse: [ self error: 'Portable command traits are not supported' ].
-		hierarchy addFirst: current.
-		current := current superclass ].
+	aClass classPool ifNotEmpty: [
+		self error: 'Portable commands must not depend on class variable state' ].
+	aClass sharedPools ifNotEmpty: [
+		self error: 'Portable commands must not use shared pools' ].
+	(aClass traitComposition isEmpty and: [
+		aClass class traitComposition isEmpty ])
+		ifFalse: [ self error: 'Portable command traits are not supported' ].
 	package := HEPackage new.
 	package packageName: 'PulsarRemoteRPC-InstalledCommands'.
-	hierarchy do: [ :each | package addClass: (self exportedClass: each) ].
+	package addClass: (self exportedClass: aClass).
 	stream := WriteStream on: ByteArray new.
 	writer := HEBinaryReaderWriter new stream: stream.
 	package writeInto: writer.

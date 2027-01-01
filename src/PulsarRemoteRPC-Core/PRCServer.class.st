@@ -199,5 +199,6 @@ PRCServer >> stop [
 	socket ifNotNil: [ socket destroy ].
 	self sessions do: [ :each | each close ].
 	self releaseAcceptProcess.
-	dispatcher retireAnnouncementServices
+	dispatcher retireAnnouncementServices.
+	imageSaveService ifNotNil: [ imageSaveService releasePendingCommands ]
 ]

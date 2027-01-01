@@ -91,9 +91,11 @@ PRCRemoteObject >> class [
 	| facade |
 
 	^ self prcInspect: [
-		facade := connection
-			remoteClassNamed: self prcRemoteClassName
-			ifAbsent: [ connection invoke: self selector: #class arguments: #() ].
+		facade := (reference metadata at: 'anonymousClass' ifAbsent: [ false ])
+			ifTrue: [ connection invoke: self selector: #class arguments: #() ]
+			ifFalse: [ connection
+				remoteClassNamed: self prcRemoteClassName
+				ifAbsent: [ connection invoke: self selector: #class arguments: #() ] ].
 		connection prefetchCatalogFor: facade.
 		facade
 	] ifDisconnected: [ self prcLocalClass ]
